@@ -1436,7 +1436,7 @@ export class SSHConnection implements ISSHConnection {
     command: string,
     password: string,
     stdinPayload?: Buffer | string,
-    options?: { runAsUser?: string }
+    options?: { runAsUser?: string; untilDone?: boolean }
   ): Promise<{ stdout: Buffer; stderr: string; code: number }> {
     if (!this._client || this.state !== ConnectionState.Connected) {
       throw new ConnectionError('Not connected');
@@ -1541,6 +1541,7 @@ export class SSHConnection implements ISSHConnection {
           realStderr = stderrBuf.slice(readyIdx + READY_TOKEN.length);
           stderrBuf = '';
           state = 'STREAMING';
+          if (options?.untilDone) { clearTimeout(timer); } // authenticated: let it finish
           if (stdinPayload !== undefined) {
             stream.write(stdinPayload);
           }
@@ -1687,8 +1688,18 @@ export class SSHConnection implements ISSHConnection {
   async sudoRename(oldPath: string, newPath: string, password: string, runAsUser?: string): Promise<void> {
     const escapedOld = this.escapePath(oldPath);
     const escapedNew = this.escapePath(newPath);
-    const result = await this._sudoExecRaw(`mv '${escapedOld}' '${escapedNew}'`, password, undefined, { runAsUser });
+    // Like an SFTP rename, refuse an existing destination: a bare mv would overwrite a
+    // file, or move into a folder of that name, without a word.
+    const command =
+      `if [ -e '${escapedNew}' ] || [ -L '${escapedNew}' ]; then echo 'Destination already exists' >&2; exit 1; fi; ` +
+      `mv '${escapedOld}' '${escapedNew}' && echo SSHLITE_MOVED`;
+    // Across filesystems mv copies, which can take minutes. Giving up early would report
+    // a failure while the server still finishes the move.
+    const result = await this._sudoExecRaw(command, password, undefined, { runAsUser, untilDone: true });
     this.checkSudoResult(result, 'Sudo rename');
+    if (!result.stdout.toString('utf8').includes('SSHLITE_MOVED')) {
+      throw new SFTPError(`Connection lost during the move: check both ${oldPath} and ${newPath}`);
+    }
   }
 
   /**

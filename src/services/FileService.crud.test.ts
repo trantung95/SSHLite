@@ -374,6 +374,18 @@ describe('FileService - CRUD Operations (Actual)', () => {
       expect(mockRename).toHaveBeenCalledWith('/home/user/test.ts', '/home/user/renamed.ts');
     });
 
+    it('remembers the new path on disk, for an editor reconnected after a restart', async () => {
+      (vscode.window.showInputBox as jest.Mock).mockResolvedValue('renamed.ts');
+      const mapping = { connectionId: mockConnection.id, remotePath: '/home/user/test.ts', localPath: '/tmp/test.ts' };
+      (service as any).fileMappings.set('/tmp/test.ts', mapping);
+      const save = jest.spyOn(service as any, 'saveFileMetadata').mockImplementation(() => undefined);
+
+      await service.renameRemote(mockConnection as any, createMockRemoteFile('test.ts', { path: '/home/user/test.ts' }));
+
+      expect(mapping.remotePath).toBe('/home/user/renamed.ts');
+      expect(save).toHaveBeenCalledWith('/tmp/test.ts', '/home/user/renamed.ts', mockConnection.id);
+    });
+
     it('should log audit on successful rename', async () => {
       (vscode.window.showInputBox as jest.Mock).mockResolvedValue('new-name.ts');
 

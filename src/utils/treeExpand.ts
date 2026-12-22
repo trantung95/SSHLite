@@ -1,16 +1,12 @@
 /**
- * Tree expand/collapse helpers.
+ * Tree expand/collapse helpers for the "Expand All" toolbar button (issue #16).
  *
- * The "Expand All" toolbar button drove `list.expandRecursively`, a built-in
- * workbench command that only exists in VS Code 1.94+. This extension's
- * `engines.vscode` floor is 1.85, so on older hosts the command rejects with
- * `command 'list.expandRecursively' not found` (issue #16). These helpers run
- * the native command when present and degrade to a first-level expand (using
- * `TreeView.reveal`, available since 1.40) otherwise — so the button never
- * throws regardless of VS Code version.
+ * The button used to run `list.expandRecursively`, a command that no VS Code
+ * version has, so it always failed or (after the first fix) expanded only the
+ * first level. Contributed trees can only be expanded through `TreeView.reveal`.
  *
- * Kept as a pure module (no direct `vscode` import) so the fallback logic is
- * unit-testable without the full extension host.
+ * Kept as a pure module (no direct `vscode` import) so the logic is unit-testable
+ * without the full extension host.
  */
 
 /** Minimal shape of a tree view we need to expand its top-level items. */
@@ -24,7 +20,16 @@ export interface ExpandableTreeView {
       }
     | undefined;
   provider: { getChildren(element?: unknown): unknown };
+  /**
+   * Set for a tree whose children come from a server: the folders already loaded,
+   * parents first. Only those are expanded below the top level. Without it, expanding
+   * is plain local work.
+   */
+  getLoadedFolders?: () => unknown[];
 }
+
+/** Deepest level `TreeView.reveal` can expand in one call. */
+const MAX_REVEAL_DEPTH = 3;
 
 /**
  * Expand only the top-level items of each view by revealing them one level deep.
@@ -54,23 +59,38 @@ export async function expandFirstLevelInViews(views: ExpandableTreeView[]): Prom
 }
 
 /**
- * Expand all nodes recursively. Prefers the native `list.expandRecursively`
- * (VS Code 1.94+) and falls back to a first-level expand on older versions
- * where that command does not exist (issue #16).
+ * Expand everything that is available without asking a server for more. Local trees
+ * (at most three levels deep) open completely; a tree with `getLoadedFolders` opens
+ * its top items and then every loaded folder.
  */
-export async function expandAllInViews(
-  executeCommand: (command: string) => Thenable<unknown>,
-  views: ExpandableTreeView[],
-): Promise<void> {
-  try {
-    await executeCommand('list.expandRecursively');
-  } catch (err) {
-    // Only fall back for the "command not found" case (VS Code < 1.94). A
-    // mid-run failure on a version that HAS the command already expanded part
-    // of the tree, so a first-level fallback would double-expand — swallow it.
-    const message = (err as Error)?.message || '';
-    if (/not found/i.test(message)) {
-      await expandFirstLevelInViews(views);
+export async function expandAllInViews(views: ExpandableTreeView[]): Promise<void> {
+  for (const { view, provider, getLoadedFolders } of views) {
+    if (!view) {
+      continue;
     }
+    try {
+      // Listed before anything opens: opening a folder can preload its children, and
+      // following those would crawl the server.
+      const folders = getLoadedFolders?.() ?? [];
+      const roots = await Promise.resolve(provider.getChildren());
+      const topItems = Array.isArray(roots) ? roots : [];
+      const expand = getLoadedFolders ? 1 : MAX_REVEAL_DEPTH;
+      for (const item of [...topItems, ...folders]) {
+        await tryReveal(view, item, expand);
+      }
+      if (folders.length > 0) {
+        await tryReveal(view, topItems[0], false); // revealing scrolls: go back to the top
+      }
+    } catch {
+      /* provider may fail */
+    }
+  }
+}
+
+async function tryReveal(view: NonNullable<ExpandableTreeView['view']>, item: unknown, expand: number | false): Promise<void> {
+  try {
+    await view.reveal(item, { expand, select: false, focus: false });
+  } catch {
+    /* item may not be revealable, for example hidden by a filter */
   }
 }

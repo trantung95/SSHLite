@@ -130,11 +130,13 @@ export class ProgressiveDownloadManager {
 
   /**
    * Start progressive download for a file
-   * Returns immediately after showing preview, downloads in background
+   * Returns immediately after showing preview, downloads in background.
+   * `localPath` overrides the default local copy when that one is in use.
    */
   public async startProgressiveDownload(
     connection: SSHConnection,
-    remoteFile: IRemoteFile
+    remoteFile: IRemoteFile,
+    localPath?: string
   ): Promise<void> {
     // Chunked download uses SSH-only readFileChunked (dd/tail over exec). FTP
     // callers must use the plain readFile path; openRemoteFile already routes
@@ -168,6 +170,7 @@ export class ProgressiveDownloadManager {
       status: 'pending',
       startTime: Date.now(),
       connection,
+      localPath,
     };
 
     this.downloads.set(downloadId, state);
@@ -223,7 +226,7 @@ export class ProgressiveDownloadManager {
     remoteFile: IRemoteFile,
     state: DownloadState
   ): Promise<void> {
-    const localPath = this.getLocalFilePath(connection.id, remoteFile.path);
+    const localPath = state.localPath ?? this.getLocalFilePath(connection.id, remoteFile.path);
     state.localPath = localPath;
     state.status = 'downloading';
 

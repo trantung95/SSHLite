@@ -70,6 +70,7 @@ jest.mock('../services/FileService', () => {
     get moveRemoteSameHost() { return mockMoveRemoteSameHost; },
     get copyRemoteCrossHost() { return mockCopyRemoteCrossHost; },
     get deleteRemotePath() { return mockDeleteRemotePath; },
+    whileMoving: (_id: string, _src: string, _conn: unknown, _dest: string, move: () => Promise<unknown>) => move(),
     get nextCopyName() { return mockNextCopyName; },
   };
   return { FileService: { getInstance: jest.fn().mockReturnValue(instance) } };
@@ -1296,6 +1297,48 @@ describe('FileTreeProvider - Change 8: Smart Reveal', () => {
   });
 
   // ==========================================================================
+  // Issue #16: Expand All
+  describe('Expand All support (issue #16)', () => {
+    const dir = (p: string): IRemoteFile =>
+      createMockRemoteFile(p.split('/').pop()!, { path: p, isDirectory: true, connectionId: 'conn-1' });
+
+    function setup(listings: Record<string, IRemoteFile[]>) {
+      const conn = createMockConnection({ id: 'conn-1' });
+      mockGetAllConnections.mockReturnValue([conn]);
+      mockGetAllConnectionsWithReconnecting.mockReturnValue({ active: [conn], reconnecting: [] });
+      for (const [p, files] of Object.entries(listings)) {
+        (provider as any).setCache('conn-1', p, files);
+      }
+      return conn;
+    }
+
+    it('lists only folders that are loaded and reachable, parents first', () => {
+      setup({
+        '~': [dir('/home/u/a'), dir('/home/u/b')],
+        '/home/u/a': [dir('/home/u/a/x')],
+        '/home/u/a/x': [],
+        '/elsewhere': [dir('/elsewhere/y')],
+      });
+      expect(provider.getLoadedFolders().map((f) => (f as FileTreeItem).file.path)).toEqual(['/home/u/a', '/home/u/a/x']);
+    });
+
+    it('returns the same row object each time, so a refresh still reaches the row on screen', async () => {
+      const conn = setup({ '~': [] });
+      const [first] = await provider.getChildren();
+      provider.setCurrentPath('conn-1', '/var');
+      const [second] = await provider.getChildren();
+      expect(second).toBe(first);
+      expect(second.description).toContain('/var');
+
+      // A new connection object (after a reconnect) must not keep the dead one.
+      const again = { ...conn };
+      mockGetAllConnections.mockReturnValue([again]);
+      mockGetAllConnectionsWithReconnecting.mockReturnValue({ active: [again], reconnecting: [] });
+      const [third] = await provider.getChildren();
+      expect((third as ConnectionTreeItem).connection).toBe(again);
+    });
+  });
+
   // Issue #7: getParent() ancestor chain must match the rendered tree so VS
   // Code's TreeView.reveal() can actually SELECT the file. When the tree root
   // is the default '~' (home), SFTP returns ABSOLUTE child paths, but

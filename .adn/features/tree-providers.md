@@ -153,6 +153,10 @@ Inline button on `..` row → navigates to `/` with auto-expand down to current 
 
 State 0 (collapsed) → 1 (fully expanded) → 2 (first level only) → 0. Context key: `sshLite.fileExplorer.expandState`.
 
+State 1 (`src/utils/treeExpand.ts`, issue #16) works through `TreeView.reveal`; VS Code has no built-in command for it. In the file explorer it opens every folder whose listing is **already loaded** (`FileTreeProvider.getLoadedFolders()`, cache only) and never lists more folders on the server.
+
+**Row identity**: root `getChildren()` returns the same `ConnectionTreeItem` object per connection. VS Code matches `onDidChangeTreeData.fire(element)` by object, so a new object would make later refreshes miss the row on screen.
+
 ### Drag & Drop (`handleDrag` / `handleDrop`)
 
 `FileTreeProvider` is its own `TreeDragAndDropController`, registered on the `sshLite.fileExplorer` view. Two payloads are carried on distinct MIME types so a file drag is never confused with a connection reorder:
@@ -164,10 +168,11 @@ State 0 (collapsed) → 1 (fully expanded) → 2 (first level only) → 0. Conte
 
 **File/folder move** (`handleFileDrop`) reuses the exact same `FileService` primitives as cut+paste, so behaviour is identical to a cut followed by a paste:
 
-- **Same host** → `moveRemoteSameHost` (SFTP/FTP `rename`, zero data transfer).
+- **Same host** → `moveRemoteSameHost` (SFTP/FTP `rename`, zero data transfer). When an SSH server refuses the rename, usually because the destination is on another filesystem, it runs `mv` on the server; an existing destination is refused, and so is a tree with something `mv` could not read or remove (checked first, so the source is never left half removed). A failure after `mv` started never offers a sudo retry. FTP has no shell, so the rename error is shown.
+- **Open files follow the move** (`FileService.whileMoving`, also used by Rename), including files inside a moved folder and moves to another server. Uploads under way finish first; a save made during the move waits and then goes to the new place. The local copy keeps its old name, so `getLocalFilePath` gives a new file at the old remote path a separate local copy.
 - **Cross host** → `copyRemoteCrossHost` then `deleteRemotePath` on the source (a copy that fails to delete the source warns but keeps the destination).
-- **Destination resolution** (`resolveDropDestination`): drop on a folder → into it; on a connection node → into its current folder (resolved absolute); on a file → into the file's parent folder; on `..` → the parent path; on empty space → status-bar hint, no move.
-- **Guards**: dropping into the folder the item already lives in is a no-op; moving a folder into itself or a descendant warns and is skipped; name conflicts at the destination use `nextCopyName` (keep both, never overwrite).
+- **Destination resolution** (`resolveDropDestination`): drop on a folder → into it; on a connection node → into its current folder (resolved absolute, asking the connection for its home folder when the listing cannot tell); on a file → into the file's parent folder; on `..` → the parent path; on empty space → status-bar hint, no move.
+- **Guards**: dropping into the folder the item already lives in is a no-op; moving a folder into itself or a descendant warns and is skipped; name conflicts at the destination use `nextCopyName` (keep both, never overwrite). A destination that cannot be listed asks first (`src/utils/destinationNames.ts`, shared with paste). Operations into the same folder at the same time share one set of taken names (`withDestinationNames`). An item inside a folder that is selected too moves along with that folder (`withoutNested`). Cut + paste into the same folder does nothing.
 - **Feedback** (the original bug was a silent no-op): a cancellable `withProgress` notification during the move, per-item error toasts, a `$(check) Moved …` status message, and a refresh of both the destination and every source folder. All steps log via `infoLog('file-tree-dnd', …)`.
 
 Tests: `FileTreeProvider.test.ts` ("issue #18", mocked wiring/guards) + `src/integration/docker-ssh-dnd-move.test.ts` (real same-host / cross-host / folder move end-to-end).

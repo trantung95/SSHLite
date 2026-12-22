@@ -303,4 +303,24 @@ describe('Sudo stderr-sync protocol — Docker integration (port 2204)', () => {
       await disconnect(c);
     }
   }, 120_000);
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // CASE 10 — a sudo move never overwrites a file or nests into a folder (issue #18)
+  // ─────────────────────────────────────────────────────────────────────────
+  it('sudoRename: moves, but refuses an existing file or folder', async () => {
+    const c = await mkConn(USER_PW);
+    const dir = `/tmp/sshlite-sudomv-${Date.now()}`;
+    try {
+      await c.exec(`mkdir -p ${dir}/d ${dir}/taken && echo src > ${dir}/a && echo keep > ${dir}/b`);
+      await expect(c.sudoRename(`${dir}/a`, `${dir}/b`, 'pwsecret')).rejects.toThrow(/already exists/);
+      await expect(c.sudoRename(`${dir}/d`, `${dir}/taken`, 'pwsecret')).rejects.toThrow(/already exists/);
+      expect((await c.exec(`cat ${dir}/a ${dir}/b; ls ${dir}/taken; ls -d ${dir}/d`)).trim()).toBe(`src\nkeep\n${dir}/d`);
+
+      await c.sudoRename(`${dir}/a`, `${dir}/it's new`, 'pwsecret');
+      expect((await c.exec(`cat "${dir}/it's new"`)).trim()).toBe('src');
+    } finally {
+      await c.exec(`rm -rf ${dir}`).catch(() => undefined);
+      await disconnect(c);
+    }
+  }, 60_000);
 });

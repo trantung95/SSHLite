@@ -61,6 +61,10 @@ Tests: real SSH connection, SFTP upload/download, cross-server grep search, canc
 
 `src/integration/docker-ftp-dnd-move.test.ts` drives the real `FileTreeProvider.handleDrag` → `handleDrop` path against the FTP servers of the main compose file (vsftpd 2207, pure-ftpd 2208) plus sshd 2201: a file and a folder moved between two sites on the same FTP account (the reporter's layout), a name conflict that keeps both files, FTP → SSH, SSH → FTP folder, vsftpd → pure-ftpd, and a pure-ftpd same-server move that must either move or leave the source intact and show an error. `docker-ssh-dnd-move.test.ts` covers the same feature over SSH only.
 
+`src/integration/docker-move-edge-cases.test.ts` covers the harder layouts for issues #14 and #18 through the same drag path and the real `sshLite.pasteRemoteItem` command: another filesystem, open files, dotted folder names, folders that cannot be listed, a drop on the connection row, cut + paste in place, edits saved just before and during a move, simultaneous moves, the upload question, and trees that cannot be fully removed.
+
+`src/integration/docker-move-network-cut.test.ts` moves files through Toxiproxy while the link is slow, stalls or is cut. `src/integration/docker-move-random.test.ts` makes random moves, renames and saves across two filesystems, two SSH servers and a File Transfer Protocol (FTP) server, then checks that no file or edit is lost, left behind or duplicated. Repeat a failure with `MOVE_SEED=<seed>`; run more with `MOVE_ROUNDS=<n>`.
+
 ### Old-feature regression files (2026-11 sweep)
 
 These files exercise long-shipped features on the real servers; tests titled "issue regression" failed on the pre-fix code:

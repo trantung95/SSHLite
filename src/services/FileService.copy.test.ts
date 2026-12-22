@@ -25,6 +25,7 @@ jest.mock('os', () => ({
 }));
 
 var mockExec = jest.fn().mockResolvedValue('');
+var mockExecWithExitCode = jest.fn().mockResolvedValue({ stdout: 'SSHLITE_MOVED\n', stderr: '', code: 0 });
 var mockResolveHomePath = jest.fn().mockResolvedValue('/home/u');
 var mockRename = jest.fn().mockResolvedValue(undefined);
 var mockMkdir = jest.fn().mockResolvedValue(undefined);
@@ -41,6 +42,7 @@ function makeMockConnection(id: string, hostName: string) {
     sudoMode: false,
     capabilities: { type: 'ssh', supportsExec: true, supportsShell: true, supportsPortForward: true, supportsNativeWatch: true, supportsSearch: true, supportsServerBackup: true, supportsSudo: true },
     exec: mockExec,
+    execWithExitCode: mockExecWithExitCode,
     resolveHomePath: mockResolveHomePath,
     rename: mockRename,
     mkdir: mockMkdir,
@@ -179,12 +181,52 @@ describe('FileService - remote copy/paste', () => {
       }));
     });
 
-    it('rethrows non-permission errors', async () => {
-      mockRename.mockRejectedValueOnce(new Error('ENOSPC'));
+    it('falls back to mv when the server refuses the rename (issue #18: other filesystem)', async () => {
+      mockRename.mockRejectedValueOnce(new Error('Failure'));
+
+      await service.moveRemoteSameHost(mockSrcConnection as any, "/src/it's", '/dest/a');
+
+      const command = mockExecWithExitCode.mock.calls[0][0] as string;
+      expect(command).toContain('mv -- "$1" "$2"');
+      expect(command).toContain(` sh '/src/it'\\''s' '/dest/a' '/src' '/dest' `);
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'move', success: true }));
+    });
+
+    it('reports both reasons when mv fails too', async () => {
+      mockRename.mockRejectedValueOnce(new Error('Failure'));
+      mockExecWithExitCode.mockResolvedValueOnce({ stdout: '', stderr: 'mv: No space left on device\n', code: 1 });
 
       await expect(
         service.moveRemoteSameHost(mockSrcConnection as any, '/src/a', '/dest/a')
-      ).rejects.toThrow('ENOSPC');
+      ).rejects.toThrow('Failure (mv: No space left on device)');
+      expect(mockAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'move', success: false }));
+    });
+
+    it('never offers sudo once mv has started: the rest would land inside the copy', async () => {
+      mockRename.mockRejectedValueOnce(new Error('Failure'));
+      mockExecWithExitCode.mockResolvedValueOnce({ stdout: '', stderr: 'mv: Permission denied', code: 3 });
+      const conn = { ...mockSrcConnection, sudoMode: false, capabilities: { ...mockSrcConnection.capabilities, supportsSudo: true } };
+      const offer = jest.spyOn(service as any, 'handlePermissionDenied').mockResolvedValue(true);
+
+      await expect(service.moveRemoteSameHost(conn as any, '/src/a', '/dest/a')).rejects.toThrow('stopped part-way');
+      expect(offer).not.toHaveBeenCalled();
+    });
+
+    it('does not report success when the connection drops during mv (no exit code, no marker)', async () => {
+      mockRename.mockRejectedValueOnce(new Error('Failure'));
+      mockExecWithExitCode.mockResolvedValueOnce({ stdout: '', stderr: '', code: 0 });
+      await expect(service.moveRemoteSameHost(mockSrcConnection as any, '/src/a', '/dest/a')).rejects.toThrow('connection lost');
+    });
+
+    it('does not try mv after "permission denied" or without a shell (FTP)', async () => {
+      const ftp = { ...mockSrcConnection, capabilities: { ...mockSrcConnection.capabilities, type: 'ftp', supportsExec: false, supportsSudo: false } };
+      mockRename.mockRejectedValueOnce(new Error('550 Rename failed'));
+      await expect(service.moveRemoteSameHost(ftp as any, '/src/a', '/dest/a')).rejects.toThrow('550 Rename failed');
+
+      const noSudo = { ...mockSrcConnection, capabilities: { ...mockSrcConnection.capabilities, supportsSudo: false } };
+      mockRename.mockRejectedValueOnce(new Error('Permission denied'));
+      await expect(service.moveRemoteSameHost(noSudo as any, '/src/a', '/dest/a')).rejects.toThrow('Permission denied');
+      expect(mockExecWithExitCode).not.toHaveBeenCalled();
     });
   });
 

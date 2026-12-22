@@ -43,5 +43,9 @@ describe('Chaos Engine', () => {
 
     // Engine ran without crashing; violation review happens via the JSONL output.
     expect(results.length).toBeGreaterThan(0);
+    // A session that could not reach any server checks nothing and still says 'passed'.
+    const empty = results.filter(r => r.invariant_checks === 0).length;
+    console.log(`[Chaos] Sessions that checked nothing: ${empty}`);
+    expect(empty).toBeLessThanOrEqual(results.length * 0.1);
   }, 900000);
 });

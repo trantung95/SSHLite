@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.0.7 - Reliable move, rename, paste and Expand All (issues #14, #16, #18)
+
+- **#16 - Expand All now expands.** It opened only the first level, because the built-in command it relied on does not exist in any VS Code version. It now opens every folder that is already loaded, without listing more folders on the server.
+- **#16 - File explorer no longer stays on "Loading".** The row could miss its own refresh until the next automatic one (10 seconds by default).
+- **#18 - Move works between filesystems** on Secure Shell (SSH) servers, for example from `/home` to a separately mounted disk, keeping permissions, times and symbolic links.
+- **#18 - Files open in the editor follow a move**, also inside a moved folder or to another server. Saving used to re-create the file at its old path. An edit saved while the move is still running is kept too.
+- **#14, #18 - No silent overwrite.** Moving or pasting into a folder that cannot be listed now asks first, and a move or rename with sudo (administrator rights) refuses an existing destination.
+- **Rename keeps edits that are still being saved.** Renaming a file or folder while an edit was uploading could leave the edit under the old name, without an error. Rename now waits for that upload, and an edit saved meanwhile goes to the new name.
+- **#18 - Two moves at the same time keep both files.** Files with the same name, dragged into the same folder on another disk or server while the first move was still running, replaced each other.
+- **#18 - A folder selected together with its children moves whole**, for example after Shift+click on an open folder. It used to show errors or pull files out of the folder.
+- **#14 - Cut and paste into the same folder** no longer renames the item to "name (copy)".
+- **#18 - Dropping on a connection row** works when the home folder is empty or `/`, and a clashing folder such as `release-1.0` becomes `release-1.0 (copy)`.
+
 ## v1.0.6 - Clearer native Secure Shell (SSH) controls and reliable Remote-SSH activation
 
 Click through the native Secure Shell (SSH) sidebar with clearer host and remote-file states, distinct search and filename-filter actions, port forwards grouped by host, readable activity progress, and confirmations that make the outcome clear before an operation runs. The visible action density remains unchanged, preserving familiar click targets and keyboard access.

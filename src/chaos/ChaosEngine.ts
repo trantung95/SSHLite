@@ -89,11 +89,15 @@ export class ChaosEngine {
 
         let faultInjectTimer: NodeJS.Timeout | undefined;
         let faultRecoverTimer: NodeJS.Timeout | undefined;
+        let injecting: Promise<void> | undefined;
         let injected = false;
         let recovered = false;
         const recoverFault = async (): Promise<void> => {
           if (recovered) return;
           recovered = true;
+          // The session can end while the fault is still being injected. Recovering
+          // before it lands would leave the server frozen for the rest of the run.
+          await injecting;
           if (pss.fault && injected) {
             const f = faultByName(pss.fault.name);
             if (f) {
@@ -106,7 +110,7 @@ export class ChaosEngine {
         if (pss.fault) {
           const f = faultByName(pss.fault.name);
           if (f) {
-            faultInjectTimer = setTimeout(async () => {
+            const inject = async (): Promise<void> => {
               try {
                 await f.inject(serverCfg, pss.fault!.params);
                 injected = true;
@@ -115,7 +119,8 @@ export class ChaosEngine {
                 // dockerPause cannot deadlock the session by freezing chains forever.
                 faultRecoverTimer = setTimeout(() => { void recoverFault(); }, 5000);
               } catch { /* best-effort */ }
-            }, pss.fault.atMs);
+            };
+            faultInjectTimer = setTimeout(() => { injecting = inject(); }, pss.fault.atMs);
           }
         }
 
@@ -134,8 +139,8 @@ export class ChaosEngine {
           await Promise.race([chainsPromise, sessionDeadline]);
         } finally {
           if (faultInjectTimer) clearTimeout(faultInjectTimer);
-          if (faultRecoverTimer) clearTimeout(faultRecoverTimer);
           await recoverFault();
+          if (faultRecoverTimer) clearTimeout(faultRecoverTimer);
 
           for (const inv of INVARIANTS_AFTER_SESSION) {
             const before = sessionStartSnapshots.get(inv.name)!;

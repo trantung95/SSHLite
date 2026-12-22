@@ -10,6 +10,7 @@ import { FileService } from '../services/FileService';
 import { PriorityQueueService, PreloadPriority } from '../services/PriorityQueueService';
 import { ActivityService } from '../services/ActivityService';
 import { infoLog } from '../utils/diagnosticLog';
+import { withDestinationNames, withoutNested } from '../utils/destinationNames';
 
 // Retained for activation compatibility; Remote Files now uses native ThemeIcon
 // presentation so product icon themes can style connection roots consistently.
@@ -1298,7 +1299,14 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       // Create tree items for active connections and store refs for targeted refreshes
       for (const conn of orderedActive) {
         const currentPath = this.getCurrentPath(conn.id);
-        const item = new ConnectionTreeItem(conn, currentPath);
+        // VS Code matches a refresh to a row by object identity. Handing out a new
+        // object each time the roots are read (Expand All does so too) orphaned the
+        // row on screen: later refreshes were ignored and "Loading" stayed (issue #16).
+        const fresh = new ConnectionTreeItem(conn, currentPath);
+        const shown = this.connectionTreeItemRefs.get(conn.id);
+        const item = shown instanceof ConnectionTreeItem && shown.connection === conn
+          ? Object.assign(shown, fresh)
+          : fresh;
         // Show connection.filtered contextValue when any filename filter is active on this connection
         const filterDesc = this.buildConnectionFilterDescription(conn.id);
         if (filterDesc !== undefined) {
@@ -1699,6 +1707,28 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
   }
 
   /**
+   * Every folder in the tree whose listing is already loaded, parents first, for
+   * Expand All (issue #16). Reads the cache only: Expand All must never crawl the
+   * server.
+   */
+  getLoadedFolders(): TreeItem[] {
+    const folders: FileTreeItem[] = [];
+    for (const connection of this.getOrderedConnections()) {
+      const pending = [this.getCurrentPath(connection.id)];
+      for (let i = 0; i < pending.length; i++) {
+        for (const file of this.getCached(connection.id, pending[i]) ?? []) {
+          // A child is always deeper than its parent, so this cannot loop.
+          if (file.isDirectory && this.getCached(connection.id, file.path)) {
+            folders.push(new FileTreeItem(file, connection));
+            pending.push(file.path);
+          }
+        }
+      }
+    }
+    return folders;
+  }
+
+  /**
    * Get parent element
    * This is critical for VS Code's tree virtualization - must return correct parent
    * so items are rendered at the correct indentation level when scrolling
@@ -1866,11 +1896,18 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
    * - Parent folder ("..") → the parent path.
    * Returns undefined for any other / empty target so the caller can prompt.
    */
-  private resolveDropDestination(
+  private async resolveDropDestination(
     target: TreeItem | undefined
-  ): { connection: SSHConnection; folder: string } | undefined {
+  ): Promise<{ connection: SSHConnection; folder: string } | undefined> {
     if (target instanceof ConnectionTreeItem) {
-      return { connection: target.connection, folder: this.resolveCurrentPathSync(target.connection.id) };
+      let folder = this.resolveCurrentPathSync(target.connection.id);
+      if (folder === '~' || folder.startsWith('~/')) {
+        // Home not derivable from the listing (it is empty, or home is "/", usual on
+        // FTP). SFTP does not expand '~', so ask the connection.
+        const home = (await target.connection.resolveHomePath()).replace(/\/+$/, '');
+        folder = home + folder.substring(1) || '/';
+      }
+      return { connection: target.connection, folder };
     }
     if (target instanceof FileTreeItem) {
       const folder = target.file.isDirectory
@@ -1898,7 +1935,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       return;
     }
 
-    const dest = this.resolveDropDestination(target);
+    const dest = await this.resolveDropDestination(target);
     if (!dest) {
       vscode.window.setStatusBarMessage('$(info) Drop onto a folder or connection to move files', 3000);
       infoLog('file-tree-dnd', 'drop-no-target', { count: entries.length });
@@ -1908,7 +1945,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
 
     // Filter out no-ops (already in this folder) and illegal moves (folder into itself).
     const moves: DraggedFileEntry[] = [];
-    for (const entry of entries) {
+    for (const entry of withoutNested(entries)) {
       const sameHost = entry.connectionId === destConnection.id;
       const srcParent = path.posix.dirname(entry.remotePath) || '/';
       if (sameHost && srcParent === destFolder) {
@@ -1942,18 +1979,15 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       }
     }
 
-    // Existing names at the destination → conflict-safe rename (keep both, never
-    // overwrite). Matches cut+paste; honours "never sacrifice data correctness".
-    const existing = await destConnection.listFiles(destFolder).catch(() => []);
-    const existingNames = new Set(existing.map((e) => e.name));
-
     infoLog('file-tree-dnd', 'drop-move-start', {
       count: moves.length,
       destConn: destConnection.id,
       destFolder,
     });
 
-    await vscode.window.withProgress(
+    // Existing names at the destination → conflict-safe rename (keep both, never
+    // overwrite). Matches cut+paste; honours "never sacrifice data correctness".
+    await withDestinationNames(destConnection, destFolder, (existingNames) => vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
         title: `Moving to ${destConnection.host.name}:${destFolder}`,
@@ -1969,7 +2003,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
           }
           const srcConn = sourceConnections.get(entry.connectionId)!;
           const sameHost = srcConn.id === destConnection.id;
-          const destName = this.fileService.nextCopyName(entry.name, existingNames);
+          const destName = this.fileService.nextCopyName(entry.name, existingNames, entry.isDirectory);
           existingNames.add(destName);
           const destPath = destFolder.endsWith('/') ? `${destFolder}${destName}` : `${destFolder}/${destName}`;
 
@@ -1979,16 +2013,20 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
             if (sameHost) {
               await this.fileService.moveRemoteSameHost(srcConn, entry.remotePath, destPath);
             } else {
-              await this.fileService.copyRemoteCrossHost(
-                srcConn, entry.remotePath, destConnection, destPath, entry.isDirectory, token
-              );
-              try {
-                await this.fileService.deleteRemotePath(srcConn, entry.remotePath, entry.isDirectory);
-              } catch (delErr) {
-                vscode.window.showWarningMessage(
-                  `Moved ${entry.name} to destination, but failed to remove the source copy: ${(delErr as Error).message}`
+              await this.fileService.whileMoving(srcConn.id, entry.remotePath, destConnection, destPath, async () => {
+                await this.fileService.copyRemoteCrossHost(
+                  srcConn, entry.remotePath, destConnection, destPath, entry.isDirectory, token
                 );
-              }
+                try {
+                  await this.fileService.deleteRemotePath(srcConn, entry.remotePath, entry.isDirectory);
+                  return true;
+                } catch (delErr) {
+                  vscode.window.showWarningMessage(
+                    `Moved ${entry.name} to destination, but failed to remove the source copy: ${(delErr as Error).message}`
+                  );
+                  return false;
+                }
+              });
             }
             movedSources.push({ connId: srcConn.id, srcPath: entry.remotePath });
             done++;
@@ -2016,7 +2054,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
           vscode.window.setStatusBarMessage(`$(check) Moved ${label} to ${destFolder}`, 3000);
         }
       }
-    );
+    ));
   }
 
   /**

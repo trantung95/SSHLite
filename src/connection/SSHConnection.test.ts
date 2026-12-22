@@ -1223,9 +1223,21 @@ describe('SSHConnection - Actual Class', () => {
     });
 
     describe('sudoRename', () => {
-      it('should use mv with both paths escaped', async () => {
-        await connection.sudoRename('/etc/old.conf', '/etc/new.conf', 'pass');
-        expect(extractInnerCmd(lastExecCmd)).toContain("mv '/etc/old.conf' '/etc/new.conf'");
+      const run = (stdout: string) => jest.spyOn(connection as any, '_sudoExecRaw')
+        .mockResolvedValueOnce({ stdout: Buffer.from(stdout), stderr: '', code: 0 });
+
+      it('should refuse an existing destination, escape both paths and wait until mv is done', async () => {
+        const exec = run('SSHLITE_MOVED\n');
+        await connection.sudoRename("/etc/it's.conf", '/etc/new.conf', 'pass');
+        const [command, , , options] = exec.mock.calls[0] as [string, string, unknown, unknown];
+        expect(command).toContain("mv '/etc/it'\\''s.conf' '/etc/new.conf'");
+        expect(command).toContain("if [ -e '/etc/new.conf' ]");
+        expect(options).toEqual({ runAsUser: undefined, untilDone: true });
+      });
+
+      it('should fail when the channel closed before mv finished', async () => {
+        run('');
+        await expect(connection.sudoRename('/etc/a', '/etc/b', 'pass')).rejects.toThrow('Connection lost');
       });
     });
 

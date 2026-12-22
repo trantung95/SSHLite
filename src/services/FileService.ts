@@ -68,6 +68,9 @@ interface BackupEntry {
   hostName: string;
 }
 
+/** `mv` failed after it started: source and destination may both exist now. */
+class PartialMoveError extends Error {}
+
 /**
  * Service for file operations and auto-sync
  */
@@ -99,6 +102,8 @@ export class FileService {
 
   // Lock for file operations to prevent concurrent access
   private fileOperationLocks: Map<string, Promise<void>> = new Map();
+  /** Remote paths being moved right now; saves below them wait for `done`. */
+  private activeMoves: Set<{ connectionId: string; path: string; done: Promise<void> }> = new Set();
 
   // Priority queue service for file preloading
   private priorityQueue: PriorityQueueService;
@@ -1070,7 +1075,26 @@ export class FileService {
       fs.mkdirSync(dir, { recursive: true });
     }
 
-    return normalizeLocalPath(filePath);
+    // A file that was moved while open keeps its local copy, which is named after the
+    // OLD remote path. A new file at that old path needs another local copy, or the
+    // moved file would be shown (and saved) in its place (issue #18).
+    let localPath = normalizeLocalPath(filePath);
+    for (let n = 2; this.isLocalPathTaken(localPath, connectionId, remotePath); n++) {
+      const altDir = path.join(dir, `moved-${n}`);
+      fs.mkdirSync(altDir, { recursive: true });
+      localPath = normalizeLocalPath(path.join(altDir, path.basename(filePath)));
+    }
+    return localPath;
+  }
+
+  /** True when an open editor uses this local copy for a different remote file. */
+  private isLocalPathTaken(localPath: string, connectionId: string, remotePath: string): boolean {
+    if (!vscode.workspace.textDocuments?.some((d) => normalizeLocalPath(d.uri.fsPath) === localPath)) {
+      return false;
+    }
+    // After a restart there is no mapping yet, only the metadata on disk.
+    const owner = this.fileMappings.get(localPath) ?? this.getRemotePathFromMetadata(localPath);
+    return !!owner && (owner.remotePath !== remotePath || owner.connectionId !== connectionId);
   }
 
   /**
@@ -2081,7 +2105,28 @@ export class FileService {
     const uploadFn = async () => {
       console.log(`[SSH Lite Save] Debounce fired, starting upload for ${fileName}`);
       this.pendingUploads.delete(localPath);
-      const uploadPromise = this.uploadFileWithAudit(mapping, textContent);
+      const previous = this.pendingUploadPromises.get(localPath);
+      const upload = async () => {
+        // Ask first, wait after: a newer question replaces an older one, so saving
+        // five times leaves one question, not five in a row.
+        const confirmed = await this.confirmUpload(mapping, textContent);
+        // One upload per file at a time, in the order saved: two writes to the same
+        // file at once could leave the older text, or a mix, on the server. Also wait
+        // when declined: moves look at the latest entry only, and `previous` may still run.
+        await previous?.catch(() => undefined);
+        if (!confirmed) {
+          return;
+        }
+        // Saved while the file is being moved: upload once it has arrived, to its new
+        // place. The old path is about to disappear, and the edit with it (issue #18).
+        // Look again each time: a folder can be on its way with the file it just received.
+        const moving = () => [...this.activeMoves].find((m) => this.isMappingUnder(mapping, m.connectionId, m.path));
+        for (let move = moving(); move; move = moving()) {
+          await move.done;
+        }
+        await this.uploadFileWithAudit(mapping, textContent);
+      };
+      const uploadPromise = upload();
       this.pendingUploadPromises.set(localPath, uploadPromise);
       try {
         await uploadPromise;
@@ -2089,7 +2134,9 @@ export class FileService {
       } catch (err) {
         console.log(`[SSH Lite Save] Upload FAILED for ${fileName}: ${(err as Error).message}`);
       } finally {
-        this.pendingUploadPromises.delete(localPath);
+        if (this.pendingUploadPromises.get(localPath) === uploadPromise) {
+          this.pendingUploadPromises.delete(localPath); // a later save may have queued behind this one
+        }
       }
     };
 
@@ -2119,35 +2166,17 @@ export class FileService {
   }
 
   /**
-   * Upload a file after save with audit logging
+   * Ask before uploading when `sshLite.confirmUpload` is on. False means: do not upload.
    */
-  private async uploadFileWithAudit(mapping: FileMapping, newContent: string): Promise<void> {
-    const connectionManager = ConnectionManager.getInstance();
-    const connection = connectionManager.getConnection(mapping.connectionId);
-
-    console.log(`[SSH Lite Save] uploadFileWithAudit: ${path.basename(mapping.remotePath)}, connection=${connection ? 'active' : 'NULL'}, content=${newContent.length} chars`);
-
+  private async confirmUpload(mapping: FileMapping, newContent: string): Promise<boolean> {
+    const connection = ConnectionManager.getInstance().getConnection(mapping.connectionId);
     if (!connection) {
-      const fileName = path.basename(mapping.remotePath);
-      console.log(`[SSH Lite Save] FAILED: no connection for ${mapping.connectionId}`);
-      vscode.window.showWarningMessage(
-        `Cannot save ${fileName}: connection to ${mapping.connectionId} is no longer active`
-      );
-      this.uploadSpinners.get(mapping.localPath)?.dispose();
-      this.uploadSpinners.delete(mapping.localPath);
-      vscode.window.setStatusBarMessage(`$(error) Save failed: ${fileName} (disconnected)`, 5000);
-      // Mark upload failed — tab shows ✗ badge via FileDecorationProvider
-      this.uploadingFiles.delete(mapping.localPath);
-      this.failedUploadFiles.add(mapping.localPath);
-      this._onUploadStateChanged.fire();
-      return;
+      return true; // uploadFileWithAudit reports the lost connection
     }
 
     // Check if upload confirmation is enabled
     const config = vscode.workspace.getConfiguration('sshLite');
-    const confirmUpload = config.get<boolean>('confirmUpload', false);
-
-    if (confirmUpload) {
+    if (config.get<boolean>('confirmUpload', false)) {
       const fileName = path.basename(mapping.remotePath);
       const fileSize = Buffer.byteLength(newContent, 'utf-8');
       const oldSize = mapping.originalContent ? Buffer.byteLength(mapping.originalContent, 'utf-8') : 0;
@@ -2188,7 +2217,7 @@ export class FileService {
         vscode.window.setStatusBarMessage(`$(x) Upload cancelled`, 2000);
         this.uploadingFiles.delete(mapping.localPath);
         this._onUploadStateChanged.fire();
-        return;
+        return false;
       }
 
       if (selected.value === 'diff') {
@@ -2198,8 +2227,35 @@ export class FileService {
         this.uploadSpinners.delete(mapping.localPath);
         this.uploadingFiles.delete(mapping.localPath);
         this._onUploadStateChanged.fire();
-        return; // User can save again after reviewing
+        return false; // User can save again after reviewing
       }
+    }
+    return true;
+  }
+
+  /**
+   * Upload a file after save with audit logging
+   */
+  private async uploadFileWithAudit(mapping: FileMapping, newContent: string): Promise<void> {
+    const connectionManager = ConnectionManager.getInstance();
+    const connection = connectionManager.getConnection(mapping.connectionId);
+
+    console.log(`[SSH Lite Save] uploadFileWithAudit: ${path.basename(mapping.remotePath)}, connection=${connection ? 'active' : 'NULL'}, content=${newContent.length} chars`);
+
+    if (!connection) {
+      const fileName = path.basename(mapping.remotePath);
+      console.log(`[SSH Lite Save] FAILED: no connection for ${mapping.connectionId}`);
+      vscode.window.showWarningMessage(
+        `Cannot save ${fileName}: connection to ${mapping.connectionId} is no longer active`
+      );
+      this.uploadSpinners.get(mapping.localPath)?.dispose();
+      this.uploadSpinners.delete(mapping.localPath);
+      vscode.window.setStatusBarMessage(`$(error) Save failed: ${fileName} (disconnected)`, 5000);
+      // Mark upload failed — tab shows ✗ badge via FileDecorationProvider
+      this.uploadingFiles.delete(mapping.localPath);
+      this.failedUploadFiles.add(mapping.localPath);
+      this._onUploadStateChanged.fire();
+      return;
     }
 
     // Save backup of old content before upload
@@ -3535,7 +3591,7 @@ export class FileService {
 
     // Start the progressive download (use try-catch to cleanup on immediate failure)
     try {
-      await downloadManager.startProgressiveDownload(connection, remoteFile);
+      await downloadManager.startProgressiveDownload(connection, remoteFile, this.getLocalFilePath(connection.id, remoteFile.path));
     } catch (error) {
       cleanup();
       throw error;
@@ -4470,8 +4526,8 @@ export class FileService {
     const newPath = `${parentDir}/${newName.trim()}`;
 
     try {
-      await connection.rename(remoteFile.path, newPath);
-      this.updateFileMappingsAfterRename(connection.id, remoteFile.path, newPath, remoteFile.isDirectory);
+      await this.whileMoving(connection.id, remoteFile.path, connection, newPath, () =>
+        connection.rename(remoteFile.path, newPath));
 
       this.auditService.log({
         action: 'rename',
@@ -4494,12 +4550,10 @@ export class FileService {
           connection,
           oldName,
           async (password: string) => {
-            if (connection.sudoMode) {
-              await connection.sudoRename(remoteFile.path, newPath, password);
-            } else {
-              await this.commandGuard.sudoRename(connection, remoteFile.path, newPath, password);
-            }
-            this.updateFileMappingsAfterRename(connection.id, remoteFile.path, newPath, remoteFile.isDirectory);
+            await this.whileMoving(connection.id, remoteFile.path, connection, newPath, () =>
+              connection.sudoMode
+                ? connection.sudoRename(remoteFile.path, newPath, password)
+                : this.commandGuard.sudoRename(connection, remoteFile.path, newPath, password));
             this.auditService.log({
               action: 'rename', connectionId: connection.id, hostName: connection.host.name,
               username: connection.host.username, remotePath: remoteFile.path, localPath: newPath, success: true,
@@ -4559,8 +4613,7 @@ export class FileService {
     const trimmedPath = newPath.trim();
 
     try {
-      await connection.rename(remoteFile.path, trimmedPath);
-      this.updateFileMappingsAfterRename(connection.id, remoteFile.path, trimmedPath, remoteFile.isDirectory);
+      await this.renameOrMove(connection, remoteFile.path, trimmedPath);
 
       this.auditService.log({
         action: 'move',
@@ -4584,12 +4637,11 @@ export class FileService {
           connection,
           remoteFile.name,
           async (password: string) => {
-            if (connection.sudoMode) {
-              await connection.sudoRename(remoteFile.path, trimmedPath, password);
-            } else {
-              await this.commandGuard.sudoRename(connection, remoteFile.path, trimmedPath, password);
-            }
-            this.updateFileMappingsAfterRename(connection.id, remoteFile.path, trimmedPath, remoteFile.isDirectory);
+            await this.whileMoving(connection.id, remoteFile.path, connection, trimmedPath, () =>
+              connection.sudoMode
+                ? connection.sudoRename(remoteFile.path, trimmedPath, password)
+                : this.commandGuard.sudoRename(connection, remoteFile.path, trimmedPath, password)
+            );
             this.auditService.log({
               action: 'move', connectionId: connection.id, hostName: connection.host.name,
               username: connection.host.username, remotePath: remoteFile.path, localPath: trimmedPath, success: true,
@@ -4623,6 +4675,14 @@ export class FileService {
    */
   private escapePathForShell(p: string): string {
     return p.replace(/'/g, "'\\''");
+  }
+
+  /**
+   * One literal shell word in sh, bash, csh and fish alike. fish also treats a
+   * backslash inside single quotes as an escape, so those go outside the quotes.
+   */
+  private quoteForAnyShell(value: string): string {
+    return `'${value.replace(/['\\]/g, (c) => `'\\${c}'`)}'`;
   }
 
   /**
@@ -4800,9 +4860,71 @@ export class FileService {
   }
 
   /**
-   * Move a remote file/folder on the same host using SFTP rename.
-   * SFTP rename only works within the same filesystem; callers can fall back to
-   * cross-host copy+delete if this throws.
+   * Rename, falling back to the server's own `mv` when the server refuses.
+   *
+   * A rename cannot cross filesystems (for example /home to a separately mounted
+   * /data) and the SFTP server only answers a bare "Failure", so the reason is not
+   * knowable here (issue #18). `mv` copies then deletes server-side, keeping
+   * permissions, times and symbolic links. It never overwrites: an existing
+   * destination is refused. File Transfer Protocol (FTP) has no shell, so there the
+   * original error stands.
+   *
+   * Files open in an editor follow the move (see `whileMoving`).
+   */
+  private async renameOrMove(connection: SSHConnection, srcPath: string, destPath: string): Promise<void> {
+    await this.whileMoving(connection.id, srcPath, connection, destPath, () =>
+      this.renameOrMoveOnServer(connection, srcPath, destPath)
+    );
+  }
+
+  private async renameOrMoveOnServer(connection: SSHConnection, srcPath: string, destPath: string): Promise<void> {
+    try {
+      await connection.rename(srcPath, destPath);
+      return;
+    } catch (error) {
+      const err = error as Error;
+      if (this.isPermissionDenied(err) || !connection.capabilities.supportsExec) {
+        throw err;
+      }
+      infoLog('file-service', 'move/rename-refused', { connectionId: connection.id, srcPath, destPath, error: err.message });
+
+      // Everything must be readable, and every folder that has to be emptied must be
+      // writable, BEFORE mv starts: otherwise it copies everything and only then fails
+      // to remove the source. Exit code 1 means nothing was touched. Run through sh
+      // because the login shell may be fish or csh.
+      const blocked =
+        'for f; do [ -L "$f" ] && continue; ' +
+        'if [ ! -r "$f" ]; then echo "$f"; ' +
+        'elif [ -d "$f" ] && { [ ! -w "$f" ] || [ ! -x "$f" ]; } && [ -n "$(ls -A "$f")" ]; then echo "$f"; fi; done';
+      const script =
+        'if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "No such file" >&2; exit 1; fi; ' +
+        'if [ -e "$2" ] || [ -L "$2" ]; then echo "Destination already exists" >&2; exit 1; fi; ' +
+        'if [ ! -d "$4" ]; then echo "Destination folder does not exist" >&2; exit 1; fi; ' +
+        'if [ ! -w "$3" ] || [ ! -w "$4" ]; then echo "Permission denied" >&2; exit 1; fi; ' +
+        'if ! b=$(find "$1" -exec sh -c "$5" sh {} + 2>/dev/null) || [ -n "$b" ]; then ' +
+        'echo "Permission denied: $b" >&2; exit 1; fi; ' +
+        'mv -- "$1" "$2" || exit 3; echo SSHLITE_MOVED';
+      const args = [srcPath, destPath, path.posix.dirname(srcPath), path.posix.dirname(destPath), blocked]
+        .map((arg) => this.quoteForAnyShell(arg))
+        .join(' ');
+      const result = await connection.execWithExitCode(`sh -c '${script}' sh ${args}`);
+      // A lost connection closes the channel without an exit code, which reads as 0:
+      // only the marker proves that mv finished.
+      if (result.code !== 0 || !result.stdout.includes('SSHLITE_MOVED')) {
+        const reason = result.stderr.trim() || (result.code ? `mv exited with code ${result.code}` : 'connection lost during the move');
+        infoLog('file-service', 'move/mv-failed', { connectionId: connection.id, srcPath, destPath, code: result.code, reason });
+        if (result.code !== 1) {
+          throw new PartialMoveError(`${reason}. The move stopped part-way: check both ${srcPath} and ${destPath}`);
+        }
+        throw new Error(`${err.message} (${reason})`);
+      }
+      infoLog('file-service', 'move/mv-ok', { connectionId: connection.id, srcPath, destPath });
+    }
+  }
+
+  /**
+   * Move a remote file/folder on the same host: rename, or `mv` across filesystems.
+   * Files open in an editor follow the move.
    */
   async moveRemoteSameHost(
     connection: SSHConnection,
@@ -4810,7 +4932,7 @@ export class FileService {
     destPath: string
   ): Promise<void> {
     try {
-      await connection.rename(srcPath, destPath);
+      await this.renameOrMove(connection, srcPath, destPath);
       this.auditService.log({
         action: 'move',
         connectionId: connection.id,
@@ -4827,7 +4949,9 @@ export class FileService {
           connection,
           srcPath.split('/').pop() || srcPath,
           async (password: string) => {
-            await this.commandGuard.sudoRename(connection, srcPath, destPath, password);
+            await this.whileMoving(connection.id, srcPath, connection, destPath, () =>
+              this.commandGuard.sudoRename(connection, srcPath, destPath, password)
+            );
             this.auditService.log({
               action: 'move', connectionId: connection.id, hostName: connection.host.name,
               username: connection.host.username, remotePath: srcPath, localPath: destPath, success: true,
@@ -4948,28 +5072,81 @@ export class FileService {
     }
   }
 
+  private isMappingUnder(mapping: FileMapping, connectionId: string, remotePath: string): boolean {
+    return mapping.connectionId === connectionId &&
+      (mapping.remotePath === remotePath || mapping.remotePath.startsWith(remotePath + '/'));
+  }
+
   /**
-   * Update file mappings after a rename/move so open tabs track the new remote path.
+   * Run a move or rename while keeping edits of the moved files safe: uploads already under way
+   * finish first, and a save made during the move waits, then goes to the new place.
+   * `move` resolves to false when the source is still there, so editors stay on it.
    */
-  private updateFileMappingsAfterRename(
-    connectionId: string,
-    oldPath: string,
-    newPath: string,
-    isDirectory: boolean
-  ): void {
-    for (const [, mapping] of this.fileMappings) {
-      if (mapping.connectionId !== connectionId) {
+  async whileMoving(
+    srcConnectionId: string,
+    srcPath: string,
+    destConnection: SSHConnection,
+    destPath: string,
+    move: () => Promise<boolean | void>
+  ): Promise<void> {
+    const uploading = () => [...this.fileMappings].filter(([localPath, mapping]) =>
+      this.isMappingUnder(mapping, srcConnectionId, srcPath) &&
+      (this.pendingUploads.has(localPath) || this.pendingUploadPromises.has(localPath)));
+    for (let open = uploading(); open.length > 0; open = uploading()) {
+      await Promise.all(open.map(([localPath]) => this.flushPendingUpload(localPath).catch(() => undefined)));
+    }
+
+    let release!: () => void;
+    const entry = {
+      connectionId: srcConnectionId,
+      path: srcPath,
+      done: new Promise<void>((resolve) => { release = resolve; }),
+    };
+    this.activeMoves.add(entry);
+    try {
+      if ((await move()) !== false) {
+        this.followMovedPath(srcConnectionId, srcPath, destConnection, destPath);
+      }
+    } finally {
+      this.activeMoves.delete(entry);
+      release();
+    }
+  }
+
+  /**
+   * Point files open in an editor at their new place after a move, so the next save
+   * goes there instead of re-creating the old path (issue #18). Covers the moved
+   * path itself and everything below it, also when it moved to another server.
+   */
+  private followMovedPath(srcConnectionId: string, oldPath: string, destConnection: SSHConnection, newPath: string): void {
+    for (const [localPath, mapping] of this.fileMappings) {
+      if (!this.isMappingUnder(mapping, srcConnectionId, oldPath)) {
         continue;
       }
-      if (isDirectory) {
-        if (mapping.remotePath.startsWith(oldPath + '/')) {
-          mapping.remotePath = newPath + mapping.remotePath.substring(oldPath.length);
-        }
-      } else {
-        if (mapping.remotePath === oldPath) {
-          mapping.remotePath = newPath;
-        }
+      mapping.remotePath = newPath + mapping.remotePath.substring(oldPath.length);
+      if (mapping.remoteFile) {
+        mapping.remoteFile = {
+          ...mapping.remoteFile,
+          path: mapping.remotePath,
+          name: path.posix.basename(mapping.remotePath),
+          connectionId: destConnection.id,
+        };
       }
+      if (destConnection.id !== srcConnectionId) {
+        mapping.connectionId = destConnection.id;
+        mapping.connection = destConnection;
+        // The backup stayed on the old server, and the new copy has its own time.
+        mapping.serverBackupPath = undefined;
+        mapping.lastRemoteModTime = undefined;
+      }
+      // Reconnecting this editor after a restart reads the path from here.
+      this.saveFileMetadata(localPath, mapping.remotePath, mapping.connectionId);
+      if (this.currentWatchedFile?.localPath === localPath) {
+        this.stopCurrentFileWatch()
+          .then(() => this.startFileWatch(localPath, mapping))
+          .catch((err) => infoLog('file-service', 'move/rewatch-failed', { error: (err as Error).message }));
+      }
+      infoLog('file-service', 'move/open-file-follows', { connectionId: destConnection.id, remotePath: mapping.remotePath });
     }
   }
 
@@ -5187,6 +5364,9 @@ export class FileService {
 
   /** Check if an error is a permission denied error */
   private isPermissionDenied(error: Error): boolean {
+    if (error instanceof PartialMoveError) {
+      return false; // a sudo retry would move the rest INTO the copy that already exists
+    }
     const msg = error.message.toLowerCase();
     return msg.includes('permission denied') || msg.includes('eacces');
   }

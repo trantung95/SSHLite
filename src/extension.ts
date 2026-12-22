@@ -49,6 +49,7 @@ import { setDiagOutputChannel, refreshDiagEnabled, infoLog } from './utils/diagn
 import { setTabPrefixMode, TabPrefixMode } from './utils/connectionPrefix';
 import { resolveTreeSelection } from './utils/treeSelection';
 import { ensureCapability, hasCapability, ConnectionCapabilityKey } from './utils/capabilityGuard';
+import { withDestinationNames, withoutNested } from './utils/destinationNames';
 import { expandAllInViews, expandFirstLevelInViews, ExpandableTreeView } from './utils/treeExpand';
 import { formatErrorMessage } from './ui/nativeFeedback';
 
@@ -1882,11 +1883,9 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      const existing = await destConnection.listFiles(destFolder).catch(() => []);
-      const existingNames = new Set(existing.map((e) => e.name));
-
+      const items = clipboard.operation === 'cut' ? withoutNested(clipboard.items) : clipboard.items;
       const sourceConnections = new Map<string, SSHConnection>();
-      for (const entry of clipboard.items) {
+      for (const entry of items) {
         if (!sourceConnections.has(entry.connectionId)) {
           const conn = connectionManager.getConnection(entry.connectionId);
           if (!conn) {
@@ -1899,7 +1898,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
       logCommand('pasteRemoteItem', `${clipboard.operation} → ${destFolder} on ${destConnection.host.name}`);
 
-      await vscode.window.withProgress(
+      await withDestinationNames(destConnection, destFolder, (existingNames) => vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
           title: `${clipboard.operation === 'cut' ? 'Moving' : 'Copying'} to ${destConnection.host.name}:${destFolder}`,
@@ -1909,15 +1908,24 @@ export function activate(context: vscode.ExtensionContext): void {
           const movedSources: Array<{ srcConnId: string; srcPath: string }> = [];
           let doneCount = 0;
 
-          for (const entry of clipboard.items) {
+          for (const entry of items) {
             if (token.isCancellationRequested) { break; }
             const srcConn = sourceConnections.get(entry.connectionId)!;
             const isSameHost = srcConn.id === destConnection.id;
+            if (
+              clipboard.operation === 'cut' && isSameHost &&
+              path.posix.dirname(entry.remotePath) === (destFolder.replace(/\/+$/, '') || '/')
+            ) {
+              // Cut + paste into the folder it already lives in: nothing to move, and
+              // the clash with itself must not rename it to "name (copy)".
+              logResult('pasteRemoteItem', true, `${entry.name} is already in ${destFolder}`);
+              continue;
+            }
             const destName = fileService.nextCopyName(entry.name, existingNames, entry.isDirectory);
             existingNames.add(destName);
             const destPath = destFolder.endsWith('/') ? `${destFolder}${destName}` : `${destFolder}/${destName}`;
 
-            progress.report({ message: `${doneCount + 1}/${clipboard.items.length}: ${entry.name}` });
+            progress.report({ message: `${doneCount + 1}/${items.length}: ${entry.name}` });
 
             try {
               if (clipboard.operation === 'copy') {
@@ -1930,14 +1938,18 @@ export function activate(context: vscode.ExtensionContext): void {
                 if (isSameHost) {
                   await fileService.moveRemoteSameHost(srcConn, entry.remotePath, destPath);
                 } else {
-                  await fileService.copyRemoteCrossHost(srcConn, entry.remotePath, destConnection, destPath, entry.isDirectory, token);
-                  try {
-                    await fileService.deleteRemotePath(srcConn, entry.remotePath, entry.isDirectory);
-                  } catch (delErr) {
-                    vscode.window.showWarningMessage(
-                      `Copied ${entry.name} to destination, but failed to remove source: ${(delErr as Error).message}`
-                    );
-                  }
+                  await fileService.whileMoving(srcConn.id, entry.remotePath, destConnection, destPath, async () => {
+                    await fileService.copyRemoteCrossHost(srcConn, entry.remotePath, destConnection, destPath, entry.isDirectory, token);
+                    try {
+                      await fileService.deleteRemotePath(srcConn, entry.remotePath, entry.isDirectory);
+                      return true;
+                    } catch (delErr) {
+                      vscode.window.showWarningMessage(
+                        `Copied ${entry.name} to destination, but failed to remove source: ${(delErr as Error).message}`
+                      );
+                      return false;
+                    }
+                  });
                 }
                 movedSources.push({ srcConnId: srcConn.id, srcPath: entry.remotePath });
               }
@@ -1963,7 +1975,7 @@ export function activate(context: vscode.ExtensionContext): void {
             }
           }
         }
-      );
+      ));
     }),
 
     // Copy host to clipboard
@@ -2264,19 +2276,16 @@ export function activate(context: vscode.ExtensionContext): void {
 
     // State 0 → 1: Expand all tree nodes recursively
     vscode.commands.registerCommand('sshLite.expandAll', async () => {
-      // `list.expandRecursively` only exists in VS Code 1.94+ (engines floor is
-      // 1.85), so on older hosts it rejects with "command not found" (issue #16).
-      // expandAllInViews falls back to a first-level expand instead of throwing.
+      // VS Code has no built-in "expand everything" command for contributed trees,
+      // so this goes through TreeView.reveal (issue #16). In the file explorer only
+      // folders that are already loaded are expanded: never crawl the server.
       const treeViews: ExpandableTreeView[] = [
         { view: hostTreeView, provider: hostTreeProvider },
-        { view: fileTreeView, provider: fileTreeProvider },
+        { view: fileTreeView, provider: fileTreeProvider, getLoadedFolders: () => fileTreeProvider.getLoadedFolders() },
         { view: activityTreeView, provider: activityTreeProvider },
         { view: portForwardTreeView, provider: portForwardTreeProvider },
       ];
-      await expandAllInViews(
-        (command) => vscode.commands.executeCommand(command),
-        treeViews,
-      );
+      await expandAllInViews(treeViews);
       vscode.commands.executeCommand('setContext', 'sshLite.hosts.expandState', 1);
       vscode.commands.executeCommand('setContext', 'sshLite.fileExplorer.expandState', 1);
       vscode.commands.executeCommand('setContext', 'sshLite.activity.expandState', 1);
