@@ -65,3 +65,6 @@ media/
 
 # VS Code uninstall end-to-end test: packaged VSIX staged for the container.
 test-docker/vscode-uninstall/.artifacts/
+
+# Written by SSH Lite itself when this folder is open in VS Code: names real servers.
+.vscode/ssh-lite-audit.json

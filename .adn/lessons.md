@@ -966,3 +966,4 @@ LESSONS:
 13. A red run on a busy computer is a finding until shown otherwise. Here "No response from server" and a cascade of 50 failures looked like overload; the first failure was a real hang.
 14. .NET regular expressions differ from grep in quiet ways: `IgnoreCase` does not treat the final sigma as a sigma, and a range such as `[\t- ]` also holds the line break. Checking a .NET pattern with JavaScript's `RegExp` rejects class subtraction `[a-[b]]`.
 15. A buffer that grew for one huge file made the time limit of every later file stricter. Limits that depend on a reused object need a test with a second file.
+16. SSH Lite writes `.vscode/ssh-lite-audit.json` into the open folder. It was committed here in April 2026 with real server names and was removed from the whole history on 2026-12-28. Before a push, scan every tracked file for real hosts, not only the added lines, and look at the file list of a search-and-replace before running it.
