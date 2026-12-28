@@ -4,9 +4,16 @@ import { SSHConnection } from '../connection/SSHConnection';
 import { hasCapability } from '../utils/capabilityGuard';
 import { infoLog } from '../utils/diagnosticLog';
 import { outputAfterMarker, runWithPrivateFile, shCommandWithMarker } from '../utils/remoteShell';
+import { isWindowsServer, runPowerShell } from '../utils/windowsServer';
 
 export const ENV_SCHEME = 'sshlite-env';
 export const CRON_SCHEME = 'sshlite-cron';
+
+export const NO_CRONTAB_ON_WINDOWS =
+  'Crontab is not available on a Windows server. Windows runs commands at set times with Task Scheduler (schtasks).';
+
+const WINDOWS_ENVIRONMENT =
+  'foreach($v in [Environment]::GetEnvironmentVariables().GetEnumerator()){$out.Write("$($v.Key)=$($v.Value)`0")}';
 
 /**
  * Build a URI of the form <scheme>://<connectionId>/<path-or-label>
@@ -55,7 +62,9 @@ export class RemoteEnvDocumentProvider implements vscode.TextDocumentContentProv
     }
     try {
       // -0 keeps values with line breaks apart; not every env has it.
-      const out = await connection.exec(shCommandWithMarker('env -0 2>/dev/null || env'));
+      const out = isWindowsServer(connection)
+        ? await runPowerShell(connection, WINDOWS_ENVIRONMENT)
+        : await connection.exec(shCommandWithMarker('env -0 2>/dev/null || env'));
       const sorted = sortEnvironment(outputAfterMarker(out) ?? out);
       return `# Environment on ${connection.host.name}\n# Re-run "Show Remote Env" to refresh\n\n${sorted}`;
     } catch (err) {
@@ -234,6 +243,9 @@ export class RemoteCronDocumentProvider implements vscode.FileSystemProvider {
     }
     if (!hasCapability(connection, 'supportsExec')) {
       throw new Error('Crontab is not available over FTP connections.');
+    }
+    if (isWindowsServer(connection)) {
+      throw new Error(NO_CRONTAB_ON_WINDOWS);
     }
     return connection;
   }

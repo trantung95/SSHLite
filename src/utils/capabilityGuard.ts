@@ -29,6 +29,10 @@ const ACTION_BY_CAP: Record<ConnectionCapabilityKey, string> = {
   supportsSudo: 'Sudo escalation',
 };
 
+function onWindows(connection: IConnection, what: string): string | undefined {
+  return connection?.isWindowsServer === true ? `${what} is not available on a Windows server.` : undefined;
+}
+
 function protocolLabel(connection: IConnection): string {
   return (connection.capabilities?.type ?? 'this').toUpperCase();
 }
@@ -63,7 +67,7 @@ export function ensureCapability(
   }
   const what = action ?? ACTION_BY_CAP[capability];
   void vscode.window.showWarningMessage(
-    `${what} is not available over ${protocolLabel(connection)} connections. Use an SSH connection.`
+    onWindows(connection, what) ?? `${what} is not available over ${protocolLabel(connection)} connections. Use an SSH connection.`
   );
   return false;
 }
@@ -81,6 +85,6 @@ export function assertCapability(
 ): void {
   if (!hasCapability(connection, capability)) {
     const what = action ?? ACTION_BY_CAP[capability];
-    throw new Error(`${what} is not available over ${protocolLabel(connection)} connections.`);
+    throw new Error(onWindows(connection, what) ?? `${what} is not available over ${protocolLabel(connection)} connections.`);
   }
 }

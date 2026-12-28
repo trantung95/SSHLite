@@ -3,6 +3,8 @@ import { SSHConnection } from '../connection/SSHConnection';
 import { SnippetService } from '../services/SnippetService';
 import { ToolsContext, pickConnection } from './sshToolsCommands';
 import { shCommand } from '../utils/remoteShell';
+import { isWindowsServer, runPowerShell } from '../utils/windowsServer';
+import { notUtf8Hint } from './batchAndScriptCommands';
 
 export function registerSnippetCommands(ctx: ToolsContext): vscode.Disposable[] {
   const { log, logResult, outputChannel } = ctx;
@@ -11,7 +13,7 @@ export function registerSnippetCommands(ctx: ToolsContext): vscode.Disposable[] 
   disposables.push(vscode.commands.registerCommand('sshLite.runSnippet', async (preConn?: SSHConnection) => {
     const connection = await pickConnection('Pick host to run snippet', preConn);
     if (!connection) { return; }
-    const snippets = SnippetService.getInstance().getAll();
+    const snippets = SnippetService.getInstance().getAll(isWindowsServer(connection));
     const pick = await vscode.window.showQuickPick(
       snippets.map((s) => ({
         label: s.name,
@@ -25,7 +27,9 @@ export function registerSnippetCommands(ctx: ToolsContext): vscode.Disposable[] 
     log('runSnippet', pick.snip.name);
     try {
       // The built-in ones are written for sh; the user's own run in the account's shell.
-      const res = await connection.execWithExitCode(pick.snip.builtin ? shCommand(pick.snip.command) : pick.snip.command);
+      const res = pick.snip.builtin && isWindowsServer(connection)
+        ? { stdout: await runPowerShell(connection, `$out.Write((&{${pick.snip.command}}|Out-String -Width 200))`), stderr: '', code: 0 }
+        : await connection.execWithExitCode(pick.snip.builtin ? shCommand(pick.snip.command) : pick.snip.command);
       outputChannel.appendLine('\n── ' + pick.snip.name + ' on ' + connection.host.name + ' ──');
       outputChannel.appendLine(pick.snip.command);
       outputChannel.appendLine('');
@@ -35,6 +39,8 @@ export function registerSnippetCommands(ctx: ToolsContext): vscode.Disposable[] 
         outputChannel.appendLine(res.stderr.trimEnd());
       }
       if (res.code !== 0) { outputChannel.appendLine('[exit code ' + res.code + ']'); }
+      const hint = notUtf8Hint(connection, res);
+      if (hint) { outputChannel.appendLine(hint); }
       outputChannel.show(true);
       if (res.code !== 0) {
         const detail = res.stderr.trim().split('\n')[0];

@@ -1,6 +1,7 @@
 import { AuthenticationType, AuthHandlerMiddleware, Client, ClientChannel, createAgent, SFTPWrapper, utils as ssh2Utils } from 'ssh2';
 import * as fs from 'fs';
 import * as net from 'net';
+import * as path from 'path';
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import {
@@ -15,6 +16,9 @@ import {
   SSHError,
 } from '../types';
 import { expandPath } from '../utils/helpers';
+import { ByteReader, readLastLines, readLineRange } from '../utils/remoteLines';
+import { deleteOnWindows, moveOnWindows } from '../services/windowsFiles';
+import { windowsPathProblem } from '../utils/windowsServer';
 import { buildHostId } from '../utils/hostId';
 import { isPrivateKeyEncrypted, opensPrivateKey } from './keyEncryption';
 import { CredentialService, SavedCredential } from '../services/CredentialService';
@@ -43,6 +47,8 @@ import {
   parseSearchStderr,
 } from './searchCommandBuilder';
 import { outputAfterMarker, shCommand, shCommandWithMarker } from '../utils/remoteShell';
+import { ChannelSemaphore } from '../services/ChannelSemaphore';
+import { searchWindowsServer, type WindowsSearchOptions, type WindowsSearchOutcome } from './windowsSearch';
 
 /** The marker of shCommandWithMarker() on stderr too, where a login script can complain about its own commands. */
 const MARK_STDERR = 'echo SSHLITE_OUTPUT_START >&2; ';
@@ -334,6 +340,9 @@ export class SSHConnection implements ISSHConnection {
   private _forwardSockets: Map<number, Set<net.Socket>> = new Map();
   private _credential: SavedCredential | undefined;
   private _capabilities: ServerCapabilities | null = null;
+  private _isWindowsServer = false;
+  /** Each search there is a PowerShell of its own and holds a channel; a server allows 10 by default. */
+  private readonly _windowsSearches = new ChannelSemaphore(4, 'windows-search');
   private _activeWatchers: Map<string, ClientChannel> = new Map(); // remotePath -> watcher channel
 
   /** Set for a background reconnect: a rejected login must not remove the saved password. */
@@ -364,17 +373,25 @@ export class SSHConnection implements ISSHConnection {
     return this._capabilities;
   }
 
-  /** Protocol capabilities — an SSH connection supports the full feature set. */
+  /**
+   * Whether the server is OpenSSH for Windows. It says so in the first line it sends, so this
+   * is known from the login on and costs no command.
+   */
+  get isWindowsServer(): boolean {
+    return this._isWindowsServer;
+  }
+
+  /** Protocol capabilities — an SSH connection supports the full feature set, except sudo on Windows. */
   get capabilities(): IConnectionCapabilities {
     return {
       type: 'ssh',
       supportsExec: true,
       supportsShell: true,
       supportsPortForward: true,
-      supportsNativeWatch: true,
+      supportsNativeWatch: !this._isWindowsServer,
       supportsSearch: true,
       supportsServerBackup: true,
-      supportsSudo: true,
+      supportsSudo: !this._isWindowsServer,
     };
   }
 
@@ -387,6 +404,12 @@ export class SSHConnection implements ISSHConnection {
    * Protocol-agnostic entry point (IConnection) — replaces scattered `echo ~` calls.
    */
   async resolveHomePath(): Promise<string> {
+    if (this._isWindowsServer) {
+      const sftp = await this.getSFTP();
+      return new Promise((resolve, reject) => {
+        sftp.realpath('.', (err, home) => (err ? reject(new SFTPError(`Failed to find the home folder: ${err.message}`, err)) : resolve(home)));
+      });
+    }
     const home = (await this.exec('echo ~')).trim();
     if (home) return home;
     // Fallback only when the shell could not expand ~. Never build `/home/`
@@ -702,6 +725,8 @@ export class SSHConnection implements ISSHConnection {
       if (this._client !== client) {
         throw new ConnectionError('Disconnected while connecting');
       }
+      this._isWindowsServer = /^OpenSSH_for_Windows/i.test(String((client as unknown as { _remoteVer?: unknown })._remoteVer ?? ''));
+      infoLog('ssh-connect', 'server-kind', { connectionId: this.id, windows: this._isWindowsServer });
       this.setState(ConnectionState.Connected);
 
       // Detect server capabilities in background (don't block connection)
@@ -923,6 +948,10 @@ export class SSHConnection implements ISSHConnection {
    * Detect server capabilities (OS, file watcher availability)
    */
   private async detectCapabilities(): Promise<void> {
+    if (this._isWindowsServer) {
+      this._capabilities = { os: 'windows', hasInotifywait: false, hasFswatch: false, watchMethod: 'poll' };
+      return;
+    }
     try {
       // Detect OS
       const unameResult = await this.exec('uname -s 2>/dev/null || echo unknown');
@@ -1524,6 +1553,7 @@ export class SSHConnection implements ISSHConnection {
 
   private async sftpListFiles(remotePath: string): Promise<IRemoteFile[]> {
     logSFTPOperation(this.host.name, 'LIST', remotePath);
+    this.assertNameForServer(remotePath);
     const sftp = await this.getSFTP();
     const expandedPath = remotePath === '~' ? '.' : remotePath;
 
@@ -1546,6 +1576,28 @@ export class SSHConnection implements ISSHConnection {
           });
         } else {
           resolve(this.mapFileList(list, remotePath));
+        }
+      });
+    });
+  }
+
+  /**
+   * Whether an entry listed as a folder on a Windows server is a link to one. The listing shows
+   * junctions as plain folders; only readlink tells them apart: it answers "Failure" for a real
+   * folder, and the target or "Bad message" for a link.
+   */
+  async isFolderLink(remotePath: string): Promise<boolean> {
+    if (!this._isWindowsServer) { return false; }
+    this.assertNameForServer(remotePath);
+    const sftp = await this.getSFTP();
+    return new Promise((resolve, reject) => {
+      sftp.readlink(remotePath, (err) => {
+        if (!err || /bad message/i.test(err.message)) {
+          resolve(true);
+        } else if (/^failure$/i.test(err.message)) {
+          resolve(false);
+        } else {
+          reject(new SFTPError(`Failed to read link: ${err.message}`, err));
         }
       });
     });
@@ -1608,8 +1660,8 @@ export class SSHConnection implements ISSHConnection {
         let itemPath: string;
         if (basePath === '.') {
           itemPath = item.filename;
-        } else if (basePath === '/') {
-          itemPath = `/${item.filename}`;
+        } else if (basePath.endsWith('/')) {
+          itemPath = `${basePath}${item.filename}`;
         } else {
           itemPath = `${basePath}/${item.filename}`;
         }
@@ -1645,6 +1697,7 @@ export class SSHConnection implements ISSHConnection {
     SSHConnection.chaosReadFileCount++;
     this.chaosReadFileCount++;
     logSFTPOperation(this.host.name, 'READ', remotePath);
+    this.assertNameForServer(remotePath);
     const sftp = await this.getSFTP();
 
     return new Promise((resolve, reject) => {
@@ -1740,6 +1793,9 @@ export class SSHConnection implements ISSHConnection {
     const validatedLineCount = Math.max(1, Math.min(Math.floor(Number(lineCount) || 1), 100000));
 
     // Escape special shell characters in path to prevent command injection
+    if (this._isWindowsServer) {
+      return readLastLines(this.byteReader(remotePath), validatedLineCount);
+    }
     const escapedPath = remotePath.replace(/'/g, "'\\''");
     const command = `tail -n ${validatedLineCount} '${escapedPath}'`;
 
@@ -1762,10 +1818,43 @@ export class SSHConnection implements ISSHConnection {
     const validatedLineCount = Math.max(1, Math.min(Math.floor(Number(lineCount) || 1), 100000));
 
     // Escape special shell characters in path to prevent command injection
+    if (this._isWindowsServer) {
+      return readLineRange(this.byteReader(remotePath), 1, validatedLineCount);
+    }
     const escapedPath = remotePath.replace(/'/g, "'\\''");
     const command = `head -n ${validatedLineCount} '${escapedPath}'`;
 
     return this.exec(command);
+  }
+
+  /** Lines `first` to `last` (from 1) of a file on a Windows server, which has no `sed`. */
+  async readFileLineRange(remotePath: string, first: number, last: number): Promise<string> {
+    return readLineRange(this.byteReader(remotePath), first, last);
+  }
+
+  /** Reads parts of a file over SFTP. */
+  private byteReader(remotePath: string): ByteReader {
+    return {
+      size: async () => (await this.stat(remotePath)).size,
+      read: async (start, length) => {
+        const sftp = await this.getSFTP();
+        return new Promise((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          const stream = sftp.createReadStream(remotePath, { start, end: start + length - 1 });
+          stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+          stream.on('end', () => resolve(Buffer.concat(chunks)));
+          stream.on('error', (err: Error) => reject(new SFTPError(`Failed to read file: ${err.message}`, err)));
+        });
+      },
+    };
+  }
+
+  /** Windows would take another file for it, or store it under another name or nowhere, and report success. */
+  private assertNameForServer(remotePath: string): void {
+    const problem = this._isWindowsServer ? windowsPathProblem(remotePath) : undefined;
+    if (problem) {
+      throw new SFTPError(problem);
+    }
   }
 
   /**
@@ -1773,6 +1862,7 @@ export class SSHConnection implements ISSHConnection {
    */
   async writeFile(remotePath: string, content: Buffer): Promise<void> {
     logSFTPOperation(this.host.name, 'WRITE', remotePath, `${content.length} bytes`);
+    this.assertNameForServer(remotePath);
     const sftp = await this.getSFTP();
 
     const WRITE_TIMEOUT_MS = 60_000; // 60 second timeout for slow servers
@@ -1791,7 +1881,7 @@ export class SSHConnection implements ISSHConnection {
         }
       }, WRITE_TIMEOUT_MS);
 
-      sftp.writeFile(remotePath, content, (err) => {
+      const done = (err?: Error | null): void => {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -1801,6 +1891,21 @@ export class SSHConnection implements ISSHConnection {
             resolve();
           }
         }
+      };
+      sftp.writeFile(remotePath, content, (err) => {
+        if (!err || !this._isWindowsServer || !/permission denied/i.test(err.message)) {
+          done(err);
+          return;
+        }
+        // Windows refuses to create a file over a hidden or system file, but lets it be
+        // written in place. The rest of a longer old version is cut off afterwards.
+        sftp.writeFile(remotePath, content, { flag: 'r+' }, (inPlaceError) => {
+          if (inPlaceError) {
+            done(err);
+            return;
+          }
+          sftp.setstat(remotePath, { size: content.length }, done);
+        });
       });
     });
   }
@@ -1809,6 +1914,9 @@ export class SSHConnection implements ISSHConnection {
    * Delete a remote file or directory
    */
   async deleteFile(remotePath: string): Promise<void> {
+    if (this._isWindowsServer && windowsPathProblem(remotePath)) {
+      return deleteOnWindows(this, remotePath);
+    }
     const sftp = await this.getSFTP();
     // lstat, not stat: a symlink must be unlinked itself. stat() follows it, so a
     // link to a directory got rmdir ("Not a directory") and a dangling link failed
@@ -1835,7 +1943,16 @@ export class SSHConnection implements ISSHConnection {
       } else {
         sftp.unlink(remotePath, (err) => {
           if (err) {
-            reject(new SFTPError(`Failed to delete file: ${err.message}`, err));
+            const failure = new SFTPError(`Failed to delete file: ${err.message}`, err);
+            if (this._isWindowsServer && /permission denied/i.test(err.message)) {
+              // The read-only mark of a file keeps SFTP from deleting it; on Unix it does not
+              deleteOnWindows(this, remotePath).then(resolve, (reason: Error) => {
+                infoLog('ssh-connect', 'delete/failed', { connectionId: this.id, remotePath, error: reason.message });
+                reject(failure);
+              });
+              return;
+            }
+            reject(failure);
             return;
           }
           resolve();
@@ -1848,6 +1965,7 @@ export class SSHConnection implements ISSHConnection {
    * Create a remote directory
    */
   async mkdir(remotePath: string): Promise<void> {
+    this.assertNameForServer(remotePath);
     const sftp = await this.getSFTP();
 
     return new Promise((resolve, reject) => {
@@ -1866,6 +1984,31 @@ export class SSHConnection implements ISSHConnection {
    * SFTP rename works as both rename and move — changing the path moves the file.
    */
   async rename(oldPath: string, newPath: string): Promise<void> {
+    if (this._isWindowsServer && windowsPathProblem(oldPath)) {
+      const kept = await moveOnWindows(this, oldPath, newPath);
+      if (kept) { throw new SFTPError(`${kept}. Check both ${oldPath} and ${newPath}`); }
+      return;
+    }
+    if (!this._isWindowsServer || oldPath === newPath || oldPath.toLowerCase() !== newPath.toLowerCase()) {
+      return this.renameOnce(oldPath, newPath);
+    }
+    // "File.txt" to "file.txt": for the server the new name is taken, by the file itself
+    const between = `${newPath}.${crypto.randomBytes(4).toString('hex')}`;
+    await this.renameOnce(oldPath, between);
+    try {
+      await this.renameOnce(between, newPath);
+    } catch (error) {
+      try {
+        await this.renameOnce(between, oldPath);
+      } catch {
+        throw new SFTPError(`${(error as Error).message}. It is now named ${between}`);
+      }
+      throw error;
+    }
+  }
+
+  private async renameOnce(oldPath: string, newPath: string): Promise<void> {
+    this.assertNameForServer(newPath);
     const sftp = await this.getSFTP();
 
     return new Promise((resolve, reject) => {
@@ -2270,6 +2413,10 @@ export class SSHConnection implements ISSHConnection {
 
     // Validate offset to prevent command injection (must be non-negative integer)
     const validatedOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    if (this._isWindowsServer) {
+      const size = (await this.stat(remotePath)).size;
+      return size > validatedOffset ? this.byteReader(remotePath).read(validatedOffset, size - validatedOffset) : Buffer.alloc(0);
+    }
 
     // Use tail with byte offset for efficient partial read
     // tail -c +N reads from byte N to end (1-based offset in tail)
@@ -2436,6 +2583,7 @@ export class SSHConnection implements ISSHConnection {
    * Get file stats
    */
   async stat(remotePath: string): Promise<IRemoteFile> {
+    this.assertNameForServer(remotePath);
     const sftp = await this.getSFTP();
 
     return new Promise((resolve, reject) => {
@@ -2607,6 +2755,9 @@ export class SSHConnection implements ISSHConnection {
     if (this.state !== ConnectionState.Connected || !this._client) {
       throw new SFTPError('Not connected');
     }
+    if (this._isWindowsServer) {
+      return (await this.listFiles(dirPath)).filter((f) => f.isDirectory).map((f) => f.path).sort();
+    }
     const escaped = dirPath.replace(/'/g, "'\\''");
     const output = await this.exec(
       `find '${escaped}' -maxdepth 1 -mindepth 1 -type d 2>/dev/null`
@@ -2630,6 +2781,7 @@ export class SSHConnection implements ISSHConnection {
     if (this.state !== ConnectionState.Connected || !this._client) {
       throw new SFTPError('Not connected');
     }
+    if (this._isWindowsServer) throw new SFTPError('A Windows server is searched one whole folder at a time');
     const { stdout, stderr } = await this.execWithExitCode(
       shCommandWithMarker(MARK_STDERR + buildListEntriesCommand(dirPath, filePattern)));
     const output = outputAfterMarker(stdout);
@@ -2700,6 +2852,13 @@ export class SSHConnection implements ISSHConnection {
     // Validate maxResults to prevent command injection (must be positive integer, 0 = unlimited)
     const validatedMaxResults = validateMaxResults(maxResults);
     const searchPaths = Array.isArray(searchPath) ? searchPath : [searchPath];
+
+    if (this._isWindowsServer) {
+      return this._searchWindows({
+        pattern, searchPaths, searchContent, caseSensitive, regex, wholeWord, filePattern, excludePattern,
+        maxResults: validatedMaxResults, findType: options.findType || 'f', patternRoot: options.patternRoot, signal,
+      }, options.onSkipped);
+    }
 
     // Resolve which tools to use. 'auto' lazily probes the server once per
     // connection (inside this user-triggered search → LITE-compliant); 'off'
@@ -2806,6 +2965,39 @@ export class SSHConnection implements ISSHConnection {
     return this._enrichAndSort(outcome.results, outcome.uniquePaths, signal);
   }
 
+  /** searchFiles() on a Windows server. */
+  private async _searchWindows(
+    options: WindowsSearchOptions,
+    onSkipped?: (skipped: { missing: string[]; unreadable: string[]; failed?: string }) => void,
+  ): Promise<SearchResultRow[]> {
+    const t0 = Date.now();
+    const { searchContent, maxResults, signal } = options;
+    // The command itself is encoded, so the log says what it does
+    logSSHCommand(this.host.name, `powershell.exe (search ${searchContent ? 'contents' : 'names'} in ${options.searchPaths.join(', ')} for ${options.pattern})`);
+    let found: WindowsSearchOutcome;
+    const release = await this._windowsSearches.acquire();
+    try {
+      if (signal?.aborted) return [];
+      found = await searchWindowsServer((command) => this._execChannel(command), options);
+    } catch (err) {
+      infoLog('search-exec', 'exec-error', { connectionId: this.id, tool: 'powershell', errorMessage: (err as Error).message });
+      throw new SFTPError((err as Error).message);
+    } finally {
+      release();
+    }
+    if (found.aborted || signal?.aborted) return [];
+    const { rows, missing, unreadable, failed } = found;
+    infoLog('search-exec', 'exec-done', {
+      connectionId: this.id, tool: 'powershell', durationMs: Date.now() - t0, resultCount: rows.length,
+      missing: missing.length, unreadable: unreadable.length, failed: failed.slice(0, 200),
+      truncated: maxResults > 0 && rows.length >= maxResults,
+    });
+    if (missing.length > 0 || unreadable.length > 0 || failed) {
+      onSkipped?.({ missing, unreadable, ...(failed ? { failed } : {}) });
+    }
+    return this._enrichAndSort(rows, new Set(rows.map((r) => r.path)), signal);
+  }
+
   /**
    * Opt-in indexed filename search via plocate/locate. MUCH faster than a live
    * find (the OS keeps a trigram index) but STALE — it can miss files created
@@ -2827,6 +3019,7 @@ export class SSHConnection implements ISSHConnection {
       throw new SFTPError('Not connected');
     }
     const { caseSensitive = false, maxResults = 2000, signal } = options;
+    if (this._isWindowsServer) return null; // no such index there: a live search
     const tools = await this.getRemoteSearchTools();
     const toolName: 'plocate' | 'locate' = tools.plocate ? 'plocate' : 'locate';
     const built = buildLocateCommand(basePath, pattern, caseSensitive, tools);

@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { SSHConnection } from '../connection/SSHConnection';
-import { ENV_SCHEME, CRON_SCHEME, buildUri } from '../providers/VirtualDocProviders';
+import { ENV_SCHEME, CRON_SCHEME, NO_CRONTAB_ON_WINDOWS, buildUri } from '../providers/VirtualDocProviders';
 import { ToolsContext, pickConnection } from './sshToolsCommands';
+import { isWindowsServer } from '../utils/windowsServer';
 
 /** Save the tab like Ctrl+S does; the crontab provider installs it and VS Code shows a failure. */
 async function saveCrontabDocument(document: vscode.TextDocument): Promise<void> {
@@ -30,6 +31,11 @@ export function registerEnvAndCronCommands(ctx: ToolsContext): vscode.Disposable
     const connection = await pickConnection('Pick host to view crontab', preConn);
     if (!connection) { return; }
     log('editRemoteCron', connection.host.name);
+    if (isWindowsServer(connection)) {
+      logResult('editRemoteCron', false, 'Windows server');
+      vscode.window.showWarningMessage(NO_CRONTAB_ON_WINDOWS);
+      return;
+    }
     // "/", "?", "#" and "%" have a meaning in an address
     const label = (connection.host.username + '@' + connection.host.name).replace(/[\\/?#%]/g, '_');
     const uri = buildUri(CRON_SCHEME, connection.id, 'crontab-' + label + '.cron');

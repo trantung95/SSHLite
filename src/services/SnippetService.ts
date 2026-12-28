@@ -34,6 +34,45 @@ const BUILTIN_SNIPPETS: Snippet[] = [
   { id: 'builtin-uptime', name: 'Uptime + load', command: 'uptime', builtin: true },
 ];
 
+/** The same questions for a Windows server, in PowerShell. The numbers do not depend on its language. */
+const WINDOWS_COMMANDS: Record<string, { name: string; command: string }> = {
+  'builtin-disk-usage': {
+    name: 'Disk usage',
+    command: '[IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | Format-Table Name, VolumeLabel, ' +
+      "@{n='SizeGB';e={[Math]::Round($_.TotalSize/1GB,1)}}, @{n='FreeGB';e={[Math]::Round($_.AvailableFreeSpace/1GB,1)}}, " +
+      "@{n='Used%';e={[int](100-$_.AvailableFreeSpace*100/$_.TotalSize)}} -AutoSize",
+  },
+  'builtin-top-cpu': {
+    name: 'Top 10 processes by CPU',
+    // Windows only counts the time used so far, so measure for a second. 100% is one processor.
+    command: "$q = 'select ProcessId,Name,KernelModeTime,UserModeTime from Win32_Process'; $before = @{}; $clock = [Diagnostics.Stopwatch]::StartNew(); " +
+      'Get-CimInstance -Query $q | ForEach-Object { $before[$_.ProcessId] = $_.KernelModeTime + $_.UserModeTime }; Start-Sleep 1; $ticks = $clock.Elapsed.Ticks; ' +
+      'Get-CimInstance -Query $q | Where-Object { $_.ProcessId -and $_.ProcessId -ne $PID } | ' +
+      "Select-Object ProcessId, @{n='CPU%';e={[Math]::Round(($_.KernelModeTime + $_.UserModeTime - $before[$_.ProcessId]) * 100 / $ticks, 1)}}, Name | " +
+      "Sort-Object 'CPU%' -Descending | Select-Object -First 10 | Format-Table -AutoSize",
+  },
+  'builtin-top-mem': {
+    name: 'Top 10 processes by memory',
+    command: "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 | Format-Table Id, @{n='MemoryMB';e={[int]($_.WorkingSet64/1MB)}}, ProcessName -AutoSize",
+  },
+  'builtin-listening-ports': {
+    name: 'Listening ports (netstat -ano)',
+    // The word for "listening" is translated; the other end 0.0.0.0:0 is not.
+    command: "$names = @{}; Get-Process | ForEach-Object { $names[\"$($_.Id)\"] = $_.ProcessName }; " +
+      "netstat -ano | Select-String '^\\s+(TCP\\s+\\S+\\s+\\S+:0|UDP)\\s' | ForEach-Object { $_.Line + '  ' + $names[($_.Line.Trim() -split '\\s+')[-1]] }",
+  },
+  'builtin-kernel': {
+    name: 'Windows version',
+    command: 'Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, OSArchitecture, CSName, InstallDate, LastBootUpTime',
+  },
+  'builtin-uptime': {
+    name: 'Uptime + CPU use',
+    command: "$up = [TimeSpan]::FromSeconds([Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency); " +
+      "\"up $($up.Days) days $($up.ToString('hh\\:mm'))\"; " +
+      "\"CPU in use: $((Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average)%\"",
+  },
+};
+
 export class SnippetService {
   private static _instance: SnippetService;
   private context: vscode.ExtensionContext | null = null;
@@ -59,8 +98,10 @@ export class SnippetService {
     return Array.isArray(stored) ? stored.filter((s) => !s.builtin).map((s) => ({ ...s })) : [];
   }
 
-  getAll(): Snippet[] {
-    return [...BUILTIN_SNIPPETS, ...this.userSnippets];
+  /** With `windows`, the built-in commands are PowerShell instead of sh. */
+  getAll(windows = false): Snippet[] {
+    const builtin = windows ? BUILTIN_SNIPPETS.map((s) => ({ ...s, ...WINDOWS_COMMANDS[s.id] })) : BUILTIN_SNIPPETS;
+    return [...builtin, ...this.userSnippets];
   }
 
   getUserSnippets(): Snippet[] {

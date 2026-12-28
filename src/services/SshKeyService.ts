@@ -8,6 +8,7 @@ import { SSHConnection } from '../connection/SSHConnection';
 import { assertCapability } from '../utils/capabilityGuard';
 import { infoLog } from '../utils/diagnosticLog';
 import { quoteForAnyShell, shCommand } from '../utils/remoteShell';
+import { isWindowsServer, runPowerShell } from '../utils/windowsServer';
 
 export interface KeyGenOptions {
   type: 'ed25519' | 'rsa';
@@ -60,6 +61,51 @@ function isUsablePair(pair: { private: string; public: string }, passphrase: str
   const key = utils.parseKey(pair.private, passphrase || undefined);
   return !(key instanceof Error) && key.getPublicSSH().equals(Buffer.from(pair.public.split(' ')[1] ?? '', 'base64'));
 }
+
+/** Folders of a Windows server, so that a test does not touch the real ones. */
+export interface WindowsKeyTarget {
+  home: string;
+  programData: string;
+  administrator: boolean;
+}
+
+/**
+ * For members of Administrators the server reads one shared file, unless sshd_config was changed,
+ * and ignores it when others may open it. The membership also counts when this session does not
+ * have its rights ("deny only"), hence Claims and not IsInRole.
+ */
+const WINDOWS_PUSH_KEY = `
+if(!$root){
+$root=$env:USERPROFILE;$data=$env:ProgramData
+$admin=@([Security.Principal.WindowsIdentity]::GetCurrent().Claims|Where-Object{$_.Value -eq 'S-1-5-32-544'}).Count -gt 0}
+$dir=Join-Path $root '.ssh';$file=Join-Path $dir 'authorized_keys'
+if($admin){
+$config=Join-Path $data 'ssh\\sshd_config'
+$shared=$true
+try{if(Test-Path -LiteralPath $config){$shared=[IO.File]::ReadAllText($config) -match '(?mi)^\\s*AuthorizedKeysFile\\s.*administrators_authorized_keys'}}catch{}
+if($shared){$dir=Join-Path $data 'ssh';$file=Join-Path $dir 'administrators_authorized_keys'}else{$admin=$false}}
+try{
+[void][IO.Directory]::CreateDirectory($dir)
+$old=New-Object byte[] 0
+if(Test-Path -LiteralPath $file){$old=[IO.File]::ReadAllBytes($file)}
+if($old.Length -gt 1 -and ($old[0]+$old[1]) -eq 509){throw "$file is stored as UTF-16, which the SSH server cannot read. Save it as UTF-8 first."}
+$utf8=New-Object Text.UTF8Encoding $false
+$present=@($utf8.GetString($old).TrimStart([char]0xfeff) -split "\`n"|ForEach-Object{$_.Trim()}) -ccontains $key
+if(!$present){
+$text="$key\`n"
+if($old.Length -and $old[-1] -ne 10){$text="\`n$text"}
+$bytes=$utf8.GetBytes($text)
+$s=New-Object IO.FileStream $file,'Append'
+try{$s.Write($bytes,0,$bytes.Length)}finally{$s.Close()}}
+if($admin){
+$rights=New-Object Security.AccessControl.FileSecurity
+$rights.SetAccessRuleProtection($true,$false)
+foreach($sid in 'S-1-5-32-544','S-1-5-18'){$rights.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $sid),'FullControl','Allow')))}
+[IO.File]::SetAccessControl($file,$rights)}
+}catch [UnauthorizedAccessException],[Management.Automation.MethodInvocationException]{
+if($_.Exception.GetBaseException() -isnot [UnauthorizedAccessException]){throw}
+throw "Access to $file is denied.$(if($admin){' This account is an administrator, and only a session with administrator rights may change the keys of administrators.'})"}
+$out.Write($(if($present){'PRESENT'}else{'ADDED'}))`;
 
 /**
  * Local SSH-key generation + remote public-key install.
@@ -170,12 +216,19 @@ export class SshKeyService {
    * only appended to, so its content, mode, owner and a symlink stay as they are.
    * Skips if the exact key line already exists.
    */
-  async pushPublicKey(connection: SSHConnection, localPubKeyPath: string): Promise<{ added: boolean; reason?: string }> {
+  async pushPublicKey(connection: SSHConnection, localPubKeyPath: string, windowsTarget?: WindowsKeyTarget): Promise<{ added: boolean; reason?: string }> {
     assertCapability(connection, 'supportsExec', 'Pushing a public key');
     if (!fs.existsSync(localPubKeyPath)) {
       throw new Error(`Public key not found: ${localPubKeyPath}`);
     }
     const keyLine = parsePublicKeyFile(fs.readFileSync(localPubKeyPath, 'utf8'), localPubKeyPath);
+    if (isWindowsServer(connection)) {
+      const answer = await runPowerShell(connection, WINDOWS_PUSH_KEY, {
+        key: keyLine, root: windowsTarget?.home ?? '', data: windowsTarget?.programData ?? '', admin: windowsTarget?.administrator ?? false,
+      });
+      infoLog('ssh-key', 'push-windows', { host: connection.host.name, answer });
+      return answer === 'ADDED' ? { added: true } : { added: false, reason: 'Key already present in authorized_keys' };
+    }
     const fallbackHome = quoteForAnyShell(`/home/${connection.host.username}`);
 
     // The key travels in the command, not over SFTP: a public key is no secret, and SFTP does not

@@ -2107,6 +2107,42 @@ describe('SearchPanel', () => {
       });
     });
 
+    describe('on a Windows server', () => {
+      const windows = (searchPath: string) => {
+        const a = setup('win', {}, { searchPaths: [{ path: searchPath }] });
+        Object.assign(a.conn, { isWindowsServer: true, resolveHomePath: jest.fn().mockResolvedValue('/C:/Users/me'), searchIndexed: jest.fn().mockResolvedValue(null) });
+        const messages = mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => a.conn as any);
+        return { conn: a.conn, messages };
+      };
+
+      it.each([
+        ['C:\\x', '/C:/x'], ['C:/x', '/C:/x'], ['/C:/x', '/C:/x'], ['C:\\x y\\', '/C:/x y'], ['D:', '/D:'], ['D:\\', '/D:'], ['/', '/'],
+        ['~', '/C:/Users/me'], ['~\\src', '/C:/Users/me/src'], ['src\\lib', '/C:/Users/me/src/lib'],
+      ])('searches %s with one command', async (typed, folder) => {
+        const { conn, messages } = windows(typed);
+        await run('x', { include: '*.ts' });
+        expect((conn as any).listEntries).not.toHaveBeenCalled();
+        expect((conn.searchFiles as jest.Mock).mock.calls).toEqual([[folder, 'x', expect.objectContaining({ filePattern: '*.ts', excludePattern: expect.not.stringContaining('/proc') })]]);
+        expect(of(messages, 'searchBatch')).toEqual([expect.objectContaining({ done: true, completedCount: 1, totalCount: 1, totalResults: 1 })]);
+        expect(of(messages, 'searchNotice')).toEqual([]);
+      });
+
+      it('leaves such a path alone on other servers', async () => {
+        const { conn } = windows('C:\\x');
+        Object.assign(conn, { isWindowsServer: false, resolveHomePath: jest.fn().mockResolvedValue('/home/me') });
+        await run();
+        expect((conn as any).listEntries).toHaveBeenCalledWith('/home/me/C:\\x', undefined);
+      });
+
+      it('searches live when an index is asked for and there is none', async () => {
+        const { conn } = windows('C:\\x');
+        await run('x', { find: true, useIndex: true });
+        expect(conn.searchFiles).toHaveBeenCalledWith('/C:/x', 'x', expect.objectContaining({ searchContent: false }));
+      });
+    });
+
     it('"increase limit" accepts 0 for no limit, and nothing below it', async () => {
       (window.showInputBox as jest.Mock).mockResolvedValue(undefined);
       await (panel as any).increaseSearchLimit();

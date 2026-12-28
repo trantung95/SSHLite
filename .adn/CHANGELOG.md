@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased - Servers that run Windows
+
+Features that run a command on the server had no Windows version: they failed, or reported success without doing anything. They were rewritten for OpenSSH for Windows and checked on a real one, with cmd.exe, PowerShell and Git bash as the shell.
+
+### Files
+
+- **Copy, delete a folder, move to another drive, properties, backup and restore** work. A failed backup was not reported before.
+- **Preview of large files and first, last or chosen lines** work, also for UTF-16 files.
+- **Saving over a hidden file, deleting a read-only file, and a rename that changes only upper and lower case** work.
+- **Names that Windows cannot store** (`a:b`, `NUL`, a dot at the end) are refused. The content went to another place before. A file `end.` made by another program is no longer mistaken for its neighbour `end`.
+- **Links to folders**: deleting, copying or restoring a folder never changes what a link in it points to. A download skips such links and reports them.
+- Paths can be typed as `C:\...` in Go to Path, Move and Restore.
+
+### Search
+
+- Search in files and for file names works, also in files with other encodings, long paths and over all drives. Cancelling a search ends it on the server.
+
+### System tools
+
+- **Processes, services, Server Monitor, environment variables, snippets, Run Local Script, Push Public Key and Open Terminal Here** work. Sudo Mode and crontab say that Windows has none.
+
+### Security
+
+- A file name with a typographic quote could run as a command on a server whose shell is PowerShell.
+
+### All servers
+
+- Server Monitor orders processes with nearly equal memory correctly.
+
 ## v1.0.8 - Every button of the Hosts panel, checked on real servers
 
 Every feature that starts in the Hosts panel was traced and run against real Secure Shell (SSH) and File Transfer Protocol (FTP) servers: Alpine, Ubuntu, Debian, Fedora, Rocky and a bare BusyBox system.

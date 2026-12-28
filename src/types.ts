@@ -158,6 +158,8 @@ export interface IConnection {
   readonly state: ConnectionState;
   /** What this connection's transport can do */
   readonly capabilities: IConnectionCapabilities;
+  /** The server runs OpenSSH for Windows: no sh or Unix tools, and names differ by more than case. */
+  readonly isWindowsServer?: boolean;
 
   /** Fires when the connection state changes */
   readonly onStateChange: vscode.Event<ConnectionState>;

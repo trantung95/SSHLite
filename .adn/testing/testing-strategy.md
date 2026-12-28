@@ -136,6 +136,10 @@ The `SERVER_FLAVOR` build arg (`prod-web` | `prod-api` | `prod-db`, default `pro
 
 **netem only works on a kernel with `sch_netem`** — Docker Desktop's WSL2 kernel lacks it (`tc` errors with "qdisc kind is unknown" even with `NET_ADMIN`), so on Windows/macOS use the Toxiproxy server (2206). `src/integration/docker-ssh-reveal.test.ts` (issue #7) exercises `revealFile()`/`getParent()` against the laggy Toxiproxy link, seeding a latency toxic via the API in `beforeAll`.
 
+### Windows server suite
+
+`npm run test:windows-server` (Windows only) runs `src/integration/windows-server*.test.ts` against a real OpenSSH for Windows on 127.0.0.1: base, files, search, system tools. It is not part of `npx jest`. Several runs can go at once, each has its own port and folder; the system tools run alone, because they compare CPU use and a busy computer makes them fail. Setup, limits and what it does not cover: [`../features/windows-servers.md`](../features/windows-servers.md).
+
 ## Multi-OS Tests
 
 5 containers: Alpine, Ubuntu 22.04, Debian 12, Fedora 39, Rocky 9. Test files: `multios-auth`, `multios-connection`, `multios-fileops`, `multios-monitor`, `multios-commandguard`, `multios-helpers`.

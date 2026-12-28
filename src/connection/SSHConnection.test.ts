@@ -11,6 +11,7 @@
  * - Connection state management
  */
 
+import { EventEmitter } from 'events';
 import { ConnectionState, SFTPError, ConnectionError } from '../types';
 import { createMockHostConfig } from '../__mocks__/testHelpers';
 
@@ -448,6 +449,94 @@ describe('SSHConnection - Actual Class', () => {
         content,
         expect.any(Function)
       );
+    });
+  });
+
+  describe('on a Windows server', () => {
+    let sftp: any;
+    const answer = (...errors: Array<string | undefined>) => {
+      const fn = jest.fn();
+      for (const message of errors) {
+        fn.mockImplementationOnce((...args: any[]) => args[args.length - 1](message ? new Error(message) : undefined));
+      }
+      return fn;
+    };
+    beforeEach(() => {
+      sftp = {};
+      Object.assign(connection as any, { _sftp: sftp, state: ConnectionState.Connected, _client: {}, _isWindowsServer: true });
+    });
+
+    it('runs a few searches at the same time and lets the others wait', async () => {
+      let open = 0;
+      let most = 0;
+      jest.spyOn(connection as any, '_execChannel').mockImplementation(async () => {
+        most = Math.max(most, ++open);
+        const stream: any = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), signal: jest.fn(), close: jest.fn() });
+        stream.end = () => setTimeout(() => { open--; stream.emit('data', Buffer.from('SSHLITE_OUTPUT_START\nS/C:/x\nE\n')); stream.emit('close', 0); }, 5);
+        return stream;
+      });
+      const stopped = new AbortController();
+      const all = Array.from({ length: 12 }, (_, i) => connection.searchFiles('/C:/x', 'a', i === 11 ? { signal: stopped.signal } : {}));
+      stopped.abort();
+      expect(await Promise.all(all)).toEqual(Array(12).fill([]));
+      expect(most).toBe(4);
+      expect((connection as any)._execChannel).toHaveBeenCalledTimes(11);
+    });
+
+    it('changes the case of a name through a third name', async () => {
+      sftp.rename = answer(undefined, undefined);
+      await connection.rename('/C:/A.txt', '/C:/a.txt');
+      const [[from, between], [again, to]] = sftp.rename.mock.calls;
+      expect([from, to]).toEqual(['/C:/A.txt', '/C:/a.txt']);
+      expect(between).toMatch(/^\/C:\/a\.txt\.[0-9a-f]{8}$/);
+      expect(again).toBe(between);
+    });
+
+    it('goes back to the old name when that fails, and names the file when even this fails', async () => {
+      sftp.rename = answer(undefined, 'Failure', undefined);
+      await expect(connection.rename('/C:/A.txt', '/C:/a.txt')).rejects.toThrow(/Failure$/);
+      expect(sftp.rename.mock.calls[2].slice(0, 2)).toEqual([sftp.rename.mock.calls[0][1], '/C:/A.txt']);
+      sftp.rename = answer(undefined, 'Failure', 'Failure');
+      await expect(connection.rename('/C:/A.txt', '/C:/a.txt')).rejects.toThrow(/It is now named \/C:\/a\.txt\.[0-9a-f]{8}$/);
+    });
+
+    it('renames once when more than the case changes, and on a Unix server always', async () => {
+      sftp.rename = answer(undefined);
+      await connection.rename('/C:/A.txt', '/C:/b.txt');
+      expect(sftp.rename).toHaveBeenCalledTimes(1);
+      (connection as any)._isWindowsServer = false;
+      sftp.rename = answer(undefined);
+      await connection.rename('/A.txt', '/a.txt');
+      expect(sftp.rename).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses names that Windows cannot store before anything is sent; a Unix server takes them', async () => {
+      await expect(connection.writeFile('/C:/a:b', Buffer.from('x'))).rejects.toThrow('Windows does not allow : in a name (a:b)');
+      await expect(connection.mkdir('/C:/NUL')).rejects.toThrow('Windows reserves the name NUL');
+      await expect(connection.rename('/C:/a', '/C:/b.')).rejects.toThrow('end with a dot');
+      (connection as any)._isWindowsServer = false;
+      sftp.writeFile = answer(undefined);
+      await expect(connection.writeFile('/tmp/a:b', Buffer.from('x'))).resolves.toBeUndefined();
+    });
+
+    it('writes a hidden file in place and cuts off the rest of the old text', async () => {
+      sftp.writeFile = answer('Permission denied', undefined);
+      sftp.setstat = answer(undefined);
+      await connection.writeFile('/C:/h.txt', Buffer.from('new'));
+      expect(sftp.writeFile.mock.calls[1][2]).toEqual({ flag: 'r+' });
+      expect(sftp.setstat.mock.calls[0].slice(0, 2)).toEqual(['/C:/h.txt', { size: 3 }]);
+    });
+
+    it('reports the first error when that is refused too, or when the rest cannot be cut off', async () => {
+      sftp.writeFile = answer('Permission denied', 'No such file');
+      await expect(connection.writeFile('/C:/h.txt', Buffer.from('new'))).rejects.toThrow('Permission denied');
+      sftp.writeFile = answer('Permission denied', undefined);
+      sftp.setstat = answer('Failure');
+      await expect(connection.writeFile('/C:/h.txt', Buffer.from('new'))).rejects.toThrow('Failure');
+      (connection as any)._isWindowsServer = false;
+      sftp.writeFile = answer('Permission denied');
+      await expect(connection.writeFile('/h.txt', Buffer.from('new'))).rejects.toThrow('Permission denied');
+      expect(sftp.writeFile).toHaveBeenCalledTimes(1);
     });
   });
 

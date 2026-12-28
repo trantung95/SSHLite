@@ -4,7 +4,10 @@ import { SSHConnection } from '../connection/SSHConnection';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { TerminalService } from './TerminalService';
 import { quoteForAnyShell } from '../utils/remoteShell';
+import { infoLog } from '../utils/diagnosticLog';
 import { assertCapability } from '../utils/capabilityGuard';
+import { isWindowsServer, powerShellCommand, runPowerShell } from '../utils/windowsServer';
+import { WINDOWS_LIVE_MONITOR, WindowsStatus, readWindowsServices, readWindowsStatus, runWindowsServiceAction } from './windowsSystem';
 
 /**
  * Zombie process info
@@ -25,6 +28,8 @@ export interface ServerStatus {
   hostname: string;
   uptime: string;
   loadAverage: string;
+  /** Shown instead of a load average, which Windows does not have */
+  loadNote?: string;
   cpuUsage: number;
   memoryUsed: number;
   memoryTotal: number;
@@ -144,6 +149,32 @@ function parseIoWait(output: string): number | null {
   return total > 0 ? Math.round((delta[4] / total) * 100) : null;
 }
 
+/** 3725 -> "1:02:05" */
+function formatSeconds(seconds: number): string {
+  const s = Math.floor(seconds);
+  return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((n, i) => (i ? String(n).padStart(2, '0') : n)).join(':');
+}
+
+const WINDOWS_LOGS = `
+$events=Get-WinEvent -LogName System,Application -MaxEvents 50|Sort-Object TimeCreated
+foreach($e in $events){$out.WriteLine(('{0:yyyy-MM-dd HH:mm:ss} {1} {2}: {3}' -f $e.TimeCreated,$e.LevelDisplayName,$e.ProviderName,("$($e.Message)".Trim() -split '\\r?\\n')[0]))}`;
+
+/** The word netstat prints for "listening" is translated; the other end ":0" is not. */
+const WINDOWS_NETWORK = `
+$out.WriteLine('=== INTERFACES ===')
+$dns=@()
+foreach($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()){
+$out.WriteLine("$($n.Name): $($n.OperationalStatus) ($($n.Description))")
+$i=$n.GetIPProperties()
+foreach($a in $i.UnicastAddresses){$out.WriteLine("    $($a.Address)/$($a.PrefixLength)")}
+if("$($n.OperationalStatus)" -eq 'Up'){$dns+=$i.DnsAddresses|ForEach-Object{"$_"}}}
+$out.WriteLine("\`n=== LISTENING PORTS ===")
+netstat -ano|Where-Object{$_ -match '^\\s+(TCP\\s+\\S+\\s+\\S+:0|UDP)\\s'}|ForEach-Object{$out.WriteLine($_)}
+$out.WriteLine("\`n=== ROUTING TABLE ===")
+route print|ForEach-Object{$out.WriteLine($_)}
+$out.WriteLine("\`n=== DNS ===")
+$dns|Select-Object -Unique|ForEach-Object{$out.WriteLine($_)}`;
+
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
@@ -180,6 +211,10 @@ export class ServerMonitorService {
     this.outputChannel.appendLine(`\n${'='.repeat(60)}`);
     this.outputChannel.appendLine(`Quick Status: ${connection.host.name} @ ${new Date().toLocaleString()}`);
     this.outputChannel.appendLine('='.repeat(60));
+
+    if (isWindowsServer(connection)) {
+      return this.reportWindows(connection, async () => this.windowsQuickStatus(await readWindowsStatus(connection)));
+    }
 
     try {
       // Run all diagnostics in one command for speed
@@ -282,6 +317,10 @@ export class ServerMonitorService {
     this.outputChannel.appendLine(`\n${'='.repeat(60)}`);
     this.outputChannel.appendLine(`Slowness Diagnosis: ${connection.host.name}`);
     this.outputChannel.appendLine('='.repeat(60));
+
+    if (isWindowsServer(connection)) {
+      return this.reportWindows(connection, async () => this.windowsDiagnosis(await readWindowsStatus(connection, 1500)));
+    }
 
     const issues: string[] = [];
     const notChecked: string[] = [];
@@ -462,6 +501,14 @@ export class ServerMonitorService {
     this.outputChannel.appendLine(`Watching: ${connection.host.name} for ${seconds}s`);
     this.outputChannel.appendLine('='.repeat(60));
 
+    if (isWindowsServer(connection)) {
+      return this.reportWindows(connection, async () => {
+        const status = await readWindowsStatus(connection, seconds * 1000);
+        return `CPU: ${this.percentOrNot(status.cpu)} of ${status.processors} processors\n\nAverage over ${seconds}s:\n` +
+          this.windowsTop(status, 'cpu', 20).join('\n');
+      });
+    }
+
     try {
       const result = await connection.exec(shCommand(`top -b -n ${seconds} -d 1 | head -50`));
       this.outputChannel.appendLine(result);
@@ -481,6 +528,9 @@ export class ServerMonitorService {
     this.outputChannel.appendLine('='.repeat(60));
 
     const name = serviceName.trim();
+    if (isWindowsServer(connection)) {
+      return this.reportWindows(connection, () => runWindowsServiceAction(connection, name, 'status'));
+    }
     if (!/^[\w@.:\\*?[\]][\w@.:\\*?[\]-]*$/.test(name)) {
       this.outputChannel.appendLine(`"${serviceName}" is not a service name. Enter one name such as nginx or ssh.`);
       return;
@@ -513,6 +563,14 @@ export class ServerMonitorService {
     this.outputChannel.appendLine(`Running Services: ${connection.host.name}`);
     this.outputChannel.appendLine('='.repeat(60));
 
+    if (isWindowsServer(connection)) {
+      return this.reportWindows(connection, async () => (await readWindowsServices(connection))
+        .filter((s) => s.state === 'Running')
+        .map((s) => `  ${s.name}  ${s.title}`)
+        .sort()
+        .join('\n'));
+    }
+
     try {
       const result = await connection.exec(shCommand(`
         if command -v systemctl >/dev/null 2>&1; then
@@ -536,6 +594,10 @@ export class ServerMonitorService {
     this.outputChannel.appendLine(`\n${'='.repeat(60)}`);
     this.outputChannel.appendLine(`Recent Logs: ${connection.host.name}`);
     this.outputChannel.appendLine('='.repeat(60));
+
+    if (isWindowsServer(connection)) {
+      return this.reportWindows(connection, () => runPowerShell(connection, WINDOWS_LOGS));
+    }
 
     try {
       const result = await connection.exec(shCommand(`
@@ -565,6 +627,10 @@ export class ServerMonitorService {
     this.outputChannel.appendLine(`Network Diagnostics: ${connection.host.name}`);
     this.outputChannel.appendLine('='.repeat(60));
 
+    if (isWindowsServer(connection)) {
+      return this.reportWindows(connection, () => runPowerShell(connection, WINDOWS_NETWORK));
+    }
+
     try {
       const result = await connection.exec(shCommand(`
         echo "=== INTERFACES ===";
@@ -583,6 +649,128 @@ export class ServerMonitorService {
     } catch (error) {
       this.outputChannel.appendLine(`Error: ${(error as Error).message}`);
     }
+  }
+
+  /** Write what a Windows server answered to the Output channel, or why it did not. */
+  private async reportWindows(connection: SSHConnection, read: () => Promise<string>): Promise<void> {
+    try {
+      this.outputChannel.appendLine(await read());
+    } catch (error) {
+      infoLog('server-monitor', 'windows-failed', { host: connection.host.name, error: (error as Error).message });
+      this.outputChannel.appendLine(`Error: ${(error as Error).message}`);
+    }
+  }
+
+  private percentOrNot(value: number | null): string {
+    return value === null ? NOT_AVAILABLE : `${value}%`;
+  }
+
+  private windowsTop(status: WindowsStatus, sortBy: 'cpu' | 'mem', count: number): string[] {
+    return this.toServerStatus(status, sortBy, count).topProcesses
+      .filter((p) => p[sortBy] !== null)
+      .map((p) => `  ${p.pid} ${p[sortBy]}% ${sortBy === 'cpu' ? 'CPU' : 'MEM'} - ${p.command.substring(0, 50)}`);
+  }
+
+  private windowsQuickStatus(raw: WindowsStatus): string {
+    const status = this.toServerStatus(raw, 'cpu', 5);
+    return [
+      `\nUptime:\n  ${status.uptime}`,
+      `\nCPU use: ${this.percentOrNot(raw.cpu)} of ${raw.processors} processors`,
+      `\nMemory Usage:\n  ${formatKb(status.memoryUsed / 1024)} / ${formatKb(status.memoryTotal / 1024)} (${status.memoryPercent}%)`,
+      '\nDisk Usage:',
+      ...status.diskUsage.map((d) => `  ${d.mountPoint} ${d.size} ${d.used} ${d.available} ${d.percent}%`),
+      '\nTop CPU Processes:', ...this.windowsTop(raw, 'cpu', 5),
+      '\nTop Memory Processes:', ...this.windowsTop(raw, 'mem', 5),
+      `\nNetwork Connections: ${raw.listeners}`,
+    ].join('\n');
+  }
+
+  /** The checks of diagnoseSlowness(). Windows has no load average; its CPU use says the same. */
+  private windowsDiagnosis(raw: WindowsStatus): string {
+    const issues: string[] = [];
+    const notChecked = ['I/O wait'];
+    const mb = (bytes: number): number => Math.round(bytes / 1024 / 1024);
+    const status = this.toServerStatus(raw, 'cpu', 3);
+
+    if (raw.cpu === null) {
+      notChecked.push('CPU use');
+    } else if (raw.cpu > 90) {
+      issues.push(`HIGH CPU USE: ${raw.cpu}% of ${raw.processors} processors - System overloaded`);
+    }
+    const freePercent = Math.round((raw.memoryFree / raw.memoryTotal) * 1000) / 10;
+    if (freePercent < 10) {
+      issues.push(`LOW MEMORY: Only ${mb(raw.memoryFree)}MB available (${freePercent}%)`);
+    }
+    if (raw.pageFileTotal === null || raw.pageFileUsed === null) {
+      notChecked.push('page file');
+    } else if (raw.pageFileTotal > 0 && raw.pageFileUsed > raw.pageFileTotal * 0.5) {
+      issues.push(`HIGH PAGE FILE USAGE: ${mb(raw.pageFileUsed)}MB / ${mb(raw.pageFileTotal)}MB - Memory pressure`);
+    }
+    for (const disk of status.diskUsage.filter((d) => d.percent > 90)) {
+      issues.push(`DISK FULL: ${disk.mountPoint} at ${disk.percent}%`);
+    }
+    for (const p of status.topProcesses.filter((x) => (x.cpu ?? 0) > 50)) {
+      issues.push(`HIGH CPU PROCESS: ${p.command.substring(0, 40)} (${p.cpu}% of one processor)`);
+    }
+    for (const p of this.toServerStatus(raw, 'mem', 3).topProcesses.filter((x) => (x.mem ?? 0) > 30)) {
+      issues.push(`HIGH MEM PROCESS: ${p.command.substring(0, 40)} (${p.mem}%)`);
+    }
+
+    const line = '='.repeat(60);
+    return [
+      `\nCPU use: ${this.percentOrNot(raw.cpu)} of ${raw.processors} processors`,
+      `\nMemory:\n  RAM: ${mb(raw.memoryTotal - raw.memoryFree)}MB / ${mb(raw.memoryTotal)}MB (${freePercent}% available)`,
+      raw.pageFileTotal === null || raw.pageFileUsed === null
+        ? `  Page file: ${NOT_AVAILABLE}` : `  Page file: ${mb(raw.pageFileUsed)}MB / ${mb(raw.pageFileTotal)}MB`,
+      '\nDisk space:', ...status.diskUsage.map((d) => `  ${d.mountPoint} ${d.percent}%`),
+      '\nCPU-hungry processes (100% is one processor):', ...this.windowsTop(raw, 'cpu', 3),
+      '\nMemory-hungry processes:', ...this.windowsTop(raw, 'mem', 3),
+      `\nNetwork connections: ${raw.listeners}`,
+      `\n${line}\nDIAGNOSIS SUMMARY:\n${line}`,
+      ...(issues.length ? issues.map((issue, i) => `  ${i + 1}. ${issue}`) : ['  No issues found by the checks that could run.']),
+      `  Could not be checked on this server: ${notChecked.join(', ')}.`,
+    ].join('\n');
+  }
+
+  /** The panel's data from what a Windows server reports. */
+  private toServerStatus(raw: WindowsStatus, sortBy: SortKey, count: number): ServerStatus {
+    const memoryUsed = raw.memoryTotal - raw.memoryFree;
+    const kb = (bytes: number): number => Math.round(bytes / 1024);
+    const procs = raw.processes.map((p) => ({
+      pid: p.pid, user: p.user ?? '', cpu: p.cpu,
+      mem: Math.round((p.rss / raw.memoryTotal) * 1000) / 10,
+      vsz: kb(p.vsz), rss: kb(p.rss), stat: '',
+      time: p.seconds === null ? '' : formatSeconds(p.seconds),
+      command: p.commandLine || p.name,
+    }));
+    const days = Math.floor(raw.uptimeSeconds / 86400);
+    return {
+      timestamp: new Date().toLocaleString(),
+      hostname: raw.hostname,
+      uptime: `up ${days} days, ${formatSeconds(raw.uptimeSeconds % 86400)}`,
+      loadAverage: '',
+      loadNote: `Windows has none. CPU in use: ${this.percentOrNot(raw.cpu)}`,
+      cpuUsage: raw.cpu ?? 0,
+      memoryUsed,
+      memoryTotal: raw.memoryTotal,
+      memoryPercent: Math.round((memoryUsed / raw.memoryTotal) * 100),
+      swapUsed: raw.pageFileUsed ?? 0,
+      swapTotal: raw.pageFileTotal ?? 0,
+      diskUsage: raw.disks.map((d) => ({
+        filesystem: d.label || d.name, size: formatKb(d.size / 1024), used: formatKb((d.size - d.free) / 1024),
+        available: formatKb(d.free / 1024), percent: d.size > 0 ? Math.round((1 - d.free / d.size) * 100) : 0, mountPoint: d.name,
+      })),
+      topProcesses: this.topProcesses(procs, sortBy, count, makeNonce()),
+      networkConnections: raw.listeners,
+      zombieProcesses: 0,
+      zombieProcessList: [],
+    };
+  }
+
+  /** Type the command of the live monitor into a terminal of a Windows server. */
+  typeLiveMonitor(connection: SSHConnection, type: (line: string) => void): void {
+    infoLog('server-monitor', 'windows-live', { host: connection.host.name });
+    type(powerShellCommand(WINDOWS_LIVE_MONITOR));
   }
 
   /**
@@ -614,6 +802,10 @@ export class ServerMonitorService {
 
       // Small delay to ensure shell is ready
       setTimeout(() => {
+        if (isWindowsServer(connection)) {
+          this.typeLiveMonitor(connection, (line) => terminal.sendText(line));
+          return;
+        }
         terminal.sendText(`sh -c ${quoteForAnyShell(fallbackScript)}`);
       }, 500);
 
@@ -749,6 +941,9 @@ export class ServerMonitorService {
    */
   private async fetchServerStatus(connection: SSHConnection, sortBy: string = 'cpu', processCount: number = 10): Promise<ServerStatus> {
     assertCapability(connection, 'supportsExec');
+    if (isWindowsServer(connection)) {
+      return this.toServerStatus(await readWindowsStatus(connection), sortBy as SortKey, processCount);
+    }
     const nonce = makeNonce();
     const result = await connection.exec(sectionsCommand(`
       echo "===HOSTNAME$M===";
@@ -783,7 +978,7 @@ export class ServerMonitorService {
     const key = keys.find(k => procs.some(p => p[k] !== null)) ?? sortBy;
     return procs
       .filter(p => !p.command.includes(nonce) && !OWN_COMMAND.test(p.command))
-      .sort((a, b) => (b[key] ?? 0) - (a[key] ?? 0))
+      .sort((a, b) => (b[key] ?? 0) - (a[key] ?? 0) || (key === 'mem' ? (b.rss ?? 0) - (a.rss ?? 0) : 0)) // mem is rounded
       .slice(0, count);
   }
 
@@ -1411,7 +1606,7 @@ export class ServerMonitorService {
       // Load average
       const loadParts = (status.loadAverage || '').split(' ');
       document.getElementById('loadValue').textContent = loadParts[0] || 'N/A';
-      document.getElementById('loadSub').textContent = status.loadAverage || '-';
+      document.getElementById('loadSub').textContent = status.loadAverage || status.loadNote || '-';
 
       // Memory
       const memKnown = status.memoryTotal > 0;
@@ -1459,7 +1654,7 @@ export class ServerMonitorService {
       procBody.innerHTML = (status.topProcesses || []).map(p =>
         '<tr>' +
         '<td>' + esc(p.pid) + '</td>' +
-        '<td>' + esc(p.user) + '</td>' +
+        '<td>' + esc(p.user || '-') + '</td>' +
         '<td>' + percentText(p.cpu) + '</td>' +
         '<td>' + percentText(p.mem) + '</td>' +
         '<td>' + formatKB(p.vsz) + '</td>' +

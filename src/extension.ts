@@ -62,6 +62,7 @@ import { setDiagOutputChannel, refreshDiagEnabled, infoLog } from './utils/diagn
 import { setTabPrefixMode, TabPrefixMode } from './utils/connectionPrefix';
 import { buildHostId } from './utils/hostId';
 import { resolveTreeSelection } from './utils/treeSelection';
+import { normalizeTypedPath, withServerCase } from './utils/windowsServer';
 import { ensureCapability, hasCapability, ConnectionCapabilityKey } from './utils/capabilityGuard';
 import { withDestinationNames, withoutNested } from './utils/destinationNames';
 import { collapseViews, expandAllInViews, expandFirstLevelInViews, ExpandableTreeView, SSH_LITE_TREE_VIEWS } from './utils/treeExpand';
@@ -1257,7 +1258,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (item instanceof ConnectionTreeItem) {
         connection = item.connection;
         const config = vscode.workspace.getConfiguration('sshLite');
-        parentPath = config.get<string>('defaultRemotePath', '~');
+        parentPath = normalizeTypedPath(connection, config.get<string>('defaultRemotePath', '~'));
         if (parentPath === '~') {
           try {
             parentPath = await connection.resolveHomePath();
@@ -1700,6 +1701,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       if (!targetPath) return;
+      targetPath = await withServerCase(connection, normalizeTypedPath(connection, targetPath));
 
       // Verify path exists
       try {
@@ -2064,7 +2066,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (item instanceof ConnectionTreeItem) {
         connection = item.connection;
         const config = vscode.workspace.getConfiguration('sshLite');
-        remotePath = config.get<string>('defaultRemotePath', '~');
+        remotePath = normalizeTypedPath(connection, config.get<string>('defaultRemotePath', '~'));
         // Expand ~ to actual home directory
         if (remotePath === '~') {
           try {
@@ -2189,7 +2191,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (item instanceof ConnectionTreeItem) {
         connection = item.connection;
         const config = vscode.workspace.getConfiguration('sshLite');
-        parentPath = config.get<string>('defaultRemotePath', '~');
+        parentPath = normalizeTypedPath(connection, config.get<string>('defaultRemotePath', '~'));
         if (parentPath === '~') {
           try {
             parentPath = await connection.resolveHomePath();
@@ -2228,7 +2230,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (item instanceof ConnectionTreeItem) {
         connection = item.connection;
         const config = vscode.workspace.getConfiguration('sshLite');
-        parentPath = config.get<string>('defaultRemotePath', '~');
+        parentPath = normalizeTypedPath(connection, config.get<string>('defaultRemotePath', '~'));
         if (parentPath === '~') {
           try {
             parentPath = await connection.resolveHomePath();
@@ -3142,8 +3144,10 @@ export function activate(context: vscode.ExtensionContext): void {
         );
         const terminal = await terminalService.createTerminal(connection, shell);
         if (terminal) {
-          const command = cdCommand(targetPath);
-          terminal.sendText(command);
+          const command = cdCommand(targetPath, connection.isWindowsServer);
+          if (command) {
+            terminal.sendText(command);
+          }
           logResult('openTerminalHere', true, command);
         }
       } catch (error) {

@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { SSHConnection } from '../connection/SSHConnection';
 import { SystemToolsService, ProcessEntry, ServiceEntry } from '../services/SystemToolsService';
 import { ToolsContext, pickConnection } from './sshToolsCommands';
+import { isWindowsServer } from '../utils/windowsServer';
 
 export function registerProcessAndServiceCommands(ctx: ToolsContext): vscode.Disposable[] {
   const { log, logResult, outputChannel } = ctx;
@@ -16,10 +17,13 @@ export function registerProcessAndServiceCommands(ctx: ToolsContext): vscode.Dis
         vscode.window.showInformationMessage(`No processes returned from ${connection.host.name}`);
         return;
       }
+      const windows = isWindowsServer(connection);
       const items = procs.map((p: ProcessEntry) => ({
         label: `$(process) ${p.command}`,
         description: `PID ${p.pid}`,
-        detail: p.cpuKnown === false ? `user=${p.user}` : `user=${p.user}  cpu=${p.cpu}%  mem=${p.mem}%`,
+        detail: windows
+          ? `user=${p.user || 'not available'}  cpu=${p.cpuKnown ? `${p.cpu}%` : 'not available'}  mem=${p.mem}%`
+          : p.cpuKnown === false ? `user=${p.user}` : `user=${p.user}  cpu=${p.cpu}%  mem=${p.mem}%`,
         proc: p,
       }));
       const pick = await vscode.window.showQuickPick(items, {
@@ -30,14 +34,20 @@ export function registerProcessAndServiceCommands(ctx: ToolsContext): vscode.Dis
         matchOnDetail: true,
       });
       if (!pick) { return; }
-      const action = await vscode.window.showWarningMessage(
-        `Send SIGTERM to PID ${pick.proc.pid} (${pick.proc.command}) on ${connection.host.name}?`,
-        { modal: true },
-        'Kill', 'Kill (sudo)'
-      );
+      const action = windows
+        ? await vscode.window.showWarningMessage(
+          `End PID ${pick.proc.pid} (${pick.proc.command}) on ${connection.host.name}?`,
+          { modal: true, detail: 'Windows ends it at once: the program cannot save anything first.' },
+          'Kill'
+        )
+        : await vscode.window.showWarningMessage(
+          `Send SIGTERM to PID ${pick.proc.pid} (${pick.proc.command}) on ${connection.host.name}?`,
+          { modal: true },
+          'Kill', 'Kill (sudo)'
+        );
       if (!action) { return; }
       await SystemToolsService.getInstance().killProcess(connection, pick.proc.pid, action === 'Kill (sudo)');
-      vscode.window.setStatusBarMessage(`$(check) Sent SIGTERM to PID ${pick.proc.pid}`, 3000);
+      vscode.window.setStatusBarMessage(`$(check) ${windows ? 'Ended' : 'Sent SIGTERM to'} PID ${pick.proc.pid}`, 3000);
       logResult('showRemoteProcesses', true, `killed ${pick.proc.pid}`);
     } catch (err) {
       if ((err as Error).name === 'SudoCancelledError') { logResult('showRemoteProcesses', false, 'sudo cancelled'); return; }
@@ -53,7 +63,7 @@ export function registerProcessAndServiceCommands(ctx: ToolsContext): vscode.Dis
     try {
       const services = await SystemToolsService.getInstance().listServices(connection);
       if (services.length === 0) {
-        vscode.window.showInformationMessage(`No systemd services found on ${connection.host.name}`);
+        vscode.window.showInformationMessage(`No ${isWindowsServer(connection) ? '' : 'systemd '}services found on ${connection.host.name}`);
         return;
       }
       const pickedService = await vscode.window.showQuickPick(
@@ -80,7 +90,7 @@ export function registerProcessAndServiceCommands(ctx: ToolsContext): vscode.Dis
       const output = await SystemToolsService.getInstance().runServiceAction(
         connection, pickedService.svc.name, action.value, needSudo
       );
-      outputChannel.appendLine(`\n── systemctl ${action.value} ${pickedService.svc.name} on ${connection.host.name} ──`);
+      outputChannel.appendLine(`\n── ${isWindowsServer(connection) ? 'service' : 'systemctl'} ${action.value} ${pickedService.svc.name} on ${connection.host.name} ──`);
       outputChannel.appendLine(output || '(no output)');
       outputChannel.show(true);
       logResult('manageRemoteService', true, `${action.value} ${pickedService.svc.name}`);

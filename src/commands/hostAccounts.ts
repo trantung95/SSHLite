@@ -11,6 +11,7 @@ import { CredentialService, CredentialType, SavedCredential } from '../services/
 import { HostService, IHostEdit } from '../services/HostService';
 import { PortForwardService } from '../services/PortForwardService';
 import { IHostConfig } from '../types';
+import { ensureCapability } from '../utils/capabilityGuard';
 import { registerTabLabel } from '../utils/connectionPrefix';
 import { isEndpointHost } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
@@ -181,6 +182,9 @@ export async function pickSudoConnection(
  * one. Returns undefined when Sudo Mode must stay off; the user was told why.
  */
 export async function askSudoPassword(connection: SSHConnection): Promise<string | undefined> {
+  if (!ensureCapability(connection, 'supportsSudo', 'Sudo Mode')) {
+    return undefined;
+  }
   const account = `${connection.host.username}@${connection.host.name}`;
   for (let triesLeft = 1; triesLeft >= 0; triesLeft--) {
     const password = await CredentialService.getInstance().promptSudoPassword(account);

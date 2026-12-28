@@ -4,6 +4,8 @@ import { assertCapability } from '../utils/capabilityGuard';
 import { CredentialService } from './CredentialService';
 import { infoLog } from '../utils/diagnosticLog';
 import { outputAfterMarker, shCommandWithMarker } from '../utils/remoteShell';
+import { isWindowsServer } from '../utils/windowsServer';
+import { killWindowsProcess, readWindowsProcesses, readWindowsServices, runWindowsServiceAction } from './windowsSystem';
 
 /** Thrown when the user dismisses the sudo password prompt. Callers should treat it as a silent cancel. */
 export class SudoCancelledError extends Error {
@@ -31,9 +33,23 @@ export interface ProcessEntry {
   cpu: number;
   mem: number;
   command: string;
-  /** False when the server's ps has no CPU column (busybox): cpu and mem are then 0. */
+  /**
+   * False when the server's ps has no CPU column (busybox): cpu and mem are then 0. On Windows
+   * false for a process whose CPU use this account may not read: cpu is then 0.
+   */
   cpuKnown: boolean;
 }
+
+/** The states of Windows services in the words systemd uses. */
+const WINDOWS_STATES: Record<string, [active: string, sub: string]> = {
+  Running: ['active', 'running'],
+  Stopped: ['inactive', 'stopped'],
+  Paused: ['active', 'paused'],
+  StartPending: ['activating', 'start-pending'],
+  StopPending: ['deactivating', 'stop-pending'],
+  PausePending: ['active', 'pause-pending'],
+  ContinuePending: ['active', 'continue-pending'],
+};
 
 export interface ServiceEntry {
   name: string;
@@ -131,6 +147,16 @@ export class SystemToolsService {
   async listProcesses(connection: SSHConnection, limit = 100): Promise<ProcessEntry[]> {
     assertCapability(connection, 'supportsExec');
     const safeLimit = Math.max(1, Math.min(Math.floor(limit), 5000));
+    if (isWindowsServer(connection)) {
+      const { memoryTotal, processes } = await readWindowsProcesses(connection);
+      return processes
+        .sort((a, b) => (b.cpu ?? -1) - (a.cpu ?? -1) || b.rss - a.rss)
+        .slice(0, safeLimit)
+        .map((p) => ({
+          pid: p.pid, user: p.user ?? '', cpu: p.cpu ?? 0, cpuKnown: p.cpu !== null,
+          mem: Math.round((p.rss / memoryTotal) * 1000) / 10, command: p.name,
+        }));
+    }
     // Busybox ps does not support %cpu/%mem columns, so we fall back to ps aux.
     const out = await connection.exec(shCommandWithMarker('ps -A -o pid,user,%cpu,%mem,comm 2>/dev/null || ps aux 2>/dev/null'));
     // Sort before cutting: ps lists by process number, so the busiest one may come last.
@@ -141,6 +167,14 @@ export class SystemToolsService {
 
   async listServices(connection: SSHConnection): Promise<ServiceEntry[]> {
     assertCapability(connection, 'supportsExec');
+    if (isWindowsServer(connection)) {
+      return (await readWindowsServices(connection))
+        .map(({ name, state, title }) => {
+          const [active, sub] = WINDOWS_STATES[state] ?? [state, state];
+          return { name, load: 'loaded', active, sub, description: title };
+        })
+        .sort((a, b) => (a.name < b.name ? -1 : 1));
+    }
     const FILES = 'SSHLITE_UNIT_FILES';
     const out = await connection.exec(shCommandWithMarker(
       'systemctl list-units --type=service --no-pager --plain --state=loaded 2>/dev/null; ' +
@@ -174,11 +208,17 @@ export class SystemToolsService {
 
   async killProcess(connection: SSHConnection, pid: number, useSudo: boolean, signal: string = 'TERM'): Promise<void> {
     assertCapability(connection, 'supportsExec');
-    if (!Number.isFinite(pid) || pid <= 0 || pid > 2 ** 22) {
+    const windows = isWindowsServer(connection);
+    if (!Number.isFinite(pid) || pid <= 0 || pid > (windows ? 2 ** 32 - 1 : 2 ** 22)) {
       throw new Error(`Invalid PID: ${pid}`);
     }
     if (!/^[A-Z0-9]+$/.test(signal)) {
       throw new Error(`Invalid signal: ${signal}`);
+    }
+    if (windows) {
+      // Windows has no signals: every one of them ends the process.
+      infoLog('system-tools', 'windows-kill', { host: connection.host.name, pid });
+      return killWindowsProcess(connection, pid);
     }
     const cmd = `kill -${signal} ${pid}`;
     if (useSudo && !isRoot(connection)) {
@@ -195,6 +235,10 @@ export class SystemToolsService {
     useSudo: boolean
   ): Promise<string> {
     assertCapability(connection, 'supportsExec');
+    if (isWindowsServer(connection)) {
+      infoLog('system-tools', 'windows-service', { host: connection.host.name, serviceName, action });
+      return runWindowsServiceAction(connection, serviceName, action);
+    }
     if (!SERVICE_NAME.test(serviceName)) {
       throw new Error(`Invalid service name: ${serviceName}`);
     }

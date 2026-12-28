@@ -10,6 +10,7 @@ import { ActivityService } from '../services/ActivityService';
 import { FilenameIndexService } from '../services/FilenameIndexService';
 import { createPathFilter, escapeForSingleQuotes } from '../connection/searchCommandBuilder';
 import { quoteForAnyShell } from '../utils/remoteShell';
+import { isWindowsServer, normalizeTypedPath } from '../utils/windowsServer';
 import { infoLog, diagLog, isDiagEnabled } from '../utils/diagnosticLog';
 
 /** Default exclude patterns matching VS Code's files.exclude + search.exclude defaults */
@@ -958,7 +959,8 @@ export class SearchPanel {
     };
 
     /** The folder as the server knows it: a leading ~ and a relative path start at the home folder. */
-    const resolveFolder = async (connection: SSHConnection, folder: string): Promise<string> => {
+    const resolveFolder = async (connection: SSHConnection, typed: string): Promise<string> => {
+      const folder = normalizeTypedPath(connection, typed);
       let full = folder;
       if (!folder.startsWith('/')) {
         const home = (await connection.resolveHomePath()).replace(/\/+$/, '');
@@ -966,8 +968,8 @@ export class SearchPanel {
       }
       return full.replace(/\/+$/, '') || '/';
     };
-    const excludesFor = (folder: string, server: string): string => {
-      if (folder !== '/') return effectiveExcludePattern;
+    const excludesFor = (connection: SSHConnection, folder: string, server: string): string => {
+      if (folder !== '/' || isWindowsServer(connection)) return effectiveExcludePattern;
       skippedOn(server).system = true;
       return [effectiveExcludePattern, ...SYSTEM_FOLDERS].filter(Boolean).join(',');
     };
@@ -1206,11 +1208,12 @@ export class SearchPanel {
           for (const sp of activePaths) {
             if (signal.aborted) break;
             const label = `${labelOf(server)}: ${sp.path}`;
-            const excludePattern = excludesFor(sp.path, labelOf(server));
+            const excludePattern = excludesFor(connection, sp.path, labelOf(server));
             const indexed = !!useIndex && !!findFiles && !sp.isFile;
 
-            // File-level worker pool: list entries per directory level, batch files to workers
-            if (parallelProcesses > 1 && !sp.isFile && !indexed) {
+            // File-level worker pool: list entries per directory level, batch files to workers.
+            // On Windows every command takes a second to start, so there one searches it all.
+            if (parallelProcesses > 1 && !sp.isFile && !indexed && !isWindowsServer(connection)) {
               // 32KB batch limit — safe across all server OS variants (Linux, macOS, FreeBSD, Solaris, AIX)
               const MAX_BATCH_BYTES = 32_000;
               // listEntries sees one folder only: it gets plain name patterns. pathFilter
@@ -1446,7 +1449,7 @@ export class SearchPanel {
           try {
             const folder = await resolveFolder(connection, scope.path);
             const mappedResults = await runSearchFiles(
-              connection, connection.host.name, folder, includePattern, excludesFor(folder, connection.host.name));
+              connection, connection.host.name, folder, includePattern, excludesFor(connection, folder, connection.host.name));
 
             if (signal.aborted) {
               activityService.cancelActivity(activityId);

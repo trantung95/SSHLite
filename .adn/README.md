@@ -33,6 +33,7 @@ The `.adn/` folder allows any AI assistant (or new developer) to fully understan
     search-system.md                     # SearchPanel webview, cross-server search
     terminal-port-forwarding.md          # TerminalService, PortForwardService
     tree-providers.md                    # HostTreeProvider, FileTreeProvider, decorations
+    windows-servers.md                   # Servers that run Windows: paths, PowerShell, files, tools, search
     activity-audit.md                    # ActivityService, AuditService, CommandGuard
     connection-portability.md            # Import / Export / Sync connections + Google Drive (issue #11)
     support-view.md                      # SupportViewProvider WebviewView (promo + links + NPC)

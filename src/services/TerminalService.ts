@@ -5,12 +5,39 @@ import { assertCapability } from '../utils/capabilityGuard';
 import { ClientChannel } from 'ssh2';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { quoteForAnyShell } from '../utils/remoteShell';
+import { quoteForPowerShell, toWindowsPath } from '../utils/windowsServer';
+
+/**
+ * The same for a Windows server, where the shell can be cmd.exe, PowerShell or a bash. pushd in
+ * double quotes means the same in all of them, and unlike cd it also changes the drive in
+ * cmd.exe. Characters that one of the shells interprets inside the quotes go to a new
+ * PowerShell as an encoded word, and so do short names ("PROGRA~1"): PowerShell does not find a
+ * folder by one unless it is written in full first. '' when there is nothing to type.
+ */
+function windowsCdCommand(remotePath: string): string {
+  if (remotePath === '/' || remotePath === '~') {
+    return ''; // the list of drives is no folder, and a shell starts in the home folder
+  }
+  const inHome = remotePath.startsWith('~/');
+  // eslint-disable-next-line no-control-regex
+  if (!inHome && !/["$`%!\\[\]*?\u201c-\u201e\x00-\x1f\x7f]|~\d/.test(remotePath)) {
+    return `pushd "${toWindowsPath(remotePath).replace(/\\/g, '/')}"`;
+  }
+  const folder = inHome
+    ? `(Join-Path $env:USERPROFILE ${quoteForPowerShell(toWindowsPath(remotePath.slice(2)))})`
+    : quoteForPowerShell(toWindowsPath(remotePath));
+  return 'powershell.exe -NoLogo -NoExit -EncodedCommand ' +
+    Buffer.from(`Set-Location -LiteralPath ([IO.Path]::GetFullPath(${folder}))`, 'utf16le').toString('base64');
+}
 
 /**
  * The line to type into an interactive shell to go to a remote folder. The folder
  * name comes from the server, so no part of it may be interpreted by the shell.
  */
-export function cdCommand(remotePath: string): string {
+export function cdCommand(remotePath: string, windows = false): string {
+  if (windows) {
+    return windowsCdCommand(remotePath);
+  }
   // Control characters (newline, tab, Ctrl+C...) act on the prompt itself, whatever the
   // quoting. Send them as octal codes to sh, which then continues as the user's shell.
   // eslint-disable-next-line no-control-regex

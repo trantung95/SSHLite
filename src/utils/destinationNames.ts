@@ -1,8 +1,15 @@
 import * as vscode from 'vscode';
 import type { SSHConnection } from '../connection/SSHConnection';
 import { infoLog } from './diagnosticLog';
+import { isWindowsServer } from './windowsServer';
 
 const CONTINUE = 'Continue Anyway';
+
+/** Names of a Windows folder: "Report.txt" and "report.txt" are the same file there. */
+class WindowsNames extends Set<string> {
+  has(name: string): boolean { return super.has(name.toLowerCase()); }
+  add(name: string): this { return super.add(name.toLowerCase()); }
+}
 
 /**
  * Names already present in a move/paste destination, so a clash can be renamed
@@ -45,8 +52,9 @@ export async function withDestinationNames(
   folder: string,
   run: (names: Set<string>) => Thenable<void>
 ): Promise<void> {
-  const key = JSON.stringify([connection.id, folder.replace(/\/+$/, '') || '/']);
-  const entry = inUse.get(key) ?? { names: new Set<string>(), users: 0 };
+  const windows = isWindowsServer(connection);
+  const key = JSON.stringify([connection.id, (windows ? folder.toLowerCase() : folder).replace(/\/+$/, '') || '/']);
+  const entry = inUse.get(key) ?? { names: windows ? new WindowsNames() : new Set<string>(), users: 0 };
   inUse.set(key, entry);
   entry.users++;
   try {

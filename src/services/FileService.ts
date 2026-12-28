@@ -20,6 +20,11 @@ import { registerTabLabel, buildLocalTempPath, buildAuxTempFileName } from '../u
 import { infoLog, diagLog } from '../utils/diagnosticLog';
 import { assertCapability, hasCapability } from '../utils/capabilityGuard';
 import { quoteForAnyShell } from '../utils/remoteShell';
+import { isWindowsServer, normalizeTypedPath, windowsNameProblem, windowsPathProblem, withServerCase } from '../utils/windowsServer';
+import {
+  backUpOnWindows, clearWindowsBackups, copyOnWindows, deleteOnWindows, deleteWindowsBackup, hashStartOnWindows, isWindowsDrive,
+  listWindowsBackups, moveOnWindows, restoreOnWindows, WINDOWS_BACKUP_FOLDER, windowsProperties,
+} from './windowsFiles';
 
 /**
  * Large file size threshold (100MB default)
@@ -1746,8 +1751,10 @@ export class FileService {
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const ext = path.posix.extname(remotePath);
       const baseName = path.posix.basename(remotePath, ext);
-      const backupPath = await this.runBackupScript(
-        connection, remotePath, `${baseName}_${timestamp}${ext}`, 'cp -- "$1" "$b"');
+      const backupName = `${baseName}_${timestamp}${ext}`;
+      const backupPath = isWindowsServer(connection)
+        ? await this.backUpOnWindows(connection, remotePath, backupName)
+        : await this.runBackupScript(connection, remotePath, backupName, 'cp -- "$1" "$b"');
       if (backupPath) {
         vscode.window.setStatusBarMessage(`$(archive) Server backup: ${path.posix.basename(backupPath)}`, 2000);
       }
@@ -1756,6 +1763,20 @@ export class FileService {
       // Silently fail - backup is optional and shouldn't interrupt workflow
       return undefined;
     }
+  }
+
+  private async backUpOnWindows(connection: SSHConnection, remotePath: string, backupName: string): Promise<string | undefined> {
+    try {
+      return await backUpOnWindows(connection, remotePath, backupName);
+    } catch (error) {
+      infoLog('file-service', 'server-backup-failed', { connectionId: connection.id, remotePath, error: (error as Error).message });
+      return undefined;
+    }
+  }
+
+  /** Where the backups of the account are on the server, for texts. */
+  private backupFolderOf(connection: SSHConnection): string {
+    return isWindowsServer(connection) ? WINDOWS_BACKUP_FOLDER : `${SERVER_BACKUP_FOLDER}-<user id>`;
   }
 
   /**
@@ -1794,6 +1815,7 @@ export class FileService {
   async listAllServerBackups(connection: SSHConnection): Promise<ServerBackup[]> {
     assertCapability(connection, 'supportsServerBackup');
     try {
+      if (isWindowsServer(connection)) { return await listWindowsBackups(connection); }
       return await this.readServerBackups(connection, `*${BACKUP_TIME_GLOB}*`);
     } catch {
       return [];
@@ -1973,7 +1995,7 @@ export class FileService {
         : `The original location of "${originalName}" was not recorded. Enter the full path to restore it to`,
       placeHolder: originalPath ?? `/path/to/restore/${originalName}`,
       value: '',
-      validateInput: (value) => (value.trim() || originalPath ? null : 'Enter the full path to restore to'),
+      validateInput: (value) => (value.trim() || originalPath ? this.pathProblem(connection, value) : 'Enter the full path to restore to'),
     });
 
     if (restorePath === undefined) return; // Cancelled
@@ -1981,7 +2003,7 @@ export class FileService {
     // Resolve "~" to the real home folder once: the backup helpers below
     // single-quote the path, and no shell expands "~" inside quotes, so a
     // "~/name" target would skip the pre-restore backup and then overwrite.
-    let targetPath = restorePath.trim() ? restorePath : originalPath;
+    let targetPath = restorePath.trim() ? normalizeTypedPath(connection, restorePath) : originalPath;
     if (!targetPath) return;
     if (backup.isDirectory) { targetPath = targetPath.replace(/(?<=.)\/+$/, ''); }
     if (targetPath === '~' || targetPath.startsWith('~/')) {
@@ -2003,8 +2025,9 @@ export class FileService {
 
     try {
       // Check if target exists and backup if so
-      const existsResult = await connection.exec(`test -e ${this.shellPath(targetPath)} && echo "exists" || echo "not_exists"`);
-      const exists = existsResult.trim() === 'exists';
+      const exists = isWindowsServer(connection)
+        ? await this.existsOnServer(connection, targetPath)
+        : (await connection.exec(`test -e ${this.shellPath(targetPath)} && echo "exists" || echo "not_exists"`)).trim() === 'exists';
       if (exists) {
         // Create backup of current version before restore. The dialog promised
         // one, so never overwrite when it failed.
@@ -2027,7 +2050,9 @@ export class FileService {
       // as "$(cmd)" or "`cmd`" (folder names come from the server) would run.
       const q = (p: string) => this.shellPath(p);
       const parent = path.posix.dirname(targetPath);
-      if (!backup.isDirectory) {
+      if (isWindowsServer(connection)) {
+        await restoreOnWindows(connection, backup.path, targetPath);
+      } else if (!backup.isDirectory) {
         // A backup is private; a file that is gone gets the permissions it had
         const chmod = !exists && backup.mode ? ` && chmod ${backup.mode} ${q(targetPath)}` : '';
         await connection.exec(`mkdir -p -- ${q(parent)} && cp -- ${q(backup.path)} ${q(targetPath)}${chmod}`);
@@ -2123,7 +2148,11 @@ export class FileService {
     if (confirm !== 'Delete') return;
 
     try {
-      await connection.exec(`rm -f -- ${this.shellPath(backup.path)}`);
+      if (isWindowsServer(connection)) {
+        await deleteWindowsBackup(connection, backup.name);
+      } else {
+        await connection.exec(`rm -f -- ${this.shellPath(backup.path)}`);
+      }
       vscode.window.setStatusBarMessage(`$(check) Deleted backup: ${backup.name}`, 3000);
     } catch (error) {
       vscode.window.showErrorMessage(`Failed to delete backup: ${(error as Error).message}`);
@@ -2138,6 +2167,10 @@ export class FileService {
     try {
       const ext = path.posix.extname(remotePath);
       const baseName = path.posix.basename(remotePath, ext);
+      if (isWindowsServer(connection)) {
+        const sameFile = (one: string) => one.toLowerCase() === remotePath.toLowerCase();
+        return (await listWindowsBackups(connection)).filter((b) => !b.isDirectory && b.originalPath && sameFile(b.originalPath));
+      }
       const glob = (text: string) => text.replace(/[*?[\]\\]/g, '\\$&');
       const backups = await this.readServerBackups(connection, `${glob(baseName)}${BACKUP_TIME_GLOB}${glob(ext)}`);
 
@@ -2213,9 +2246,13 @@ export class FileService {
       await this.createServerBackup(connection, remotePath);
 
       // Restore from backup (single-quote escaping prevents command injection)
-      const escBackupRestore = backupPath.replace(/'/g, "'\\''");
-      const escRemoteRestore = remotePath.replace(/'/g, "'\\''");
-      await connection.exec(`cp '${escBackupRestore}' '${escRemoteRestore}'`);
+      if (isWindowsServer(connection)) {
+        await restoreOnWindows(connection, backupPath, remotePath);
+      } else {
+        const escBackupRestore = backupPath.replace(/'/g, "'\\''");
+        const escRemoteRestore = remotePath.replace(/'/g, "'\\''");
+        await connection.exec(`cp '${escBackupRestore}' '${escRemoteRestore}'`);
+      }
 
       await this.showRestoredFiles(connection, remotePath);
 
@@ -2443,11 +2480,11 @@ export class FileService {
 
       if (action === 'Open Terminal Here') {
         // Import TerminalService and open terminal with cd command
-        const { TerminalService } = await import('./TerminalService');
+        const { TerminalService, cdCommand } = await import('./TerminalService');
         const terminalService = TerminalService.getInstance();
         const terminal = await terminalService.createTerminal(connection);
         if (terminal) {
-          terminal.sendText(`cd ${folder}`);
+          terminal.sendText(isWindowsServer(connection) ? cdCommand(folder, true) : `cd ${folder}`);
         }
       } else if (action === 'Clear All Backups') {
         const confirm = await vscode.window.showWarningMessage(
@@ -2480,6 +2517,9 @@ export class FileService {
     }
 
     try {
+      if (isWindowsServer(connection)) {
+        return (await clearWindowsBackups(connection, new Date(Date.now() - retentionHours * 3600_000))).deleted;
+      }
       // Count while deleting in a single pipeline (find -print -delete outputs each deleted file)
       const retentionMinutes = retentionHours * 60;
       const result = await this.runScript(connection,
@@ -2499,6 +2539,11 @@ export class FileService {
    */
   async clearServerBackups(connection: SSHConnection): Promise<number> {
     assertCapability(connection, 'supportsServerBackup');
+    if (isWindowsServer(connection)) {
+      const { deleted, left } = await clearWindowsBackups(connection);
+      if (left > 0) { throw new Error(`${left} of ${deleted + left} backup(s) could not be deleted`); }
+      return deleted;
+    }
     const own = 'find . ! -name . -prune -type f -user "$u"';
     const script = 'u=$(id -u) || exit 1; n=0; left=0; ' +
       `count() { ${own} -name "$1" -print 2>/dev/null | grep -c "^\\./"; }; ` +
@@ -3329,7 +3374,7 @@ export class FileService {
           return connection.sudoReadFile(remotePath, given, undefined, oldSize);
         });
       const hash = crypto.createHash('sha256').update(old).digest('hex');
-      const output = await this.runScript(connection,
+      const output = isWindowsServer(connection) ? await hashStartOnWindows(connection, remotePath, oldSize) : await this.runScript(connection,
         'head -c "$2" < "$1" | { sha256sum 2>/dev/null || shasum -a 256; }', [remotePath, String(oldSize)], password);
       const unchanged = output.includes(hash);
       diagLog('file-service', 'smart-refresh', { connectionId: connection.id, remotePath, oldSize, newBytes: newBytes.length, unchanged });
@@ -4395,7 +4440,9 @@ export class FileService {
     assertCapability(connection, 'supportsExec');
     try {
       // Use head command to get first 1000 lines
-      const result = await connection.exec(`head -n 1000 -- ${this.shellPath(remoteFile.path)}`);
+      const result = isWindowsServer(connection)
+        ? await connection.readFileFirstLines(remoteFile.path, 1000)
+        : await connection.exec(`head -n 1000 -- ${this.shellPath(remoteFile.path)}`);
 
       // Create a preview document
       const previewPath = this.auxTempPath('preview', connection.id, remoteFile.path);
@@ -4446,29 +4493,33 @@ export class FileService {
     }
 
     let cmd = command.value;
+    let range: [number, number] | undefined;
 
     if (cmd === 'custom') {
-      const range = await vscode.window.showInputBox({
+      const entered = await vscode.window.showInputBox({
         prompt: 'Enter line range (e.g., "100,200" for lines 100-200)',
         placeHolder: '100,200',
         ignoreFocusOut: true,
       });
 
-      if (!range) {
+      if (!entered) {
         return;
       }
 
-      const [start, end] = range.split(',').map((s) => parseInt(s.trim(), 10));
+      const [start, end] = entered.split(',').map((s) => parseInt(s.trim(), 10));
       if (isNaN(start) || isNaN(end)) {
         vscode.window.showErrorMessage('Invalid range format. Use "start,end" format.');
         return;
       }
 
       cmd = `sed -n '${start},${end}p' "${remoteFile.path}"`;
+      range = [start, end];
     }
 
     try {
-      const result = await connection.exec(cmd);
+      const result = isWindowsServer(connection)
+        ? await this.readLinesOnWindows(connection, remoteFile.path, command.label, range)
+        : await connection.exec(cmd);
 
       const viewPath = this.auxTempPath('view', connection.id, remoteFile.path);
       fs.writeFileSync(viewPath, result);
@@ -4478,6 +4529,17 @@ export class FileService {
     } catch (error) {
       vscode.window.showErrorMessage(`Failed to view file: ${(error as Error).message}`);
     }
+  }
+
+  /** The lines that "head -n 100", "tail -n 500" or a range stands for, on a server without those tools. */
+  private readLinesOnWindows(
+    connection: SSHConnection, remotePath: string, label: string, range?: [number, number]
+  ): Promise<string> {
+    if (range) { return connection.readFileLineRange(remotePath, ...range); }
+    const count = parseInt(label.replace(/\D+/, ''), 10);
+    return label.startsWith('tail')
+      ? connection.readFileLastLines(remotePath, count)
+      : connection.readFileFirstLines(remotePath, count);
   }
 
   /**
@@ -4707,7 +4769,11 @@ export class FileService {
       const childUri = vscode.Uri.joinPath(destFolderUri, file.name);
       counter.count++;
 
-      if (file.isDirectory) {
+      if (file.isDirectory && isWindowsServer(connection) && await connection.isFolderLink(file.path)) {
+        const reason = 'link to a folder, not followed';
+        diagLog('file-service', 'download-folder/skip-link', { connectionId: connection.id, path: file.path, reason });
+        skipped.push({ path: file.path, reason });
+      } else if (file.isDirectory) {
         progress.report({ increment: 1, message: `Folder: ${file.name}` });
         await this.downloadFolderRecursive(connection, file.path, childUri, progress, counter, skipped);
       } else {
@@ -4833,6 +4899,10 @@ export class FileService {
     opts: { skipConfirm?: boolean; createBackup?: boolean } = {}
   ): Promise<boolean> {
     const typeLabel = remoteFile.isDirectory ? 'folder' : 'file';
+    if (isWindowsServer(connection) && isWindowsDrive(remoteFile.path)) {
+      vscode.window.showErrorMessage(`${remoteFile.name} is a drive and cannot be deleted.`);
+      return false;
+    }
 
     let createBackup: boolean;
     if (opts.skipConfirm) {
@@ -4844,7 +4914,7 @@ export class FileService {
       // Show warning with backup option
       const confirm = await vscode.window.showWarningMessage(
         `Delete "${remoteFile.name}"?\n\nA backup will be created before deletion.`,
-        { modal: true, detail: `This ${typeLabel} will be backed up to a private folder on the server (${SERVER_BACKUP_FOLDER}-<user id>) before deletion.` },
+        { modal: true, detail: `This ${typeLabel} will be backed up to a private folder on the server (${this.backupFolderOf(connection)}) before deletion.` },
         'Delete with Backup',
         'Delete Permanently'
       );
@@ -4871,7 +4941,7 @@ export class FileService {
         if (!backupPath && connection.capabilities.supportsServerBackup) {
           infoLog('file-service', 'delete/backup-failed', { connectionId: connection.id, remotePath: remoteFile.path });
           const choice = await vscode.window.showWarningMessage(
-            `Could not back up "${remoteFile.name}" to your private backup folder on the server (${SERVER_BACKUP_FOLDER}-<user id>).`,
+            `Could not back up "${remoteFile.name}" to your private backup folder on the server (${this.backupFolderOf(connection)}).`,
             { modal: true, detail: `Delete this ${typeLabel} anyway, with no backup?` },
             'Delete Without Backup'
           );
@@ -4961,6 +5031,9 @@ export class FileService {
     }
     try {
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      if (isWindowsServer(connection)) {
+        return await this.backUpOnWindows(connection, remotePath, `${path.posix.basename(remotePath)}_${timestamp}`);
+      }
       // "./name": a folder named "-dir" would otherwise be read by tar as an option
       // (BusyBox: "unrecognized option"). The archive holds the entry as "./-dir".
       // An archive that misses files is no backup. One of a folder in use is: GNU tar
@@ -4978,6 +5051,11 @@ export class FileService {
    * Recursively delete a directory
    */
   private async deleteDirectoryRecursive(connection: SSHConnection, remotePath: string): Promise<void> {
+    if (isWindowsServer(connection)) {
+      // SFTP lists a junction as a plain folder: going into it would delete what it points to
+      await deleteOnWindows(connection, remotePath);
+      return;
+    }
     const files = await connection.listFiles(remotePath);
 
     for (const file of files) {
@@ -5006,7 +5084,7 @@ export class FileService {
         if (value.includes('/') || value.includes('\\')) {
           return 'Folder name cannot contain slashes';
         }
-        return null;
+        return this.nameProblem(connection, value);
       },
     });
 
@@ -5076,7 +5154,7 @@ export class FileService {
         if (value.includes('/') || value.includes('\\')) {
           return 'File name cannot contain slashes';
         }
-        return null;
+        return this.nameProblem(connection, value);
       },
     });
 
@@ -5142,6 +5220,26 @@ export class FileService {
     }
   }
 
+  /** For the input box of a new name: why the server cannot store it, or null. */
+  private nameProblem(connection: SSHConnection, name: string): string | null {
+    return (isWindowsServer(connection) && windowsNameProblem(name)) || null;
+  }
+
+  /** The same for a typed path. */
+  private pathProblem(connection: SSHConnection, typed: string): string | null {
+    return (isWindowsServer(connection) && windowsPathProblem(normalizeTypedPath(connection, typed))) || null;
+  }
+
+  private async existsOnServer(connection: SSHConnection, remotePath: string): Promise<boolean> {
+    try {
+      await connection.stat(remotePath);
+      return true;
+    } catch (error) {
+      if (/no such file/i.test((error as Error).message)) { return false; }
+      throw error;
+    }
+  }
+
   /**
    * Read remote file/folder metadata and format it for the Properties viewer.
    * Uses GNU stat over the existing SSH connection (NOT Node child_process).
@@ -5151,6 +5249,9 @@ export class FileService {
    */
   async getRemoteProperties(connection: SSHConnection, remoteFile: IRemoteFile): Promise<string> {
     assertCapability(connection, 'supportsExec');
+    if (isWindowsServer(connection)) {
+      return windowsProperties(connection, remoteFile.path, formatFileSize);
+    }
     const escapedPath = remoteFile.path.replace(/'/g, "'\\''");
     const statFormat = '%F|%s|%A|%a|%U|%u|%G|%g|%y|%x|%N';
     const cmd = "stat --format='" + statFormat + "' '" + escapedPath + "'";
@@ -5200,7 +5301,7 @@ export class FileService {
         if (value.trim() === oldName) {
           return 'Name is unchanged';
         }
-        return null;
+        return this.nameProblem(connection, value.trim());
       },
     });
 
@@ -5274,7 +5375,8 @@ export class FileService {
       prompt: `Move ${typeLabel} to new path`,
       value: remoteFile.path,
       ignoreFocusOut: true,
-      validateInput: (value) => {
+      validateInput: (typed) => {
+        const value = normalizeTypedPath(connection, typed);
         if (!value || value.trim().length === 0) {
           return 'Path cannot be empty';
         }
@@ -5287,7 +5389,7 @@ export class FileService {
         if (remoteFile.isDirectory && value.trim().startsWith(remoteFile.path + '/')) {
           return 'Cannot move a folder into itself';
         }
-        return null;
+        return this.pathProblem(connection, typed);
       },
     });
 
@@ -5295,7 +5397,11 @@ export class FileService {
       return undefined;
     }
 
-    const trimmedPath = newPath.trim();
+    const typedPath = normalizeTypedPath(connection, newPath).trim();
+    // Not the last name: that is the new one, and may differ from the old one by case only
+    const trimmedPath = isWindowsServer(connection)
+      ? path.posix.join(await withServerCase(connection, path.posix.dirname(typedPath)), path.posix.basename(typedPath))
+      : typedPath;
 
     try {
       await this.renameOrMove(connection, remoteFile.path, trimmedPath);
@@ -5379,7 +5485,7 @@ export class FileService {
    */
   async resolveDefaultRemotePath(connection: SSHConnection): Promise<string> {
     const config = vscode.workspace.getConfiguration('sshLite');
-    let remotePath = config.get<string>('defaultRemotePath', '~');
+    let remotePath = normalizeTypedPath(connection, config.get<string>('defaultRemotePath', '~'));
     if (remotePath === '~') {
       try {
         remotePath = await connection.resolveHomePath();
@@ -5396,7 +5502,7 @@ export class FileService {
    * only works on empty dirs.
    */
   async deleteRemotePath(connection: SSHConnection, remotePath: string, isDirectory: boolean): Promise<void> {
-    if (isDirectory && !connection.capabilities.supportsExec) {
+    if (isDirectory && (!connection.capabilities.supportsExec || isWindowsServer(connection))) {
       // FTP has no shell: delete the tree with IConnection methods instead of `rm -rf`.
       await this.deleteDirectoryRecursive(connection, remotePath);
       return;
@@ -5471,7 +5577,11 @@ export class FileService {
     const cmd = `cp ${flag}-- '${srcEsc}' '${destEsc}'`;
 
     try {
-      await connection.exec(cmd);
+      if (isWindowsServer(connection)) {
+        await copyOnWindows(connection, srcPath, destPath);
+      } else {
+        await connection.exec(cmd);
+      }
       this.auditService.log({
         action: 'copy',
         connectionId: connection.id,
@@ -5567,10 +5677,19 @@ export class FileService {
       return;
     } catch (error) {
       const err = error as Error;
-      if (this.isPermissionDenied(err) || !connection.capabilities.supportsExec) {
+      // A Windows server answers "Permission denied" for a folder that should go to another drive
+      if ((this.isPermissionDenied(err) && !isWindowsServer(connection)) || !connection.capabilities.supportsExec) {
         throw err;
       }
       infoLog('file-service', 'move/rename-refused', { connectionId: connection.id, srcPath, destPath, error: err.message });
+      if (isWindowsServer(connection)) {
+        if (srcPath.toLowerCase() === destPath.toLowerCase()) { throw err; } // may say how it is named now
+        const kept = await moveOnWindows(connection, srcPath, destPath);
+        if (kept) {
+          throw new PartialMoveError(`${kept}. The move stopped part-way: check both ${srcPath} and ${destPath}`);
+        }
+        return;
+      }
 
       // Everything must be readable, and every folder that has to be emptied must be
       // writable, BEFORE mv starts: otherwise it copies everything and only then fails
@@ -5746,6 +5865,17 @@ export class FileService {
     }
 
     const entries = await srcConn.listFiles(srcPath);
+    if (isWindowsServer(destConn)) {
+      // "A.txt" and "a.txt" are one file there: the second would replace the first
+      const seen = new Map<string, string>();
+      for (const { name } of entries) {
+        const same = seen.get(name.toLowerCase());
+        if (same) {
+          throw new Error(`Windows cannot keep both "${same}" and "${name}" in one folder (${srcPath})`);
+        }
+        seen.set(name.toLowerCase(), name);
+      }
+    }
     for (const entry of entries) {
       if (token?.isCancellationRequested) {
         throw new Error('Cancelled');
@@ -5753,6 +5883,10 @@ export class FileService {
       const childSrc = `${srcPath}/${entry.name}`;
       const childDest = `${destPath}/${entry.name}`;
       if (entry.isDirectory) {
+        if (isWindowsServer(srcConn) && await srcConn.isFolderLink(childSrc)) {
+          // It may lead back to a folder above it, and copying would never end
+          throw new Error(`${childSrc} is a link to a folder, which cannot be copied to another server`);
+        }
         await this.copyFolderCrossHost(srcConn, childSrc, destConn, childDest, token);
       } else {
         await this.copyFileCrossHost(srcConn, childSrc, destConn, childDest, token);
