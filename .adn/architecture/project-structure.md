@@ -1,6 +1,6 @@
 # Project Structure
 
-Complete file listing for SSH Lite (SSH Tools), organized by component.
+Complete file listing for SSH Lite, organized by component.
 
 ---
 

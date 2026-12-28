@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased - Servers that run Windows
+## v1.0.9 - Servers that run Windows, and a new Marketplace page
 
 Features that run a command on the server had no Windows version: they failed, or reported success without doing anything. They were rewritten for OpenSSH for Windows and checked on a real one, with cmd.exe, PowerShell and Git bash as the shell.
 
@@ -30,6 +30,11 @@ Features that run a command on the server had no Windows version: they failed, o
 ### All servers
 
 - Server Monitor orders processes with nearly equal memory correctly.
+
+### Marketplace page
+
+- The extension is now listed as **SSH Lite: Visual Server Browser (SSH, SFTP, FTP)**. The identifier `hybr8.ssh-lite` and all settings stay the same.
+- New README and feature list. All images are taken in VS Code connected to demo servers (`docs/screenshots/capture.sh`).
 
 ## v1.0.8 - Every button of the Hosts panel, checked on real servers
 

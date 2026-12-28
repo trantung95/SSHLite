@@ -2,7 +2,7 @@
 
 > **ADN** is the Vietnamese word for DNA — this folder encodes the project's complete genetic blueprint for self-sustaining growth.
 
-This folder contains the complete documentation ("DNA") of **SSH Lite (SSH Tools)** -- a lightweight VS Code extension for SSH connections, file management, and remote-admin utilities that works WITHOUT installing a VS Code server on remote machines.
+This folder contains the complete documentation ("DNA") of **SSH Lite** -- a lightweight VS Code extension for SSH connections, file management, and remote-admin utilities that works WITHOUT installing a VS Code server on remote machines.
 
 ## Purpose
 

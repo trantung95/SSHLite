@@ -3,7 +3,7 @@
  * generate-commands-doc.js
  *
  * Reads package.json contributes.commands, menus, and keybindings and writes
- * docs/COMMANDS.md — a user-facing guide to every command in SSH Lite (SSH Tools).
+ * docs/COMMANDS.md — a user-facing guide to every command in SSH Lite.
  *
  * Run: node scripts/generate-commands-doc.js
  * Auto-run: configured by Codex and Claude Code post-edit hooks on package.json saves.
@@ -104,12 +104,12 @@ function cleanTitle(title) {
 const now = new Date().toISOString().slice(0, 10);
 const version = pkg.version;
 
-let md = `# SSH Lite (SSH Tools) — Command Reference
+let md = `# SSH Lite — Command Reference
 
 > Auto-generated from \`package.json\`. Run \`npm run docs:commands\` to regenerate.
 > Last updated: ${now} · Version: ${version}
 
-This document lists every command registered by SSH Lite (SSH Tools), organized by category.
+This document lists every command registered by SSH Lite, organized by category.
 Open the Command Palette (**Ctrl+Shift+P** / **Cmd+Shift+P**) and type the command title to find it.
 
 ---

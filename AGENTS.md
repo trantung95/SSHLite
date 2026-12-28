@@ -1,4 +1,4 @@
-# SSH Lite (SSH Tools) — Lightweight VS Code SSH Extension
+# SSH Lite — Lightweight VS Code SSH Extension
 
 VS Code extension for SSH file browsing, editing, terminals, search — **without** VS Code server on remote. TypeScript, ssh2, VS Code Extension API. Deep docs in `.adn/`.
 
@@ -22,7 +22,7 @@ When adding or removing a command, update the count in **all 5 places** (current
 
 | File | Location |
 |------|----------|
-| `README.md` | line ~54: `**117 commands**` (Quick Start section) |
+| `README.md` | line ~85: `[All 117 commands]` (links under Release Notes) |
 | `.adn/configuration/commands-reference.md` | line 3: `All 117 commands` |
 | `.adn/flow/extension-activation.md` | line ~101: `All 117 commands` |
 | `.adn/README.md` | line ~43: `All 117 commands` |
@@ -39,7 +39,7 @@ When bumping the version (e.g. "update to 0.8.0"), change **in this order**:
 | Step | File | What |
 |------|------|------|
 | 1 | `package.json` line 5 | `"version": "X.X.X"` |
-| 2 | `README.md` version badge | **No manual edit** — the badge is `visual-studio-marketplace/v/hybr8.ssh-lite` (dynamic, auto-fetched from Marketplace after publish). Skip this step. |
+| 2 | `docs/images/*` | Retake with `docs/screenshots/capture.sh` when the interface changed. The README has no badges: the Marketplace page shows version, installs and rating itself. |
 | 3 | run `npm run docs:commands` | auto-updates `docs/COMMANDS.md` |
 | 4 | `README.md` Release Notes | prepend new `**X.X.X** —` section, then **trim the section to keep only the last 2 versions** — older entries already live in `.adn/CHANGELOG.md` via the `[Full changelog]` link |
 | 5 | `.adn/CHANGELOG.md` | prepend new `## vX.X.X —` section (this is the full archive — never trim) |

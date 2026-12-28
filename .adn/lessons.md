@@ -967,3 +967,21 @@ LESSONS:
 14. .NET regular expressions differ from grep in quiet ways: `IgnoreCase` does not treat the final sigma as a sigma, and a range such as `[\t- ]` also holds the line break. Checking a .NET pattern with JavaScript's `RegExp` rejects class subtraction `[a-[b]]`.
 15. A buffer that grew for one huge file made the time limit of every later file stricter. Limits that depend on a reused object need a test with a second file.
 16. SSH Lite writes `.vscode/ssh-lite-audit.json` into the open folder. It was committed here in April 2026 with real server names and was removed from the whole history on 2026-12-28. Before a push, scan every tracked file for real hosts, not only the added lines, and look at the file list of a search-and-replace before running it.
+
+## 2026-12-28 - Marketplace listing metadata
+
+1. The Marketplace search uses `displayName` and `description`. `sftp` and `ftp` were in the keywords only, and SSH Lite ranked outside the top 200 for `sftp` and 177th for `ftp`, against 4th for `ssh client`. This link is inferred, not proven: measure the ranks again after the release that renames the extension.
+2. `keywords` is documented as 30 at most. Version 1.0.8 was published with 101, so nothing local or remote stopped it, but a later publish may be refused. Keep 30 or fewer.
+3. The display name is `SSH Lite: Visual Server Browser (SSH, SFTP, FTP)`; it appears in `package.json` and the README title. Everywhere else the product is called "SSH Lite". The extension identifier `hybr8.ssh-lite` never changes.
+4. Do not link `github.com/sponsors/trantung95` anywhere until it stops redirecting (302) to the plain profile. Then add `sponsor.url` in `package.json`, `.github/FUNDING.yml`, the README and the Donate page (data in `src/donate/donateInfo.ts`).
+5. The first screen of the Marketplace page is the title, one bold sentence with the search words, and `docs/images/demo.gif`. Keep that order. The shields.io `visual-studio-marketplace` badges are retired and render as "retired badge".
+6. The Marketplace loads README images from GitHub `master`. Push new images before or with the release, and delete an old image only after the release whose README no longer uses it.
+
+## 2026-12-28 - Real images from VS Code in a container
+
+1. `docs/screenshots/capture.sh` takes every README image: real VS Code with the packaged extension, three demo SSH servers and an FTP server on a network without internet access. Look at each image before committing it.
+2. Docker Desktop on Windows runs on a WSL kernel, so VS Code asks to install itself on Windows and hangs. Set `DONT_PROMPT_WSL_INSTALL=1`.
+3. Page captures do not contain native dialogs. Set `window.dialogStyle` to `custom` so that the host key question can be seen and clicked.
+4. The integrated browser pauses while a notification touches it. Put notifications at `top-right` for a recording.
+5. The demo servers need `ss` (connections in the monitor), a volume (a normal disk in the monitor) and `inotifywait` (files are watched instead of polled).
+6. The slow part of the image build is the Debian mirror. Pass `DEBIAN_MIRROR`.

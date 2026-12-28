@@ -1,0 +1,26 @@
+{
+  "window.dialogStyle": "custom",
+  "workbench.startupEditor": "none",
+  "workbench.tips.enabled": false,
+  "workbench.secondarySideBar.defaultVisibility": "hidden",
+  "window.commandCenter": false,
+  "chat.disableAIFeatures": true,
+  "telemetry.telemetryLevel": "off",
+  "update.mode": "none",
+  "extensions.autoCheckUpdates": false,
+  "security.workspace.trust.enabled": false,
+  "editor.minimap.enabled": false,
+  "breadcrumbs.enabled": false,
+  "workbench.notifications.position": "top-right",
+  "editor.quickSuggestions": { "other": "off", "comments": "off", "strings": "off" },
+  "editor.occurrencesHighlight": "off",
+  "editor.wordWrap": "on",
+  "editor.fontFamily": "JetBrains Mono",
+  "sshLite.confirmUpload": false,
+  "sshLite.hosts": [
+    { "name": "shop-web-01", "host": "shop-web-01", "port": 22, "username": "deploy" },
+    { "name": "shop-api-01", "host": "shop-api-01", "port": 22, "username": "deploy" },
+    { "name": "shop-db-01", "host": "shop-db-01", "port": 22, "username": "deploy" },
+    { "name": "shop-media-01", "host": "shop-media-01", "port": 21, "username": "media", "connectionType": "ftp" }
+  ]
+}

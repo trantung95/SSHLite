@@ -1,28 +1,39 @@
-version: '3.8'
+# Real VS Code in a container, connected over SSH to three demo servers.
+# Used to take the images in docs/images. See capture.sh for how to run it.
+name: sshlite-screenshots
+
+x-server: &server
+  build: &build { context: ., args: { SERVER_ROLE: web } }
+  networks: [demo]
+  volumes: [data:/srv] # so that the monitor lists a normal disk
 
 services:
-  production:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        SERVER_NAME: production
-    container_name: sshlite-production
-    hostname: prod-server
-    ports:
-      - "2222:22"
-    environment:
-      - SERVER_ROLE=production
+  shop-web-01:
+    <<: *server
+    hostname: shop-web-01
+  shop-api-01:
+    <<: *server
+    build: { <<: *build, args: { SERVER_ROLE: api } }
+    hostname: shop-api-01
+  shop-db-01:
+    <<: *server
+    build: { <<: *build, args: { SERVER_ROLE: db } }
+    hostname: shop-db-01
+  shop-media-01:
+    image: delfer/alpine-ftp-server
+    hostname: shop-media-01
+    environment: { USERS: "media|demo|/home/media|1000", MIN_PORT: 21000, MAX_PORT: 21010 }
+    networks: [demo]
+  vscode:
+    build: { context: ./vscode }
+    hostname: laptop
+    networks: [demo]
+    shm_size: 1g
+    depends_on: [shop-web-01, shop-api-01, shop-db-01, shop-media-01]
 
-  staging:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        SERVER_NAME: staging
-    container_name: sshlite-staging
-    hostname: staging-server
-    ports:
-      - "2223:22"
-    environment:
-      - SERVER_ROLE=staging
+networks:
+  demo:
+    internal: true
+
+volumes:
+  data:

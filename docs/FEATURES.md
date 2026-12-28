@@ -1,180 +1,219 @@
-# SSH Lite - Full Feature Reference
+# SSH Lite: all features
 
-Every user-facing feature, grouped by area. Each entry says what you **click** in SSH Lite versus what you would otherwise **type** in a terminal, and which panel it lives in.
+What each feature does and where to click. Secure Shell (SSH) servers get everything on this page. File Transfer Protocol (FTP) servers get the file features only; see [FTP and FTPS servers](#ftp-and-ftps-servers).
 
-Back to the [README](../README.md) · Command list: [docs/COMMANDS.md](COMMANDS.md)
+[README](../README.md) · [All commands](COMMANDS.md)
 
-## Table of contents
+## Contents
 
-- [Connection and hosts](#connection-and-hosts)
-- [File browser and editing](#file-browser-and-editing)
+- [Connect](#connect)
+- [Browse and edit files](#browse-and-edit-files)
 - [Search](#search)
 - [Terminal](#terminal)
-- [Server monitoring and management](#server-monitoring-and-management)
-- [SSH Tools suite](#ssh-tools-suite)
+- [Watch and manage a server](#watch-and-manage-a-server)
+- [Keys, snippets and scripts](#keys-snippets-and-scripts)
 - [Port forwarding](#port-forwarding)
-- [Activity, audit, and backups](#activity-audit-and-backups)
-- [The pixel coder (Support view)](#the-pixel-coder-support-view)
-- [Donate](#donate)
-- [Diagnostics and maintenance](#diagnostics-and-maintenance)
+- [Activity and audit log](#activity-and-audit-log)
+- [Backups](#backups)
+- [The pixel coder](#the-pixel-coder)
+- [Background work and clean-up](#background-work-and-clean-up)
+- [Keyboard shortcuts](#keyboard-shortcuts)
 
 ---
 
-## Connection and hosts
+## Connect
 
-### Add and connect to hosts
-Click **+** in the SSH Lite sidebar, fill the dialog, then click the host to connect. Reads `~/.ssh/config`; supports SSH keys (RSA / Ed25519 / ECDSA, encrypted), agent, and password. *Instead of* `ssh user@host` in a terminal. Lives in the **Host tree**.
+### Add a server
+Click **+** in the **Hosts** panel, choose SSH or FTP and answer the questions. Servers in `~/.ssh/config` appear by themselves. Expand the server and click a user to connect. **Add User...** adds another account to the same server.
 
-### Multi-server management
-Connect and disconnect many servers in one window, each colour-coded: green (connected), orange (last connect failed), gray (saved). Hover an orange host for the error and how long ago it failed. Lives in the **Host tree**.
+SSH Lite signs in with a key (RSA, Ed25519 or ECDSA, with or without a passphrase), an SSH agent or a password. Passwords are kept in the secret store of your operating system.
 
-### Host filter
-Type a pattern in the host-tree toolbar search box; non-matching hosts gray out with a match count. *Instead of* scrolling a long `~/.ssh/config`.
+### Many servers in one window
+Connect to as many servers as you like; there is no window per server. The icon colour shows the state: green is connected, yellow is reconnecting, orange means the last attempt failed. Hover an orange server to read the error.
 
-### Credentials and connection state
-Right-click a host to save a password, add a credential, or connect with a specific credential. Credentials are stored in the OS secret store. Clear them per host from the same menu.
+### Organise the list
+**Filter Hosts** hides servers that do not match. **View Hosts as Tree** groups them by protocol. Right-click a server for **Rename Host**, **Edit Host**, **Copy Host** and **Set Tab Label**, which puts a short name such as `PROD` on its editor tabs.
+
+### Import and export connections
+Use the **Import / Export / Sync** menu of the Hosts panel. An import shows your current servers next to those in the file, and you choose which to keep. Passwords are never exported.
+
+### FTP and FTPS servers
+Plain FTP, FTP over TLS (FTPS) and anonymous login. You can browse, edit, upload, download, move, copy and filter files. FTP has no shell, so terminals, search, monitoring, server backups and port forwarding are not available.
+
+### Windows servers
+Servers that run OpenSSH for Windows work too: files, search, processes, services, the monitor, snippets and terminals. Sudo Mode and the crontab editor do not apply to them.
 
 ### Sudo fallback
-Enable Sudo Mode on a host; when a write hits "permission denied", SSH Lite prompts for the sudo password and retries over the **same** SSH connection (no child process, no second login). *Instead of* re-running with `sudo` by hand.
-
-### Pinned and recent folders
-Right-click a folder to pin it; jump to pinned/recent paths from the command palette or a sub-tree under the host. *Instead of* retyping `cd /long/path` every session.
+Right-click a connected server and choose **Enable Sudo Mode**. SSH Lite asks for the password once, then uses it for files your account may not write. **New File as Root…** creates a file owned by root.
 
 ---
 
-## File browser and editing
+## Browse and edit files
 
 ### Browse and edit over SFTP
-Click folders to browse; open a file and it opens in your VS Code editor; press `Ctrl+S` and it saves locally then auto-uploads. *Instead of* `vi` / `nano` over the wire. Lives in the **File explorer**.
+Click a folder to open it and a file to edit it in a normal VS Code tab. Saving uploads the file. SSH Lite asks first and can show your changes; turn off `sshLite.confirmUpload` to upload without a question.
 
-### Create, rename, and delete
-Right-click for New File / New Folder / Rename (or `F2`) / Delete. Every delete creates a timestamped server-side `.bak` first (see [Auto-backup and restore](#auto-backup-and-restore)). *Instead of* `touch` / `mkdir` / `mv` / `rm`.
+![A file on a server is opened, edited and saved](images/demo.gif)
+
+### Create, rename, move and delete
+Right-click for **New File**, **New Folder**, **Rename**, **Move To...** and **Delete**, or drag files to another folder or another server. You can select several files at once.
 
 ### Upload and download
-Right-click a folder to upload a local file, or a remote file to download it to a chosen location. *Instead of* `scp` / `sftp put` / `sftp get`.
+Right-click a folder to upload into it, or a file or folder to download it.
 
-### Copy, cut, and paste across hosts
-`Ctrl+C` / `Ctrl+X` / `Ctrl+V` to copy, cut, and paste files - even between different servers - with auto-rename on name conflict. *Instead of* `scp host-a:... host-b:...`.
-
-### File status badges
-Inline tree badges show sync state at a glance: uploading, upload failed, and filtered-match counts. No terminal equivalent.
-
-### File properties
-Right-click a file for a read-only panel of size, permissions, owner, and timestamps. *Instead of* `stat` / `ls -l`.
+### Copy, cut and paste across hosts
+`Ctrl+C`, `Ctrl+X` and `Ctrl+V` work in the file tree, also from one server to another.
 
 ### Filter by name
-Right-click any folder or whole connection and filter by name; non-matches gray out with a per-folder match count. *Instead of* `find . -name`.
+Click the filter icon on a server or folder and type a pattern such as `*.log`. Files that do not match are hidden, and folders without a match are dimmed. Choose files, folders or both. **Deep Scan Current Filter** also looks in folders you have not opened.
 
-### Jump to any path
-`Ctrl+Shift+G` (or the toolbar) to go straight to any remote path; one-click buttons for parent, home, and root; "show tree from root" expands every ancestor of the current folder.
+![Filtering remote files by name](images/filter.gif)
+
+### Go to any path
+The toolbar has **Go to Path...**, parent, home and root. **Reveal in File Tree** finds the file of the current editor tab.
+
+### Pinned folders
+Right-click a folder and choose **Pin Folder to Credential**. It then appears under that user in the Hosts panel, one click away.
+
+### File properties
+Right-click for size, permissions, owner and dates.
+
+### Large files and images
+Files of 1 MB and more show a preview while the rest downloads. From 100 MB you can choose to read only the first or last lines, or to download the file. Images open in the image viewer.
 
 ---
 
 ## Search
 
 ### Multi-server search
-One webview searches many servers at once: toggle case / regex / whole-word, add include/exclude patterns, pick which servers, and read results grouped per server with expandable files and line-by-line matches. *Instead of* running `grep -r` separately on every box.
+Press `Ctrl+Shift+S` to search file contents on several servers at once. Choose servers and folders, match case, match whole words, use a regular expression, and include or exclude files. Click a result to open the line. **Search Here** on a folder searches only that folder.
 
-### Find files mode
-Toggle the file icon to switch results from content matches to file paths only. *Instead of* `find`.
+![Searching file contents on three servers at once](images/search.gif)
 
-### Per-server worker threads
-A per-server dropdown (1 to 50 processes) tunes search parallelism; cancel anytime. SSH Lite waits for all results so nothing is silently truncated.
+Keep the results of one search in a tab while you run the next. If a search reaches the result limit (`sshLite.searchMaxResults`, 2000 by default) the panel says so.
+
+### Find files by name
+Switch the panel to file names. For a very large folder, right-click it and choose **Index Folder for Fast Filename Search**: later searches use the saved list and do not ask the server.
+
+### Search speed
+Click the **Workers** number of a server to run 1 to 50 searches side by side. SSH Lite uses `ripgrep` and `fd` when the server already has them, and `grep` and `find` when it does not.
 
 ---
 
 ## Terminal
 
 ### Integrated terminals
-`Ctrl+Shift+T` (or right-click a host) opens a full PTY terminal tab - TUI apps such as `htop`, `btop`, `fzf`, `tmux`, and `neovim` render correctly. Open many terminals per host with no re-auth (one shared SSH connection).
+Click the terminal icon on a server for a full terminal in VS Code. Open as many as you need; they share one connection, so you sign in once. Full-screen programs such as `htop`, `tmux` and `vim` work.
 
 ### Terminal at any folder
-Right-click a folder and "Open Terminal Here" to start a shell already `cd`-ed into that directory. *Instead of* logging in then `cd /path`.
+Click the terminal icon on a folder or file to start in that folder.
+
+![Terminal opened in a folder on the server](images/terminal.png)
 
 ---
 
-## Server monitoring and management
+## Watch and manage a server
 
 ### Server monitor
-Right-click a host and "Monitor Server" for a live view of CPU, memory, and disk plus the top processes. *Instead of* `htop` / `vmstat` / `df -h`. Opt-in and off by default (no background polling unless you open it).
+Click the monitor icon on a server and choose **Live Monitor Panel** for processor, memory and disk use with the busiest processes. It refreshes every 60 seconds while it is open; you can change or pause that.
+
+![Live monitor of one server](images/monitor.png)
+
+The same menu has **Diagnose Slowness**, which checks load, memory, disk and network and says what stands out, plus services, recent logs and network information.
 
 ### Process viewer
-"Show Remote Processes" opens a sortable table of PID, user, CPU%, memory, and command; search, filter, and click to kill. *Instead of* `ps aux | grep` then `kill`.
+Right-click a server and choose **Show Remote Processes**. Type to find one, select it and confirm to end it.
 
 ### Service manager
-"Manage Remote Service" gives a service picker with start / stop / restart buttons and live status. *Instead of* `systemctl start|stop|restart|status`.
+**Manage Remote Service** lists the services. Choose one, then status, start, stop or restart.
 
 ### Environment inspector
-"Show Remote Environment" lists every environment variable in a searchable table with copy buttons. *Instead of* `printenv` / `env`.
+**Show Remote Environment** opens the environment variables as a text document.
 
 ### Cron editor
-"Edit Remote Crontab" opens the crontab in a real editor view; edit and save. *Instead of* `crontab -e` in `vi`.
+**Edit Remote Crontab** opens the crontab in an editor tab, and **Save Remote Crontab** writes it back.
 
 ---
 
-## SSH Tools suite
+## Keys, snippets and scripts
 
 ### SSH key generator and push
-Generate an SSH key pair (type + passphrase) from the command palette, then "Push Public Key to Host" to install it on a server. *Instead of* `ssh-keygen` then `ssh-copy-id`.
+Create a key pair from the Command Palette, then right-click a server and choose **Push Public Key to Host** to sign in with it.
 
 ### Snippet library
-Save frequently-used commands, then run a snippet on a host with one click; edit the library in an editor. *Instead of* keeping a notes file of commands.
+Save commands you use often and run them with **Run Snippet**.
 
 ### Batch command runner
-Pick several hosts and run one command across all of them. *Instead of* a hand-rolled `for host in ...; do ssh ...; done` loop.
+Run one command on several servers and compare the output.
 
-### Run a local script on the remote
-Right-click a host, pick a local script, and SSH Lite uploads and executes it, showing the output. *Instead of* `scp script.sh host:` then `ssh host bash script.sh`.
+### Run a local script on the server
+**Run Local Script on Remote** runs a script from your computer and shows its output.
 
 ### Remote diff
-Right-click a remote file and "Diff with Local File" for a side-by-side diff (left = remote, right = local) in VS Code's diff editor. *Instead of* `scp` then `diff`.
+Right-click a file and choose **Diff with Local File** to compare it with a file on your computer: yours on the left, the server's on the right. **Show Changes** compares it with the server backup from before you edited it.
 
 ---
 
 ## Port forwarding
 
 ### Set up a port forward
-Click the forward button in the toolbar and enter local port, remote host, and remote port. *Instead of* `ssh -L 3000:localhost:3000 user@host`.
+In the **Port Forwards** panel, click **Create Port Forward**, choose the server and enter the ports. A database that only listens on the server is then at `localhost` on your computer.
+
+![A web app on the server opened through a forwarded port](images/port-forward.png)
 
 ### Active and saved forwards
-Active forwards appear in a tree (`host:3000 <-> localhost:3000`); they are persisted, so a dimmed saved rule re-activates with one click. Right-click to stop. Visible state instead of a hidden `ssh -L` process.
+Each forward is saved and starts again the next time you connect. Stop, start or delete it with the icons on its row.
 
 ---
 
-## Activity, audit, and backups
+## Activity and audit log
 
 ### Activity panel
-Every operation (upload, download, search, terminal, monitor) shows up in the Activity tree with a spinner while running, a checkmark when done, an X on failure, and a duration. Group by server or flat.
+Shows connections, uploads, downloads and searches with their state and duration. You can cancel one that is running.
 
 ### Audit log
-"Show Audit Log" opens the recorded JSON-lines log of every SSH operation in an editor. No terminal equivalent.
+**Show Audit Log** lists the changes SSH Lite made to files on your servers.
+
+---
+
+## Backups
 
 ### Auto-backup and restore
-Every destructive op (delete / overwrite) silently writes a timestamped server-side `.bak` first. "Show File Backup History" or "Show Server Backups" lists them; click to restore or view the diff. *Instead of* remembering to `cp file file.bak` by hand.
+SSH Lite keeps earlier versions of files you edit. When you delete a file or folder, choose **Delete with Backup** to keep a copy in a private folder on the server.
+
+Right-click a file for **Show File Backup History** and **Show Server Backups**, or a server for **View All Backups**, to compare and restore. Server backups are stored under `/tmp`, so a server may clear them when it restarts.
 
 ---
 
-## The pixel coder (Support view)
+## The pixel coder
 
 ### Animated coder and cheering banner
-A canvas-drawn pixel coder sits in the Support view, types along as you type, and follows your cursor. It tells real typing from another tool's edits, so when Claude Code (or a formatter) writes a file it shows that tool's label, not yours. It can also wear a tilted Vietnam-flag "băng cổ động" headband across its forehead (the flag off to one side, with a short text of your choice up to 5 characters), which zooms in, lingers, then zooms out. It is **off by default** — a dropdown in the gear → NPC settings sets it to Sometimes, Always, or Never. Purely for fun.
+A small pixel-art coder in the **Support SSH Lite** panel types when you type and follows your cursor. The panel is closed until you open it. A headband with a Vietnamese flag and a short text of your choice is off by default.
 
 ### AI hooks
-From the Support view gear, "set up AI hooks" auto-installs prompt-submit hooks into supported AI CLIs (Claude Code, Codex, Gemini, Cursor, Copilot) so the coder literally flies your real prompt text across the screen. Status is shown per tool.
+The coder can also react to prompts you send to AI coding assistants such as Claude Code, Codex and Gemini. For this, SSH Lite adds a hook to the settings of the assistants it finds the first time you open the panel. Remove the hooks with the gear icon, or turn off `sshLite.npcAutoSetupHooks` before you open it.
 
 ---
 
-## Donate
+## Background work and clean-up
 
-### Banh Mi donate panel
-The donate webview plays a short animated cooking sequence, then shows QR codes and copy buttons for crypto addresses (Solana and TON chains). A Vietnamese sandwich theme, entirely optional.
+SSH Lite leaves no program on the server. While you are connected it refreshes the file tree every 10 seconds and open files every 3 seconds, and loads nearby folders ahead of time. To stop that, set `sshLite.treeRefreshIntervalSeconds` and `sshLite.fileRefreshIntervalSeconds` to 0 and turn off `sshLite.enablePreloading`.
+
+The **...** menu of the **Remote Files** panel clears temporary files and the cache.
 
 ---
 
-## Diagnostics and maintenance
+## Keyboard shortcuts
 
-### Quick status and diagnostics
-"Quick Status" runs a batch of read-only server commands and prints a summary; "Diagnose Slowness" breaks down connection, file-op, and search timings. *Instead of* assembling `uptime` / `df` / `free` / `who` by hand.
+On macOS, use `Cmd` in place of `Ctrl`.
 
-### Cache and temp management
-Toolbar buttons refresh the tree, clear the cache (factory reset), clear temp files (all or per host), and open the local temp folder.
+| Keys | Action |
+|---|---|
+| `Ctrl+Shift+C` | Connect to a server |
+| `Ctrl+Shift+T` | Open a terminal |
+| `Ctrl+Shift+S` | Search on servers |
+| `Ctrl+Shift+F` | Filter files by name |
+| `Ctrl+Shift+G` | Go to a path |
+| `Ctrl+Shift+R` | Refresh files |
+| `F2` | Rename |
+| `Delete` (macOS: `Cmd+Backspace`) | Delete |

@@ -1,6 +1,6 @@
 # Commands Reference
 
-All 117 commands registered by Secure Shell (SSH) Lite (SSH Tools), organized by category.
+All 117 commands registered by Secure Shell (SSH) Lite, organized by category.
 
 ---
 

@@ -1,384 +1,197 @@
 #!/bin/bash
-SERVER_NAME=$1
+# Files of the demo servers. Runs as the "deploy" user while the image is built.
+#   setup-files.sh web | api | db
+set -eu
+w() { mkdir -p "$(dirname "$1")"; cat > "$1"; }
+cat >> ~/.bashrc <<'X'
+PS1='\[\e[1;32m\]\u@\h\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+X
 
-if [ "$SERVER_NAME" = "production" ]; then
-  # Production: Node.js app
-  APP_DIR="/home/deploy/app"
-  mkdir -p "$APP_DIR/src" "$APP_DIR/tests" "$APP_DIR/public" "$APP_DIR/config"
+case "$1" in
+web)
+  P=~/apps/storefront
+  w $P/server.js <<'X'
+const http = require('http');
+const routes = require('./src/routes');
+const config = require('./config/app.json');
 
-  cat > "$APP_DIR/src/app.ts" << 'APPEOF'
-import express from 'express';
-import { Router } from './routes';
-import { loadConfig } from './config';
-import { connectDB } from './db';
-
-const app = express();
-const config = loadConfig();
-
-// TODO: Add rate limiting middleware
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-
-// CORS setup
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', config.corsOrigin);
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  next();
+// TODO: add rate limiting before the summer sale
+const server = http.createServer((req, res) => {
+  const started = Date.now();
+  const handler = routes[req.url] || routes.notFound;
+  handler(req, res);
+  console.log(`${req.method} ${req.url} ${res.statusCode} ${Date.now() - started}ms`);
 });
 
-app.use('/api', Router);
-app.use('/health', (req, res) => res.json({ status: 'ok' }));
-
-// Static files
-app.use(express.static('public'));
-
-// FIXME: Handle connection timeout gracefully
-connectDB(config.databaseUrl).then(() => {
-  app.listen(config.port, () => {
-    console.log(`Server running on port ${config.port}`);
-    console.log(`Environment: ${config.env}`);
-  });
-}).catch((err) => {
-  console.error('Failed to connect to database:', err);
-  process.exit(1);
+server.listen(config.port, () => {
+  console.log(`storefront listening on port ${config.port}`);
 });
+X
+  w $P/src/routes.js <<'X'
+const fs = require('fs');
+const path = require('path');
+const { cartTotal } = require('./cart');
 
-export default app;
-APPEOF
+const page = (file, type) => (req, res) => {
+  res.writeHead(200, { 'Content-Type': type });
+  fs.createReadStream(path.join(__dirname, '../public', file)).pipe(res);
+};
+const json = (res, status, body) => {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+};
 
-  cat > "$APP_DIR/src/routes.ts" << 'ROUTESEOF'
-import { Router as ExpressRouter } from 'express';
-import { authenticate } from './middleware/auth';
-import { UserController } from './controllers/user';
-import { ProductController } from './controllers/product';
+module.exports = {
+  '/': page('index.html', 'text/html; charset=utf-8'),
+  '/styles.css': page('styles.css', 'text/css'),
+  '/health': (req, res) => json(res, 200, { ok: true }),
+  '/cart': (req, res) => json(res, 200, { total: cartTotal([]) }),
+  // TODO: return 503 while the payments service is down
+  '/checkout': (req, res) => json(res, 200, { status: 'pending' }),
+  notFound: (req, res) => json(res, 404, { error: 'not found' }),
+};
+X
+  w $P/src/cart.js <<'X'
+// TODO: apply discount codes
+exports.cartTotal = (items) =>
+  items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+X
+  w $P/src/worker.js <<'X'
+// Sends queued order emails. Checks the shop is up before every batch.
+const http = require('http');
+const { port } = require('../config/app.json');
 
-export const Router = ExpressRouter();
-
-// TODO: Add input validation
-Router.get('/users', authenticate, UserController.list);
-Router.get('/users/:id', authenticate, UserController.get);
-Router.post('/users', authenticate, UserController.create);
-Router.put('/users/:id', authenticate, UserController.update);
-Router.delete('/users/:id', authenticate, UserController.delete);
-
-Router.get('/products', ProductController.list);
-Router.get('/products/:id', ProductController.get);
-Router.post('/products', authenticate, ProductController.create);
-
-// TODO: Cache database queries
-Router.get('/stats', authenticate, async (req, res) => {
-  const stats = await req.app.locals.db.getStats();
-  res.json(stats);
-});
-ROUTESEOF
-
-  cat > "$APP_DIR/src/config.ts" << 'CONFIGEOF'
-export interface AppConfig {
-  port: number;
-  env: string;
-  databaseUrl: string;
-  corsOrigin: string;
-  jwtSecret: string;
-  logLevel: string;
-}
-
-export function loadConfig(): AppConfig {
-  return {
-    port: parseInt(process.env.PORT || '3000', 10),
-    env: process.env.NODE_ENV || 'production',
-    databaseUrl: process.env.DATABASE_URL || 'postgresql://localhost:5432/app',
-    corsOrigin: process.env.CORS_ORIGIN || '*',
-    jwtSecret: process.env.JWT_SECRET || 'change-me-in-production',
-    logLevel: process.env.LOG_LEVEL || 'info',
-  };
-}
-CONFIGEOF
-
-  cat > "$APP_DIR/src/db.ts" << 'DBEOF'
-import { Pool, PoolClient } from 'pg';
-
-let pool: Pool;
-
-// FIXME: Connection pool limit should be configurable
-export async function connectDB(url: string): Promise<void> {
-  pool = new Pool({
-    connectionString: url,
-    max: 20,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 2000,
-  });
-
-  const client = await pool.connect();
-  try {
-    await client.query('SELECT NOW()');
-    console.log('Database connected successfully');
-  } finally {
-    client.release();
-  }
-}
-
-// TODO: Add connection retry logic
-export async function query(text: string, params?: any[]) {
-  const start = Date.now();
-  const res = await pool.query(text, params);
-  const duration = Date.now() - start;
-  if (duration > 100) {
-    console.warn(`Slow query (${duration}ms):`, text);
-  }
-  return res;
-}
-
-export function getPool(): Pool {
-  return pool;
-}
-DBEOF
-
-  cat > "$APP_DIR/package.json" << 'PKGEOF'
+setInterval(() => {
+  http.get({ port, path: '/health' }, (res) => {
+    res.resume();
+    console.log(`health ${res.statusCode}, queue empty`);
+  }).on('error', (error) => console.error(error.message));
+}, 5000);
+X
+  w $P/config/app.json <<'X'
 {
-  "name": "production-app",
-  "version": "2.1.0",
-  "description": "Production web application",
-  "main": "dist/app.js",
-  "scripts": {
-    "start": "node dist/app.js",
-    "dev": "ts-node-dev src/app.ts",
-    "build": "tsc",
-    "test": "jest",
-    "lint": "eslint src/"
-  },
-  "dependencies": {
-    "express": "^4.18.2",
-    "pg": "^8.11.3",
-    "jsonwebtoken": "^9.0.2",
-    "bcrypt": "^5.1.1",
-    "cors": "^2.8.5"
-  },
-  "devDependencies": {
-    "typescript": "^5.3.3",
-    "@types/express": "^4.17.21",
-    "@types/node": "^20.10.6",
-    "jest": "^29.7.0",
-    "ts-jest": "^29.1.1"
+  "port": 3000,
+  "currency": "USD",
+  "sessionMinutes": 30,
+  "features": {
+    "guestCheckout": true,
+    "giftCards": false
   }
 }
-PKGEOF
-
-  cat > "$APP_DIR/tsconfig.json" << 'TSEOF'
-{
-  "compilerOptions": {
-    "target": "ES2020",
-    "module": "commonjs",
-    "lib": ["ES2020"],
-    "outDir": "./dist",
-    "rootDir": "./src",
-    "strict": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true,
-    "resolveJsonModule": true,
-    "declaration": true,
-    "declarationMap": true,
-    "sourceMap": true
-  },
-  "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist", "tests"]
-}
-TSEOF
-
-  cat > "$APP_DIR/Dockerfile" << 'DOCKEOF'
-FROM node:20-alpine
-
-WORKDIR /app
-
-COPY package*.json ./
-RUN npm ci --production
-
-COPY dist/ ./dist/
-
-EXPOSE 3000
-
-CMD ["node", "dist/app.js"]
-DOCKEOF
-
-  cat > "$APP_DIR/.env" << 'ENVEOF'
-PORT=3000
-NODE_ENV=production
-DATABASE_URL=postgresql://app:secret@db:5432/production
-JWT_SECRET=super-secret-jwt-key
-CORS_ORIGIN=https://example.com
-LOG_LEVEL=info
-ENVEOF
-
-  cat > "$APP_DIR/tests/app.test.ts" << 'TESTEOF'
-import request from 'supertest';
-import app from '../src/app';
-
-describe('Health Check', () => {
-  it('should return ok status', async () => {
-    const res = await request(app).get('/health');
-    expect(res.status).toBe(200);
-    expect(res.body.status).toBe('ok');
-  });
-});
-
-describe('API Routes', () => {
-  it('should require authentication for users', async () => {
-    const res = await request(app).get('/api/users');
-    expect(res.status).toBe(401);
-  });
-
-  it('should list products without auth', async () => {
-    const res = await request(app).get('/api/products');
-    expect(res.status).toBe(200);
-  });
-});
-TESTEOF
-
-  echo "# Production App" > "$APP_DIR/README.md"
-  echo "" >> "$APP_DIR/README.md"
-  echo "Express.js production application." >> "$APP_DIR/README.md"
-
-  # Create nginx config
-  mkdir -p /home/deploy/nginx
-  cat > /home/deploy/nginx/nginx.conf << 'NGINXEOF'
+X
+  w $P/config/nginx.conf <<'X'
 server {
-    listen 80;
-    server_name example.com;
+  listen 80;
+  server_name shop.example.com;
 
-    location / {
-        proxy_pass http://localhost:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_cache_bypass $http_upgrade;
-    }
-
-    location /static {
-        alias /var/www/html/public;
-        expires 30d;
-    }
-}
-NGINXEOF
-
-  chown -R deploy:deploy /home/deploy
-
-elif [ "$SERVER_NAME" = "staging" ]; then
-  # Staging: Different app structure
-  APP_DIR="/home/deploy/webapp"
-  mkdir -p "$APP_DIR/src/components" "$APP_DIR/src/pages" "$APP_DIR/src/utils" "$APP_DIR/public"
-
-  cat > "$APP_DIR/src/index.tsx" << 'INDEXEOF'
-import React from 'react';
-import ReactDOM from 'react-dom/client';
-import { BrowserRouter } from 'react-router-dom';
-import App from './App';
-import './styles/global.css';
-
-const root = ReactDOM.createRoot(
-  document.getElementById('root') as HTMLElement
-);
-
-// FIXME: StrictMode causes double renders in dev
-root.render(
-  <React.StrictMode>
-    <BrowserRouter>
-      <App />
-    </BrowserRouter>
-  </React.StrictMode>
-);
-INDEXEOF
-
-  cat > "$APP_DIR/src/App.tsx" << 'APPEOF'
-import React, { Suspense } from 'react';
-import { Routes, Route } from 'react-router-dom';
-import { Header } from './components/Header';
-import { Footer } from './components/Footer';
-
-// TODO: Add error boundary
-const Home = React.lazy(() => import('./pages/Home'));
-const Dashboard = React.lazy(() => import('./pages/Dashboard'));
-const Settings = React.lazy(() => import('./pages/Settings'));
-
-export default function App() {
-  return (
-    <div className="app">
-      <Header />
-      <main>
-        <Suspense fallback={<div>Loading...</div>}>
-          <Routes>
-            <Route path="/" element={<Home />} />
-            <Route path="/dashboard" element={<Dashboard />} />
-            <Route path="/settings" element={<Settings />} />
-          </Routes>
-        </Suspense>
-      </main>
-      <Footer />
-    </div>
-  );
-}
-APPEOF
-
-  cat > "$APP_DIR/src/components/Header.tsx" << 'HEADEREOF'
-import React from 'react';
-import { Link } from 'react-router-dom';
-
-// HACK: Inline styles until CSS modules are set up
-export function Header() {
-  return (
-    <header style={{ padding: '1rem', background: '#1a1a2e' }}>
-      <nav>
-        <Link to="/">Home</Link>
-        <Link to="/dashboard">Dashboard</Link>
-        <Link to="/settings">Settings</Link>
-      </nav>
-    </header>
-  );
-}
-HEADEREOF
-
-  cat > "$APP_DIR/package.json" << 'PKGEOF'
-{
-  "name": "staging-webapp",
-  "version": "0.8.0",
-  "private": true,
-  "scripts": {
-    "start": "react-scripts start",
-    "build": "react-scripts build",
-    "test": "react-scripts test",
-    "lint": "eslint src/"
-  },
-  "dependencies": {
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
-    "react-router-dom": "^6.21.1",
-    "axios": "^1.6.3"
-  },
-  "devDependencies": {
-    "typescript": "^5.3.3",
-    "@types/react": "^18.2.45",
-    "eslint": "^8.56.0"
+  location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_read_timeout 30s;
   }
 }
-PKGEOF
-
-  cat > "$APP_DIR/tsconfig.json" << 'TSEOF'
+X
+  w $P/ecosystem.config.js <<'X'
+module.exports = {
+  apps: [
+    { name: 'storefront', script: 'server.js', instances: 2, exec_mode: 'cluster' },
+    { name: 'order-emails', script: 'src/worker.js' },
+  ],
+};
+X
+  w $P/package.json <<'X'
 {
-  "compilerOptions": {
-    "target": "ES2020",
-    "lib": ["dom", "ES2020"],
-    "jsx": "react-jsx",
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "strict": true
-  },
-  "include": ["src"]
+  "name": "storefront",
+  "version": "3.4.0",
+  "scripts": { "start": "pm2 start ecosystem.config.js" }
 }
-TSEOF
+X
+  w $P/public/index.html <<'X'
+<!doctype html>
+<html lang="en">
+  <head><title>Shop</title><link rel="stylesheet" href="styles.css"></head>
+  <body>
+    <header><b>Corner Shop</b><span>Cart (0)</span></header>
+    <h1>Summer sale</h1>
+    <ul>
+      <li><i>☕</i>Coffee mug<b>$12</b></li>
+      <li><i>👜</i>Tote bag<b>$18</b></li>
+      <li><i>📓</i>Notebook<b>$9</b></li>
+    </ul>
+  </body>
+</html>
+X
+  w $P/public/styles.css <<'X'
+body { margin: 0; font-family: system-ui; background: #fff8ef; color: #2b2118; }
+header { display: flex; justify-content: space-between; padding: 18px 28px; background: #2b2118; color: #fff8ef; }
+h1 { margin: 28px 28px 8px; }
+ul { display: flex; gap: 18px; padding: 10px 28px; list-style: none; }
+li { flex: 1; padding: 18px; background: #fff; border-radius: 12px; box-shadow: 0 2px 8px #0002; }
+li i { display: block; font-size: 52px; font-style: normal; }
+li b { display: block; margin-top: 6px; }
+X
+  w $P/README.md <<'X'
+# Storefront
 
-  echo "# Staging Web App" > "$APP_DIR/README.md"
-  echo "" >> "$APP_DIR/README.md"
-  echo "React staging application." >> "$APP_DIR/README.md"
+Run `npm start` on the server. Settings are in `config/app.json`.
+X
+  ;;
+api)
+  P=~/apps/payments-api
+  w $P/main.py <<'X'
+from handlers import charge, refund
 
-  chown -R deploy:deploy /home/deploy
-fi
+ROUTES = {"/charge": charge.create, "/refund": refund.create}
+
+# TODO: verify webhook signatures
+X
+  w $P/handlers/charge.py <<'X'
+def create(order_id: str, amount: int) -> dict:
+    # TODO: use an idempotency key so a retry cannot charge twice
+    return {"order": order_id, "amount": amount, "status": "charged"}
+X
+  w $P/handlers/refund.py <<'X'
+def create(order_id: str) -> dict:
+    return {"order": order_id, "status": "refunded"}
+X
+  w $P/config/settings.ini <<'X'
+[server]
+port = 8080
+workers = 4
+X
+  ;;
+db)
+  P=~/apps/shop-db
+  w $P/schema/orders.sql <<'X'
+CREATE TABLE orders (
+  id BIGSERIAL PRIMARY KEY,
+  customer_id BIGINT NOT NULL,
+  total_cents INTEGER NOT NULL
+);
+-- TODO: add an index on customer_id
+X
+  w $P/schema/customers.sql <<'X'
+CREATE TABLE customers (
+  id BIGSERIAL PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL
+);
+X
+  w $P/scripts/backup.sh <<'X'
+#!/bin/bash
+# TODO: copy the dump to a second location
+pg_dump -Fc shop > "$HOME/backups/shop-$(date +%F).dump"
+X
+  ;;
+esac
+
+# Seven days of logs, so that filtering and searching have something to find.
+for d in 1 2 3 4 5 6 7; do
+  w ~/logs/app-2026-12-0$d.log <<X
+2026-12-0${d}T06:00:00Z INFO  daily report created
+2026-12-0${d}T09:1${d}:22Z WARN  slow response: 1${d}40 ms
+2026-12-0${d}T17:4${d}:05Z INFO  backup finished
+X
+done
+w ~/logs/deploy-history.txt <<'X'
+2026-12-01 3.3.9
+2026-12-06 3.4.0
+X

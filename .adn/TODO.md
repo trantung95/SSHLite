@@ -1,5 +1,13 @@
 # SSH Lite -- Planned / TODO
 
+## Known bugs, not fixed yet (found 2026-12-28 while recording the README images)
+1. `src/services/FileService.ts` near line 3905: the status "Downloading ..." has a 30 s timeout and is never disposed, so it keeps spinning after the download is done. Same pattern with 5 s near line 3423 ("Refreshing ...").
+2. `src/services/FileService.ts` near line 3138: on a server without `inotifywait` or `fswatch` the open file is polled every second, and each poll shows "Refreshing ..." for 2 s, so the spinner never stops.
+3. `src/providers/FileTreeProvider.ts` near line 524: a row drawn during such a poll stays at "Loading /path...", because nothing redraws it when loading ends. A full refresh is avoided there on purpose (it loses the expansion state and tooltips), so redraw only that row.
+4. The file name filter `*.js` also shows `package.json`. Seen in the Remote Files tree; cause not confirmed, probably a substring match.
+
+To reproduce 2 and 3 with the servers of `docs/screenshots`, remove `inotifywait` from the container first.
+
 ## Native search tools -- SHIPPED (core) in this change
 - Per-connection auto-detection of ripgrep / fd / parallel-grep / mdfind / plocate (`sshLite.searchNativeTools`, default `auto`). Content search uses `rg --no-ignore --hidden` (grep parity) or `find -print0 | xargs -0 -P grep` on multi-core/busybox; filename search uses `fd` or `find -prune`; macOS uses `mdfind`. Universal `find -prune` + guarded `LC_ALL=C` apply on every server. Three-tier runtime fallback (detection / execution-stderr / degrade-and-remember) guarantees grep/find is always the safety net. Pure builders in `src/connection/searchCommandBuilder.ts`; fixed a latent busybox `grep --include` silent-0-results bug. Unit-tested (`searchCommandBuilder.test.ts` + SSHConnection native-tools tests); docker regression suite in `src/integration/docker-ssh-search-tools.test.ts` (run `npm run test:docker:search-tools`, needs Docker).
 

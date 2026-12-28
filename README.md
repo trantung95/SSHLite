@@ -1,102 +1,88 @@
-# SSH Lite (SSH Tools) — Lightweight SSH Suite for VS Code
+# SSH Lite: Visual Server Browser (SSH, SFTP, FTP)
 
-![Version](https://img.shields.io/visual-studio-marketplace/v/hybr8.ssh-lite?label=version&color=blue)
-![Installs](https://img.shields.io/visual-studio-marketplace/i/hybr8.ssh-lite?color=blue)
-![Downloads](https://img.shields.io/visual-studio-marketplace/d/hybr8.ssh-lite?color=blue)
-![Rating](https://img.shields.io/visual-studio-marketplace/r/hybr8.ssh-lite?color=blue)
-![VS Code](https://img.shields.io/badge/VS%20Code-1.85.0+-purple)
-![License](https://img.shields.io/badge/license-Apache--2.0-green)
+**A visual SSH client for VS Code, with an SFTP and FTP file browser.** Browse and edit files on your servers, open terminals, search several servers at once and see what is slowing one down. You click instead of typing commands, and nothing is installed on the server.
 
-> Active development. Please report issues on [GitHub](https://github.com/trantung95/SSHLite/issues).
+![SSH Lite in VS Code: a file on a server is opened, edited and saved, and the live web page changes](docs/images/demo.gif)
 
-**A visual SSH client for VS Code.** Browse files, edit in your editor, manage services, view processes, edit cron, forward ports — **by clicking, not by typing `vi` / `systemctl` / `crontab -e` / `ps aux | grep`**. Runs entirely over plain SSH/SFTP with **nothing installed on the remote server**. Perfect for VPS, small VMs, shared hosting, and resource-constrained Linux boxes.
-
-![SSH Lite Overview](docs/images/feature-overview.png)
-
-## Why SSH Lite?
-
-Three ways to drive a Linux box from VS Code — pick the one that fits your VPS.
-
-| | SSH Lite | Raw SSH (terminal + vi) | Remote-SSH |
-|---|---|---|---|
-| Interaction | **Visual** — click to browse, edit, monitor | Type every command | Full IDE feel |
-| Remote install | **None** | None | ~200MB+ |
-| Edit files | In VS Code | `vi` / `nano` | In VS Code |
-| Terminal at any folder | **1-click** — then do whatever in raw shell | login, then `cd /path/...` | open terminal + `cd` |
-| Tiny VMs (512MB RAM) | ✓ | ✓ | Often fails |
-| Multiple connections | ✓ many in one window | Multiple terminals | 1 per window |
-| Server resource usage | **Zero** | Zero | High |
-
-SSH Lite sits in the middle: as light as raw SSH, as friendly as Remote-SSH.
-
-## Features
-
-📖 **[Full feature reference →](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md)** - every feature, with what you click vs. what you would otherwise type. Highlights:
+## What you can do
 
 <table>
 <tr>
-<td rowspan="2" align="center" valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#filter-by-name"><img src="docs/images/feat-filter.png" height="430" alt="Filter files and folders by name"></a><br>
-<b><a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#filter-by-name">Filter files/folders</a></b><br><sub>gray out non-matches, no <code>find . -name</code></sub>
+<td width="50%" valign="top">
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#browse-and-edit-files"><img src="docs/images/files.png" alt="Remote file browser in VS Code with the right-click menu open"></a><br>
+<b>Browse and edit remote files</b><br>
+Open a file, edit it in a normal VS Code tab, save to upload. Drag files between folders and servers.
 </td>
-<td align="center" valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#multi-server-search"><img src="docs/images/feat-search.png" height="200" alt="Multi-server search"></a><br>
-<b><a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#multi-server-search">Multi-server search</a></b><br><sub>one webview, not per-host <code>grep -r</code></sub>
-</td>
-</tr>
-<tr>
-<td align="center" valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#server-monitor"><img src="docs/images/feat-server-monitor.png" height="200" alt="Server monitor"></a><br>
-<b><a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#server-monitor">Server monitor</a></b><br><sub>CPU / memory / disk + top processes</sub>
+<td width="50%" valign="top">
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#multi-server-search"><img src="docs/images/search.gif" alt="Searching file contents on three servers at once"></a><br>
+<b>Search several servers at once</b><br>
+One search box instead of <code>grep -r</code> on each server. Click a result to open that line.
 </td>
 </tr>
 <tr>
-<td align="center" valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#animated-coder-and-cheering-banner"><img src="docs/images/feat-npc-coder.png" height="220" alt="Pixel coder in the Support view"></a><br>
-<b><a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#animated-coder-and-cheering-banner">The pixel coder</a></b><br><sub>reacts to your typing and your AI</sub>
+<td valign="top">
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#integrated-terminals"><img src="docs/images/terminal.png" alt="SSH terminal in VS Code opened in a folder on the server"></a><br>
+<b>Open a terminal in any folder</b><br>
+A full terminal, already in the right place. No second login.
 </td>
-<td align="center" valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#remote-diff"><img src="docs/images/feat-remote-diff.png" height="200" alt="Side-by-side diff of changes"></a><br>
-<b><a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#remote-diff">Side-by-side diff of changes</a></b><br><sub>review edits, no <code>scp</code> then <code>diff</code></sub>
+<td valign="top">
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#server-monitor"><img src="docs/images/monitor.png" alt="Server monitor with processor, memory, disk and process list"></a><br>
+<b>See what a server is doing</b><br>
+Processor, memory, disk and the busiest processes. Manage services and scheduled jobs from the same menu.
+</td>
+</tr>
+<tr>
+<td valign="top">
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#filter-by-name"><img src="docs/images/filter.gif" alt="Filtering remote files by name"></a><br>
+<b>Filter files by name</b><br>
+Type part of a name or a pattern such as <code>*.log</code>. Only matching files stay in the tree.
+</td>
+<td valign="top">
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#port-forwarding"><img src="docs/images/port-forward.png" alt="A web app on the server opened through a forwarded port"></a><br>
+<b>Forward a port</b><br>
+Reach a database or web app that only listens on the server. Forwards are saved and restart when you connect.
 </td>
 </tr>
 </table>
 
-**Also:** [file browser](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#browse-and-edit-over-sftp) · [terminals](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#integrated-terminals) · [cron editor](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#cron-editor) · [port forwarding](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#set-up-a-port-forward) · [process viewer](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#process-viewer) · [service manager](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#service-manager) · [env inspector](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#environment-inspector) · [snippets](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#snippet-library) · [batch runner](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#batch-command-runner) · [key gen + push](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#ssh-key-generator-and-push) · [auto-backup + restore](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#auto-backup-and-restore) · [sudo fallback](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#sudo-fallback) · [copy / paste across hosts](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#copy-cut-and-paste-across-hosts) · [activity + audit](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#activity-panel) · [pinned folders](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#pinned-and-recent-folders)
+**Also:** copy and paste between servers · compare with a local file · backups you can restore · edit as root · run one command on many servers · saved snippets · create and install SSH keys · import and export your server list. **[See all features](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md)**
 
-## Quick Start
+## Get started
 
-1. Install — search "SSH Lite" in Extensions, or `code --install-extension hybr8.ssh-lite`
-2. Click **+** in the SSH Lite sidebar, add a host
-3. Click the host to connect — credentials are saved automatically
+1. Install **SSH Lite** from the Extensions view.
+2. Click **+** in the SSH Lite panel and add a server. Servers in `~/.ssh/config` are already listed.
+3. Expand the server and click your user name to connect.
 
-Reads `~/.ssh/config`. Supports SSH keys (RSA / Ed25519 / ECDSA, encrypted), agent, and password.
+You can sign in with an SSH key, an SSH agent or a password. Works with Linux, macOS and Windows servers over SSH, and with FTP and FTPS servers for files.
 
-**117 commands** — full reference at [docs/COMMANDS.md](https://github.com/trantung95/SSHLite/blob/master/docs/COMMANDS.md).
+## How it compares
+
+| | SSH Lite | Terminal only | Remote - SSH |
+|---|---|---|---|
+| Edit files | In VS Code | `vi`, `nano` | In VS Code |
+| Installed on the server | Nothing | Nothing | VS Code Server |
+| Memory the server needs | No minimum | No minimum | [1 GB, 2 GB recommended](https://code.visualstudio.com/docs/remote/ssh) |
+| Several servers in one window | Yes | One session each | One per window |
+| FTP servers | Files | No | No |
+| Your other extensions run on the server | No | No | Yes |
+
+Choose Remote - SSH when you want to build and debug on the server. Choose SSH Lite for small servers, shared hosting and quick changes across many servers. You can use both at the same time.
 
 ## Remote-SSH compatibility
 
-SSH Lite **always runs on your local machine** — Windows, macOS, or Linux — even when VS Code is connected to a remote workspace via the built-in Remote-SSH extension. When you install SSH Lite from the Marketplace inside a Remote-SSH session, you will see the **Install in Local** button on the extension page — click it. SSH Lite then connects to remote servers directly from your local machine and downloads files to your local home directory:
+SSH Lite runs on your own computer, also in a window that is connected with Remote - SSH. If the extension page shows **Install in Local**, click it. Downloads then go to your own home folder, and forwarded ports open on your computer:
 
 - **Windows**: `C:\Users\<you>\...`
 - **macOS**: `/Users/<you>/...`
 - **Linux**: `/home/<you>/...`
 
-Side-by-side use works without surprises: keep your Remote-SSH editing session on remote server **A**, and use SSH Lite to browse, download from, terminal into, and port-forward from any number of other servers **B**, **C**, **D** — all from your own machine. File browsing, editing, terminals, port forwards, search, snippets, cron, diffs, and the rest of the SSH Tools suite all operate over SSH Lite's own SSH/SFTP connections, independent of where the VS Code workspace lives or which OS you run VS Code on.
-
-One edge case worth knowing:
-
-- **Port forwards bind to your local machine.** A process running inside the Remote-SSH workspace (e.g. `curl` in the Remote-SSH terminal) cannot reach the forwarded port. Use VS Code's built-in Remote-SSH port forwarding for that direction.
-
-Because SSH Lite always runs on your local machine, VS Code never runs it on the remote server itself — so your saved hosts and Add Host always work in any window, and there is no "wrong host" pitfall. (To reach a server from another server, open a normal local VS Code window and let SSH Lite connect to it directly.)
-
 ## Release Notes
+
+**1.0.9** - SSH Lite now works with servers that run Windows, checked on a real OpenSSH for Windows with cmd.exe, PowerShell and Git Bash. Copy, move, backup, search, large file preview, processes, services, Server Monitor and Open Terminal Here used to fail there. **Security:** on Linux and macOS servers, a file name could run as a command when the large file preview showed lines of that file. **Name:** the extension is now listed as "Visual Server Browser"; your servers and settings stay as they are.
 
 **1.0.8** - Fixes for the features that start in the Hosts panel, tested on Alpine, Ubuntu, Debian, Fedora, Rocky and BusyBox servers. **Security:** Open Terminal Here no longer runs a command hidden in a folder name, server backups are no longer readable by other accounts, and a key passphrase is no longer sent to the server as a password. **Your edits:** refreshing one file no longer drops unsaved text in another, and Clear Temp Files keeps edits that were not uploaded. **Connecting:** a rejected login removes only the password that was rejected. **Search:** the same query gives the same results with any number of workers, and missing or unreadable folders are reported.
 
-**1.0.7** - Moving, renaming and Expand All are now reliable. Drag a file or folder to another disk or another server and any open editor follows it, so your next save goes to the new place. Renaming or moving while a save is still uploading no longer leaves the edit under the old name. Two files with the same name moved into one folder at the same time are both kept, and moving or pasting asks before replacing a file. **Expand All** now opens every folder that is already loaded, and the file explorer no longer stays on "Loading".
-
-[Full changelog](https://github.com/trantung95/SSHLite/blob/master/.adn/CHANGELOG.md)
+[Full changelog](https://github.com/trantung95/SSHLite/blob/master/.adn/CHANGELOG.md) · [All 117 commands](https://github.com/trantung95/SSHLite/blob/master/docs/COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)
 
 ## License
 
