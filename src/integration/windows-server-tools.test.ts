@@ -476,7 +476,7 @@ describeWindowsServer('Windows server: system tools', () => {
       const file = path.join(programData, 'ssh', 'administrators_authorized_keys');
       const key = await newKey();
       const target = { home, programData, administrator: true };
-      expect(await service.pushPublicKey(c, key, target)).toEqual({ added: true });
+      expect(await service.pushPublicKey(c, key, target)).toEqual({ added: true, allAdministrators: true });
       const icacls = path.join(SYSTEM32, 'icacls.exe');
       const saved = path.join(home, 'acl.txt');
       execFileSync(icacls, [file, '/save', saved]);

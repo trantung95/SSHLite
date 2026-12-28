@@ -81,7 +81,7 @@ so the length of a command does not limit the patterns or a list of files. It is
 | Crontab, Sudo Mode | Not available; the user gets a message |
 | Snippets | The built-in ones have a PowerShell form. The user's own run in the login shell as typed |
 | Run Local Script | `.ps1`, `.bat`, `.cmd`, `.exe`, and others with the program that is installed. `.sh` needs the bash of Git for Windows |
-| Push Public Key | `administrators_authorized_keys` for administrators, as `sshd_config` of Windows asks, else `~/.ssh/authorized_keys` |
+| Push Public Key | `administrators_authorized_keys` for administrators, as `sshd_config` of Windows asks (the message then says that the key opens all administrator accounts), else `~/.ssh/authorized_keys` |
 | Open Terminal Here | `pushd "C:/..."`, which cmd.exe, PowerShell and bash all read the same way. Names with characters that one of them interprets go through an encoded PowerShell command |
 
 Output of the user's own commands can be in an old code page; the Output channel then says how to

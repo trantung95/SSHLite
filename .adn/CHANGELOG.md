@@ -23,6 +23,8 @@ Features that run a command on the server had no Windows version: they failed, o
 
 ### Security
 
+- **Preview of large files on Linux and macOS**: a file name such as `$(command)` ran as a command on the server when lines of the file were shown.
+- **Push Public Key** to an administrator of a Windows server says that the key opens all administrator accounts.
 - A file name with a typographic quote could run as a command on a server whose shell is PowerShell.
 
 ### All servers

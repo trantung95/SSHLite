@@ -105,7 +105,7 @@ foreach($sid in 'S-1-5-32-544','S-1-5-18'){$rights.AddAccessRule((New-Object Sec
 }catch [UnauthorizedAccessException],[Management.Automation.MethodInvocationException]{
 if($_.Exception.GetBaseException() -isnot [UnauthorizedAccessException]){throw}
 throw "Access to $file is denied.$(if($admin){' This account is an administrator, and only a session with administrator rights may change the keys of administrators.'})"}
-$out.Write($(if($present){'PRESENT'}else{'ADDED'}))`;
+$out.Write($(if($present){'PRESENT'}elseif($admin){'ADDED FOR ADMINISTRATORS'}else{'ADDED'}))`;
 
 /**
  * Local SSH-key generation + remote public-key install.
@@ -216,7 +216,7 @@ export class SshKeyService {
    * only appended to, so its content, mode, owner and a symlink stay as they are.
    * Skips if the exact key line already exists.
    */
-  async pushPublicKey(connection: SSHConnection, localPubKeyPath: string, windowsTarget?: WindowsKeyTarget): Promise<{ added: boolean; reason?: string }> {
+  async pushPublicKey(connection: SSHConnection, localPubKeyPath: string, windowsTarget?: WindowsKeyTarget): Promise<{ added: boolean; allAdministrators?: boolean; reason?: string }> {
     assertCapability(connection, 'supportsExec', 'Pushing a public key');
     if (!fs.existsSync(localPubKeyPath)) {
       throw new Error(`Public key not found: ${localPubKeyPath}`);
@@ -227,6 +227,7 @@ export class SshKeyService {
         key: keyLine, root: windowsTarget?.home ?? '', data: windowsTarget?.programData ?? '', admin: windowsTarget?.administrator ?? false,
       });
       infoLog('ssh-key', 'push-windows', { host: connection.host.name, answer });
+      if (answer === 'ADDED FOR ADMINISTRATORS') { return { added: true, allAdministrators: true }; }
       return answer === 'ADDED' ? { added: true } : { added: false, reason: 'Key already present in authorized_keys' };
     }
     const fallbackHome = quoteForAnyShell(`/home/${connection.host.username}`);

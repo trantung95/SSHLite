@@ -477,4 +477,21 @@ describe('FileService save-back / server backup / delete-with-backup over real S
       expect((await sh(conn, `ls ${sq(base)}; ls /home/testuser | grep -c slsave-pwned || true`)).includes('slsave-pwned')).toBe(false);
     }, 40000);
   });
+
+  it('shows lines of a large file without running what its name says', async () => {
+    const file = `${ROOT}/slsave big's $(touch slsave-ran) \`touch slsave-ran\`.log`;
+    await conn.writeFile(file, Buffer.from('one\ntwo\nthree\n'));
+    const shown: string[] = [];
+    (vscode.workspace.openTextDocument as jest.Mock).mockImplementation(async (p: string) => { shown.push(fs.readFileSync(p, 'utf8')); return {}; });
+    const errors = vscode.window.showErrorMessage as jest.Mock;
+    errors.mockClear();
+    for (const label of ['head -n 100', 'tail -n 100', 'Custom range']) {
+      (vscode.window.showQuickPick as jest.Mock).mockImplementationOnce(async (items: Array<{ label: string }>) => items.find((i) => i.label === label));
+      (vscode.window.showInputBox as jest.Mock).mockResolvedValueOnce('2,3');
+      await (service as any).viewLargeFileRemote(conn, remoteFileOf(file, 14, false));
+    }
+    expect((await sh(conn, 'cd && ls slsave-ran 2>/dev/null; rm -f slsave-ran')).trim()).toBe('');
+    expect(errors.mock.calls).toEqual([]);
+    expect(shown.map((s) => s.trimEnd())).toEqual(['one\ntwo\nthree', 'one\ntwo\nthree', 'two\nthree']);
+  }, 40000);
 });

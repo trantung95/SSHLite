@@ -86,7 +86,9 @@ export function registerKeyCommands(ctx: ToolsContext): vscode.Disposable[] {
       const result = await SshKeyService.getInstance().pushPublicKey(connection, picks[0].fsPath);
       logResult('pushPubKeyToHost', true, result.added ? 'added' : 'skipped');
       if (result.added) {
-        vscode.window.showInformationMessage('Public key installed on ' + connection.host.name);
+        vscode.window.showInformationMessage(result.allAdministrators
+          ? `Public key installed on ${connection.host.name}. On this Windows server it opens all administrator accounts.`
+          : 'Public key installed on ' + connection.host.name);
       } else {
         vscode.window.showInformationMessage(result.reason || 'Key already installed');
       }

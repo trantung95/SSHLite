@@ -143,6 +143,14 @@ describe('pushPubKeyToHost', () => {
     expect(vscode.window.showInformationMessage).toHaveBeenCalled();
   });
 
+  it('says so when the key opens every administrator account', async () => {
+    const conn = makeConn();
+    (vscode.window.showOpenDialog as jest.Mock).mockResolvedValueOnce([{ fsPath: '/home/u/.ssh/id_ed25519.pub' }]);
+    mockPushPublicKey.mockResolvedValueOnce({ added: true, allAdministrators: true });
+    await vscode.commands.executeCommand('sshLite.pushPubKeyToHost', conn as any);
+    expect(vscode.window.showInformationMessage).toHaveBeenLastCalledWith(expect.stringMatching(/all administrator accounts/));
+  });
+
   it('shows already-present message when key is not added', async () => {
     const conn = makeConn();
     mockGetAllConnections.mockReturnValue([conn]);

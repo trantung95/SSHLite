@@ -298,7 +298,7 @@ describe('cdCommand', () => {
 
 describe('push public key', () => {
   const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ1bQ0nXqBv0q0wq8m0m8m8m8m8m8m8m8m8m8m8m8m8m me';
-  it.each([['ADDED', { added: true }], ['PRESENT', { added: false }]])('%s', async (answer, expected) => {
+  it.each([['ADDED', { added: true }], ['ADDED FOR ADMINISTRATORS', { added: true, allAdministrators: true }], ['PRESENT', { added: false }]])('%s', async (answer, expected) => {
     const file = path.join(folder, 'k.pub');
     fs.writeFileSync(file, key + '\n');
     const c = windowsServer(answer);

@@ -4470,12 +4470,13 @@ export class FileService {
     remoteFile: IRemoteFile
   ): Promise<void> {
     assertCapability(connection, 'supportsExec');
+    const quotedPath = quoteForAnyShell(remoteFile.path);
     const command = await vscode.window.showQuickPick(
       [
-        { label: 'head -n 100', description: 'First 100 lines', value: `head -n 100 "${remoteFile.path}"` },
-        { label: 'head -n 500', description: 'First 500 lines', value: `head -n 500 "${remoteFile.path}"` },
-        { label: 'tail -n 100', description: 'Last 100 lines', value: `tail -n 100 "${remoteFile.path}"` },
-        { label: 'tail -n 500', description: 'Last 500 lines', value: `tail -n 500 "${remoteFile.path}"` },
+        { label: 'head -n 100', description: 'First 100 lines', value: `head -n 100 ${quotedPath}` },
+        { label: 'head -n 500', description: 'First 500 lines', value: `head -n 500 ${quotedPath}` },
+        { label: 'tail -n 100', description: 'Last 100 lines', value: `tail -n 100 ${quotedPath}` },
+        { label: 'tail -n 500', description: 'Last 500 lines', value: `tail -n 500 ${quotedPath}` },
         {
           label: 'Custom range',
           description: 'Specify line range',
@@ -4512,7 +4513,7 @@ export class FileService {
         return;
       }
 
-      cmd = `sed -n '${start},${end}p' "${remoteFile.path}"`;
+      cmd = `sed -n '${start},${end}p' ${quotedPath}`;
       range = [start, end];
     }
 
