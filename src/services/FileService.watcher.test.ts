@@ -38,6 +38,7 @@ var mockConnection = {
   id: 'test-host:22:testuser',
   host: { name: 'Test Server', host: 'test-host', port: 22, username: 'testuser' },
   state: 'connected',
+  capabilities: { supportsExec: true, supportsSudo: true, supportsNativeWatch: true },
   writeFile: jest.fn().mockResolvedValue(undefined),
   readFile: jest.fn().mockResolvedValue(Buffer.from('original-content')),
   readFileTail: jest.fn().mockResolvedValue(Buffer.from('-tail')),
@@ -173,7 +174,7 @@ describe('FileService — refreshSingleFile fast-path (A) + visibility-gated pol
     const mapping = setMapping({ originalContent: 'old' });
     // Same size, but mtime advanced — must NOT fast-path.
     mockConnection.stat.mockResolvedValueOnce({ size: 100, modifiedTime: 2_000_000, isDirectory: false });
-    mockConnection.readFile.mockResolvedValueOnce(Buffer.from('new'));
+    mockConnection.readFile.mockResolvedValueOnce(Buffer.from('new'.padEnd(100)));
 
     await (service as any).refreshSingleFile(localPath, mapping, true);
 
@@ -192,6 +193,8 @@ describe('FileService — refreshSingleFile fast-path (A) + visibility-gated pol
     });
     try {
       const mapping = setMapping();
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      require('fs').readFileSync.mockReturnValueOnce(Buffer.alloc(100, 'x')); // the local copy has the recorded size
       mockConnection.stat.mockResolvedValueOnce({ size: 200, modifiedTime: 1_000_000, isDirectory: false });
 
       await (service as any).refreshSingleFile(localPath, mapping, true);

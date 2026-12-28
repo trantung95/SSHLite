@@ -5,6 +5,42 @@ Add new entries as bugs are found, mistakes are made, or better approaches are d
 
 ---
 
+## 2026-12-23 - Hosts panel sweep: every feature, real servers, several operating systems
+
+LESSONS:
+1. **Setting `HOME` or `USERPROFILE` inside a Jest test does not change `os.homedir()`**: Jest hands tests a copy of `process.env`. A test that activates the extension then reads the developer's real `~/.ssh/config` and can connect to real servers. Every Jest configuration must require `scripts/test-isolation.js` first; it moves the home and temporary folders before Jest starts, and `scripts/test-network-guard.js` blocks every address that is not local. `src/__tests__/testIsolation.test.ts` fails when a configuration forgets it. Use it for scratch tests too.
+2. An SSH server may close a command without an exit status. ssh2 reports a lost connection the same way. `code ?? 0` turns a cut command into success, and `code ?? 255` breaks servers that never send a status. `SSHConnection.hasNoResult()` calls it a failure only when the connection is gone or this server has sent a status before.
+3. A context-menu or hover button receives the **tree item**, while a click passes `TreeItem.command.arguments`. A handler used by both must accept both.
+4. Never assume the login shell is `sh`. fish, tcsh and csh reject `2>&1 |`, `VAR=x cmd` and `$(...)` in places. Wrap commands in `sh -c` and quote with `quoteForAnyShell()` (`src/utils/remoteShell.ts`). It also handles `!`, which csh expands inside single quotes.
+5. Never parse `ls -l`: dates have no year or no time, group names contain spaces, file names contain ` -> ` and line breaks. Use `stat -c` (GNU, BusyBox) or `stat -f` (BSD, macOS) with the name as the last field.
+6. BusyBox differs in `ps`, `df`, `xargs` (it runs `LC_ALL=C` as a program name; write `env LC_ALL=C`), `netstat` and `grep`. Test each new server command on `sshlite-search-busybox` or Alpine.
+7. A command that waits for input hangs forever, unless `exec()` closes the input. `ssh-keygen` asks before it overwrites a file.
+8. `basic-ftp` removes every socket listener before it closes the socket, so a `close` listener does not see an idle connection being closed by the server. The loss shows at the next command.
+9. A `TextDocumentContentProvider` document is read-only: a test that calls the save function directly stays green while nobody can type. An editable virtual document needs a real file or a `FileSystemProvider`, and one check in real VS Code.
+10. `showInputBox` closes the input box that is already open and answers it with `undefined`, the same as Escape. Anything that can ask in parallel goes through `askInTurn()` (`src/utils/loginQuestions.ts`).
+11. To know which command a server refused, read it **before** closing the client: `basic-ftp` sends `QUIT` in `close()`. A mock whose `close()` does nothing hid this; the live test found it.
+12. `CancellationTokenSource.cancel()` in the `vscode` mock did not fire its event, so no test could see a question being closed.
+13. `ssh2.utils.generateKeyPair('ed25519')` strips leading zero bytes from the public key, so about 1 pair in 256 is accepted by no program. Read every generated pair back before writing it, above all before replacing a working key.
+14. `FileSystemProvider.writeFile()` is not told why VS Code saves. Where a half-typed text must not be stored (a crontab), note the reason in `onWillSaveTextDocument` and refuse everything that is not a manual save.
+15. State kept in memory (`fileMappings`, `failedUploadFiles`) knows only this window and session. Before deleting a local file, decide from what is on disk.
+16. A queue of questions needs a cancellation token in **every** question. One question left open after its login ended blocks all later logins (the first version of `askInTurn()` in the FTP login did this).
+17. A server that wants a key and then a password (`AuthenticationMethods publickey,password`) refuses a password sent first without looking at it. A refusal says something about the password only if the server listed that method.
+18. `workbench.action.files.revert` ignores its argument and always acts on the active editor. Reverting a background document deleted the unsaved text of the tab the user was typing in. Checked in VS Code 1.116. The mocks accepted the call for years: a mock of an editor command must act on the active editor too.
+19. Never append the new end of a remote file to a local copy unless the old part is proven unchanged (hash it on the server). Record the number of bytes read, not the size from `stat`: the file may have grown in between.
+20. Never hold a file lock or an upload queue while a question to the user is open: an ignored notification blocks every later save.
+21. A menu condition in `package.json` that matches a file name breaks silently when the naming changes. Test the condition against the path that the code builds (`src/extension.reconnect.test.ts`).
+22. Local copies must have names that differ in more than letter case: Windows and macOS open `README` for `readme`. Compare with `readdirSync`, not `existsSync`.
+23. The size that `stat` reports and the number of bytes read are two values, and can differ forever (a link on FTP, files in `/sys`). Keep both when a size decides whether to download again.
+24. A question to the user takes time: after the answer, look up the connection and the text again before you write.
+25. Parallel `grep -l` processes that write into one pipe need `--line-buffered`, or they cut each other's names. `grep -a` reads a run of zero bytes as one line and can use gigabytes of memory: drop binary files first.
+26. Parse the output of a remote command only after an output marker (`src/utils/remoteShell.ts`), because login scripts can print text. An SFTP `stat` callback may never come after a lost connection: always add a way out.
+27. A killed remote command arrives as a signal name or as exit code 128 plus the signal, and in a pipe it does not arrive at all. Say it on stderr where it happens. ripgrep 14.0 prints regular expression errors without `rg: `.
+28. A search has two code paths, one worker and several. Every fix, notice, error and limit must be checked with 1, 2 and 5 workers and with native tools `auto` and `off`; compare the rows, `hitLimit` and the notices.
+29. Measure the length of a command on the quoted text in bytes: an apostrophe grows at each quoting level. Filter the notes of a tool before `head`, or they use up the result limit.
+30. A test that compares the number of activities is a race: finished ones remove themselves after 3 seconds. Look for the activity itself.
+31. Docker suites run at the same time: two suites that change the same thing on one server (the crontab of root, `/tmp/sshlite-*`) need a server each; suites that test a wrong `sudo` password need an account each (`sudo` with `timestamp_type=global` takes a wrong password right after a correct one); and a fixed wait of 50 ms for a server answer is a race. Wait for the answer itself.
+32. Random test keys: `generateKeyPairSync('ed25519')` of ssh2 returns an unusable pair about once in 290 calls (measured: 69 of 20000), which fails every login in a test file. Use `newKeyPair()` from `src/__mocks__/testHelpers.ts`.
+
 ## 2026-12-22 - "Fixed" GitHub issues that were not: Expand All (#16), move and paste (#14, #18)
 
 LESSONS:

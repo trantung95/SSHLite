@@ -32,7 +32,7 @@ jest.mock('../services/SshKeyService', () => ({
 
 jest.mock('fs', () => ({ existsSync: jest.fn(), mkdirSync: jest.fn() }));
 jest.mock('path', () => ({ dirname: jest.fn().mockReturnValue('/home/u/.ssh'), join: jest.fn().mockReturnValue('/home/u/.ssh/id_ed25519') }));
-jest.mock('os', () => ({ userInfo: jest.fn().mockReturnValue({ username: 'alice' }), hostname: jest.fn().mockReturnValue('laptop') }));
+jest.mock('os', () => ({ userInfo: jest.fn().mockReturnValue({ username: 'alice' }), hostname: jest.fn().mockReturnValue('laptop'), homedir: jest.fn().mockReturnValue('/home/u') }));
 
 import { registerKeyCommands } from './keyCommands';
 import { ToolsContext } from './sshToolsCommands';
@@ -86,6 +86,20 @@ describe('generateSshKey', () => {
     (vscode.window.showWarningMessage as jest.Mock).mockResolvedValueOnce(undefined);
     await vscode.commands.executeCommand('sshLite.generateSshKey');
     expect(mockGenerateKey).not.toHaveBeenCalled();
+  });
+
+  it('asks when only the .pub file exists and passes the answer on; expands ~', async () => {
+    (vscode.window.showQuickPick as jest.Mock).mockResolvedValueOnce('ed25519');
+    (vscode.window.showInputBox as jest.Mock)
+      .mockResolvedValueOnce('alice@laptop')
+      .mockResolvedValueOnce('~/keys/work')
+      .mockResolvedValueOnce('');
+    (fs.existsSync as jest.Mock).mockImplementation((p: string) => p === '/home/u/keys/work.pub');
+    (vscode.window.showWarningMessage as jest.Mock).mockResolvedValueOnce('Overwrite');
+    await vscode.commands.executeCommand('sshLite.generateSshKey');
+    expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('/home/u/keys/work.pub'), expect.objectContaining({ modal: true }), 'Overwrite');
+    expect(mockGenerateKey).toHaveBeenCalledWith(expect.objectContaining({ outFile: '/home/u/keys/work', overwrite: true }));
   });
 
   it('shows info on success', async () => {

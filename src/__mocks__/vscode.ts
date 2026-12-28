@@ -290,13 +290,17 @@ export class Disposable {
 
 // CancellationTokenSource mock
 export class CancellationTokenSource {
+  private readonly emitter = new EventEmitter<void>();
   token = {
     isCancellationRequested: false,
-    onCancellationRequested: new EventEmitter<void>().event,
+    onCancellationRequested: this.emitter.event,
   };
 
   cancel(): void {
-    this.token.isCancellationRequested = true;
+    if (!this.token.isCancellationRequested) {
+      this.token.isCancellationRequested = true;
+      this.emitter.fire();
+    }
   }
 
   dispose(): void {}
@@ -328,6 +332,7 @@ export const workspace = {
   }),
   applyEdit: jest.fn().mockResolvedValue(true),
   onDidSaveTextDocument: new EventEmitter<unknown>().event,
+  onWillSaveTextDocument: new EventEmitter<unknown>().event,
   onDidChangeTextDocument: new EventEmitter<unknown>().event,
   onDidCloseTextDocument: new EventEmitter<unknown>().event,
   onDidChangeConfiguration: new EventEmitter<unknown>().event,

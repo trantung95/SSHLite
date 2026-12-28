@@ -68,6 +68,34 @@ describe('buildLocalTempPath', () => {
   });
 });
 
+describe('labels that a file system cannot store (R7)', () => {
+  it.each([
+    ['PRD/web', 'PRD_web'],
+    ['a\\b', 'a_b'],
+    ['C:x*?"<>|', 'C_x______'],
+    ['tab\there', 'tab_here'],
+    ['..', '..'],
+    ['end. ', 'end. '],
+  ])('keeps the file of label %j in its own folder', (label, stored) => {
+    registerTabLabel('r7:22:u', label);
+    const { dir, filePath } = buildLocalTempPath('/tmp', 'r7:22:u', '/etc/hosts');
+    expect(path.dirname(filePath)).toBe(dir);
+    expect(path.basename(filePath)).toBe(`[${stored}] hosts`);
+    expect(getConnectionPrefix('r7:22:u')).toBe(label);
+  });
+
+  it('handles an IPv6 host (C3)', () => {
+    expect(getConnectionPrefix('::1:2201:joe')).toBe('joe@::1');
+    expect(path.basename(buildLocalTempPath('/tmp', '::1:2201:joe', '/etc/hosts').filePath)).toBe('[joe@__1] hosts');
+  });
+
+  it('forgets a label that is cleared (C19)', () => {
+    registerTabLabel('c19:22:u', 'PRD');
+    registerTabLabel('c19:22:u', undefined);
+    expect(getConnectionPrefix('c19:22:u')).toBe('u@c19');
+  });
+});
+
 describe('editor tab prefix modes (issue #8)', () => {
   const tempDir = path.join('/tmp', 'ssh-lite');
 

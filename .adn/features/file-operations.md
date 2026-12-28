@@ -74,6 +74,10 @@ temp path, then opened with `vscode.commands.executeCommand('vscode.open', uri)`
 VS Code routes it to its built-in image viewer. The text-editor path rendered image
 bytes as garbage, and a placeholder/partial download corrupts the image even in the
 viewer. Images are read-only here: no file mapping, no watcher, no upload-on-save.
+**SVG** opens in the viewer too, but "Reopen Editor With... Text Editor" can edit it. It
+therefore gets a file mapping and a sync record (`storeSvg()`), so that save is uploaded and
+the next click does not replace an edit that is not on the server. It has no watcher, and
+refresh skips it unless a text editor shows it. Its temp file stays after a disconnect.
 Regression tests: `FileService.image.test.ts`.
 
 **Temp path layout (issue #6)**: the path includes a per-remote-folder subdirectory
@@ -158,6 +162,10 @@ User saves (Ctrl+S)
             d. Show error message
 ```
 
+- Every save goes through `queueUpload()`: one write at a time per file, in the order saved, after a move that is running.
+- "Permission denied" offers sudo (`offerSudoSave`) without holding that queue, so later saves are uploaded while the question is open. There is one question per file, always about the latest refused text (`deniedSaves`). Once the text reached the server another way, the answer does nothing.
+- "Save as root" keeps a newer text that was saved while it ran; that text is uploaded by its own save.
+
 ### Debounce Implementation
 
 ```typescript
@@ -188,6 +196,7 @@ Timer fires (fileRefreshIntervalSeconds, default: 3s)
   │   │
   │   ├─ File unchanged → skip
   │   └─ File changed:
+  │       ├─ Saved or uploaded while the file was read → result dropped
   │       ├─ Small file → full download + replace content
   │       └─ Large file (> smartRefreshThreshold) → tail-based refresh
   │
@@ -200,11 +209,20 @@ For files larger than `smartRefreshThreshold` (default 512KB) that are growing:
 
 ```
 1. stat() → get current size
-2. Compare with last known size
-3. If file grew: read only new bytes (tail)
-4. Append new bytes to local file
-5. If file shrank or same: skip (not a growing log)
+2. Local copy still has exactly the recorded size, and the file did not shrink? Otherwise full download
+3. Read only the new bytes (tail)
+4. Hash the old part on the server (head -c N | sha256sum, nothing is transferred) and compare with the local copy
+5. Same: append the new bytes. Different, no hash tool, or any error: full download
 ```
+
+`readGrownFile()` never appends on a guess: a file changed near the top that also grew would become a mix of old and new text. `lastRemoteSize` is the number of bytes really read, not the size of the folder listing or of `stat()`: a log grows between the two. `lastStatSize` is what `stat()` said for that content; an FTP link or a file in `/sys` reports another size than it has, and would otherwise be read on every check. An upload clears it, because nothing was reported for the new content yet. FTP has no commands and always downloads the whole file.
+
+### Reload and Reconnect
+
+- A question never holds the file lock. "Reload" uploads a pending save first, then reads the file fresh, and keeps the text when it was changed during the read (`reloadRemoteFile`).
+- A tab that stayed open while disconnected gets its mapping back with the next click or with `sshLite.reconnectOrphanedFile` (`registerExistingFile`). Size and text of the server count as unknown, so it is read: an unchanged tab shows the version of the server, typed or saved text stays and the user is told.
+- `sshLite.reconnectOrphanedFile` finds server and remote path in `.sshLite-metadata.json`, then the server by the folder hash, and asks only for what is still unknown.
+- Its button on a tab depends on the path (`package.json`: `resourcePath =~ /ssh-lite.<folder hash>./`) and on the context key `sshLite.isConnectedFile`. That key follows `onFileMappingsChanged`, so add a mapping only together with `_onFileMappingsChanged.fire()`.
 
 ---
 
@@ -215,7 +233,7 @@ Server-side file backups for revert functionality:
 ```
 Before upload:
   1. Read current remote file content
-  2. Store as backup: ~/.ssh-lite-backups/{connectionId}/{remotePath}/{timestamp}
+  2. Store as backup: /tmp/.ssh-lite-backups-<user id>/<name>_<timestamp><ext> (folder readable by its owner only)
   3. Keep max N backups per file (sshLite.maxBackupsPerFile, default: 10)
   4. Oldest backups auto-deleted when limit exceeded
 
@@ -228,11 +246,19 @@ Revert:
 
 Server backup rules (`FileService`):
 
+- Each account has its own private folder. The shared folder of older versions, `/tmp/.ssh-lite-backups`, is still read for files the account owns; nothing new is written there.
+- Restore goes to the original path from the index; when that is unknown it asks. A file open in the editor shows the restored content, unless it has unsaved changes: then a warning is shown.
+- Clearing backups reports an error when some could not be removed.
 - Every remote path in a shell command goes through `shellPath()`: single-quoted, with a leading `~/` mapped to `"$HOME"/'rest'` (no shell expands `~` inside quotes).
 - `listServerBackups` lists `'<folder>/<base>_'*'<ext>'` and keeps only names matching `^<base>_<timestamp><ext>$`, so `app.js` never shows `app.js.map` or `my_app.js` backups. The same exec reads `.ssh-lite-index` (`backupName|/original/path`); a backup owned by another path (same file name in another folder) is hidden, one missing from the index is kept.
 - Directory backups tar `./<name>` so a folder named `-x` is not read as an option; restore runs `mkdir -p -- <parent> && tar -xzf <backup> -C <parent>`.
 - Restore from the backup picker resolves a `~/` target to the real home folder first, and if the promised pre-restore backup fails it asks "Overwrite Without Backup" (default: abort).
 - Delete with backup: if the server supports backups and the backup fails, a modal asks "Delete Without Backup"; anything else aborts the delete. Applies to bulk delete too.
+- Clear Temp Files and Clear Cache (`clearTempFilesForConnection`) upload pending edits first, then delete. Files that are open or could not be uploaded are kept and named (`showTempFilesCleared`).
+- `workbench.action.files.revert` acts on the **active** editor and ignores a file passed to it. Never call it directly: use `showDiskVersion(document)`. VS Code reloads an unchanged background editor by itself when it becomes visible.
+- Every download that would replace a local copy asks `wouldLoseEdit()` first, or goes through `openKeptEdit()`, which opens the kept text and offers the server version.
+- Whether a temp file holds an edit is read from disk, because the edit may come from another window or an earlier session: `.sshLite-metadata.json` stores a hash of the last text the server had (`synced`). Every upload and refresh must call `markSynced()`, or the file is kept forever. Files from 1.0.7 have no hash; the clear commands keep them, the cleanup by age removes them. The cleanup never removes a file that is open.
+- Sudo Mode: an operation refused with "Permission denied" is repeated with the password already given (`withSudoMode`), without a question. `SSHConnection.listFiles` does the same for a folder through `sudoListFiles`, which reads `stat` output.
 - `deleteFile` uses `lstat`, so a symlink (also to a folder, also dangling) is unlinked, never `rmdir`-ed.
 - Folder download skips links to folders (like `sftp get -r`) and broken links, then lists them in one warning instead of aborting.
 

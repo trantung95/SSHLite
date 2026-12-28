@@ -31,6 +31,32 @@ export interface ExpandableTreeView {
 /** Deepest level `TreeView.reveal` can expand in one call. */
 const MAX_REVEAL_DEPTH = 3;
 
+/** The four SSH Lite tree views; their expand buttons work together. */
+export const SSH_LITE_TREE_VIEWS = [
+  'sshLite.hosts',
+  'sshLite.fileExplorer',
+  'sshLite.activity',
+  'sshLite.portForwards',
+] as const;
+
+/**
+ * Collapse the trees of the given views. `list.collapseAll` acts only on the list that was
+ * focused last, so each view is collapsed by its own command (VS Code registers
+ * `workbench.actions.treeView.<view id>.collapseAll` for every contributed tree view).
+ */
+export async function collapseViews(
+  viewIds: readonly string[],
+  executeCommand: (command: string) => Thenable<unknown>
+): Promise<void> {
+  for (const viewId of viewIds) {
+    try {
+      await executeCommand(`workbench.actions.treeView.${viewId}.collapseAll`);
+    } catch {
+      /* the view was never shown */
+    }
+  }
+}
+
 /**
  * Expand only the top-level items of each view by revealing them one level deep.
  * Every step is defensive: a missing view, a throwing provider, or an

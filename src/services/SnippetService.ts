@@ -9,11 +9,27 @@ export interface Snippet {
 
 const STORAGE_KEY = 'sshLite.snippets';
 
+/** Header plus the 10 highest rows of a ps column. Only GNU ps can sort, and busybox ps has no CPU or memory column. */
+function topProcesses(column: number, busybox: string): string {
+  return `if ps -A -o %cpu >/dev/null 2>&1; then ps -A -o pid,user,%cpu,%mem,comm | (read -r h; echo "$h"; sort -rn -k${column},${column} | head -10); else ${busybox}; fi`;
+}
+
+/** busybox shortens large sizes to "12m" or "1.5g", which sort -n would misplace. */
+const BUSYBOX_TOP_MEMORY =
+  'ps -o pid,user,rss,comm | (read -r h; echo "$h"; ' +
+  `awk '{ m = 1; if ($3 ~ /m$/) m = 1024; if ($3 ~ /g$/) m = 1048576; print $3 * m "\t" $0 }' | sort -rn | head -10 | cut -f2-)`;
+
 const BUILTIN_SNIPPETS: Snippet[] = [
   { id: 'builtin-disk-usage', name: 'Disk usage (df -h)', command: 'df -h', builtin: true },
-  { id: 'builtin-top-cpu', name: 'Top 10 processes by CPU', command: 'ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu | head -11', builtin: true },
-  { id: 'builtin-top-mem', name: 'Top 10 processes by memory', command: 'ps -eo pid,user,%cpu,%mem,comm --sort=-%mem | head -11', builtin: true },
-  { id: 'builtin-listening-ports', name: 'Listening ports (ss -tulnp)', command: 'ss -tulnp 2>/dev/null || netstat -tulnp', builtin: true },
+  { id: 'builtin-top-cpu', name: 'Top 10 processes by CPU', command: topProcesses(3, 'top -b -n1 | head -14'), builtin: true },
+  { id: 'builtin-top-mem', name: 'Top 10 processes by memory', command: topProcesses(4, BUSYBOX_TOP_MEMORY), builtin: true },
+  {
+    id: 'builtin-listening-ports',
+    name: 'Listening ports (ss -tulnp)',
+    // macOS and BSD: no ss, and their netstat has no -tulnp
+    command: 'ss -tulnp 2>/dev/null || netstat -tulnp 2>/dev/null || netstat -an | grep -E "LISTEN|^udp"',
+    builtin: true,
+  },
   { id: 'builtin-kernel', name: 'Kernel / OS info', command: 'uname -a; cat /etc/os-release 2>/dev/null | head -5', builtin: true },
   { id: 'builtin-uptime', name: 'Uptime + load', command: 'uptime', builtin: true },
 ];
@@ -21,7 +37,7 @@ const BUILTIN_SNIPPETS: Snippet[] = [
 export class SnippetService {
   private static _instance: SnippetService;
   private context: vscode.ExtensionContext | null = null;
-  private userSnippets: Snippet[] = [];
+  private localSnippets: Snippet[] = [];
 
   private constructor() {}
 
@@ -34,8 +50,13 @@ export class SnippetService {
 
   initialize(context: vscode.ExtensionContext): void {
     this.context = context;
-    const stored = context.globalState.get<Snippet[]>(STORAGE_KEY, []);
-    this.userSnippets = Array.isArray(stored) ? stored.filter((s) => !s.builtin) : [];
+  }
+
+  /** Read again every time: another VS Code window may have changed the list. */
+  private get userSnippets(): Snippet[] {
+    if (!this.context) { return this.localSnippets; }
+    const stored = this.context.globalState.get<Snippet[]>(STORAGE_KEY, []);
+    return Array.isArray(stored) ? stored.filter((s) => !s.builtin).map((s) => ({ ...s })) : [];
   }
 
   getAll(): Snippet[] {
@@ -61,37 +82,40 @@ export class SnippetService {
       name: trimmedName,
       command: trimmedCmd,
     };
-    this.userSnippets.push(snippet);
-    await this.persist();
+    await this.persist([...this.userSnippets, snippet]);
     return snippet;
   }
 
   async rename(id: string, newName: string): Promise<boolean> {
-    const snippet = this.userSnippets.find((s) => s.id === id);
+    if (!newName.trim()) { throw new Error('Snippet name is required'); }
+    const snippets = this.userSnippets;
+    const snippet = snippets.find((s) => s.id === id);
     if (!snippet) { return false; }
     snippet.name = newName.trim();
-    await this.persist();
+    await this.persist(snippets);
     return true;
   }
 
   async update(id: string, newCommand: string): Promise<boolean> {
-    const snippet = this.userSnippets.find((s) => s.id === id);
+    if (!newCommand.trim()) { throw new Error('Snippet command is required'); }
+    const snippets = this.userSnippets;
+    const snippet = snippets.find((s) => s.id === id);
     if (!snippet) { return false; }
     snippet.command = newCommand.trim();
-    await this.persist();
+    await this.persist(snippets);
     return true;
   }
 
   async remove(id: string): Promise<boolean> {
-    const before = this.userSnippets.length;
-    this.userSnippets = this.userSnippets.filter((s) => s.id !== id);
-    if (this.userSnippets.length === before) { return false; }
-    await this.persist();
+    const snippets = this.userSnippets;
+    const remaining = snippets.filter((s) => s.id !== id);
+    if (remaining.length === snippets.length) { return false; }
+    await this.persist(remaining);
     return true;
   }
 
-  private async persist(): Promise<void> {
-    if (!this.context) { return; }
-    await this.context.globalState.update(STORAGE_KEY, this.userSnippets);
+  private async persist(snippets: Snippet[]): Promise<void> {
+    if (!this.context) { this.localSnippets = snippets; return; }
+    await this.context.globalState.update(STORAGE_KEY, snippets);
   }
 }

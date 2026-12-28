@@ -5,6 +5,8 @@
 // non-Windows hosts the suite simply marks tests as skipped (containers are
 // still brought up so the skip-path is itself exercised).
 module.exports = {
+  // Private home and temp folder, no connections outside this computer
+  ...require('./scripts/test-isolation'),
   preset: 'ts-jest',
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],

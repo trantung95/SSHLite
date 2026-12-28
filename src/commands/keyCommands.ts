@@ -27,15 +27,19 @@ export function registerKeyCommands(ctx: ToolsContext): vscode.Disposable[] {
     if (comment === undefined) { return; }
     const keyDir = SshKeyService.getInstance().defaultKeyDir();
     const defaultName = type === 'ed25519' ? 'id_ed25519' : 'id_rsa';
-    const outFile = await vscode.window.showInputBox({
+    let outFile = await vscode.window.showInputBox({
       prompt: 'Output file path',
       value: path.join(keyDir, defaultName),
       ignoreFocusOut: true,
     });
     if (!outFile) { return; }
-    if (fs.existsSync(outFile)) {
+    if (/^~(?=$|[\\/])/.test(outFile)) { outFile = os.homedir() + outFile.slice(1); }
+    const existing = [outFile, outFile + '.pub'].filter((p) => fs.existsSync(p));
+    if (existing.length > 0) {
       const overwrite = await vscode.window.showWarningMessage(
-        'File exists: ' + outFile + ' — overwrite?', { modal: true }, 'Overwrite'
+        'File exists: ' + existing.join(', ') + ' — overwrite?',
+        { modal: true, detail: 'The key pair is replaced. Servers that only know the old key will no longer accept you.' },
+        'Overwrite'
       );
       if (overwrite !== 'Overwrite') { return; }
     }
@@ -52,9 +56,12 @@ export function registerKeyCommands(ctx: ToolsContext): vscode.Disposable[] {
       if (!fs.existsSync(parentDir)) {
         fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
       }
-      const result = await SshKeyService.getInstance().generateKey({ type, bits, comment, passphrase, outFile });
+      const result = await SshKeyService.getInstance().generateKey({
+        type, bits, comment, passphrase, outFile, overwrite: existing.length > 0,
+      });
       logResult('generateSshKey', true, result.privateKeyPath);
       vscode.window.showInformationMessage('Generated ' + result.privateKeyPath + ' and ' + result.publicKeyPath);
+      if (result.warning) { vscode.window.showWarningMessage(result.warning); }
     } catch (err) {
       logResult('generateSshKey', false, (err as Error).message);
       vscode.window.showErrorMessage('Key generation failed: ' + (err as Error).message);

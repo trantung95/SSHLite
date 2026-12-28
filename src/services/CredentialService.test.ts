@@ -36,6 +36,57 @@ describe('CredentialService', () => {
     });
   });
 
+  describe('rejected secrets (C4) and key passphrases (N1)', () => {
+    beforeEach(() => {
+      setMockConfig('sshLite.credentialIndex', {});
+      // The settings mock does not keep what is written to it; these tests read it back
+      jest.spyOn(credentialService as any, 'saveCredentialIndex').mockImplementation(async (index: any) => {
+        setMockConfig('sshLite.credentialIndex', JSON.parse(JSON.stringify(index)));
+      });
+    });
+
+    it('C4: forgets only the rejected password; account, pins and other secrets stay', async () => {
+      const used = await credentialService.addCredential('h1', 'Default', 'password', 'wrong');
+      const other = await credentialService.addCredential('h1', 'Second', 'password', 'fine');
+      await credentialService.addPinnedFolder('h1', used.id, 'Logs', '/var/log');
+
+      expect(await credentialService.forgetRejectedPassword('h1', 'wrong', used.id)).toBe(true);
+
+      expect(credentialService.listCredentials('h1').map((c) => c.label)).toEqual(['Default', 'Second']);
+      expect(credentialService.listCredentials('h1')[0].pinnedFolders).toMatchObject([{ name: 'Logs', remotePath: '/var/log' }]);
+      expect(await credentialService.getCredentialSecret('h1', used.id)).toBeUndefined();
+      expect(await credentialService.getCredentialSecret('h1', other.id)).toBe('fine');
+    });
+
+    it('C4: keeps a password that was changed while the login ran', async () => {
+      const used = await credentialService.addCredential('h1', 'Default', 'password', 'new');
+      expect(await credentialService.forgetRejectedPassword('h1', 'old', used.id)).toBe(false);
+      expect(await credentialService.getCredentialSecret('h1', used.id)).toBe('new');
+    });
+
+    it('N1: a passphrase is never returned as password and never replaces the saved password', async () => {
+      await credentialService.save('h1', 'password', 'login-pw');
+      await credentialService.save('h1', 'passphrase', 'key-secret');
+
+      expect(await credentialService.get('h1', 'password')).toBe('login-pw');
+      expect(await credentialService.get('h1', 'passphrase')).toBe('key-secret');
+      expect(credentialService.listCredentials('h1')).toHaveLength(1);
+    });
+
+    it('N1: without a saved password there is none, even with a saved passphrase', async () => {
+      await credentialService.save('h1', 'passphrase', 'key-secret');
+      expect(await credentialService.get('h1', 'password')).toBeUndefined();
+      expect(credentialService.listCredentials('h1')).toEqual([]);
+      await credentialService.deleteAll('h1');
+      expect(await credentialService.get('h1', 'passphrase')).toBeUndefined();
+    });
+
+    it('N1: a saved login password is not offered as passphrase', async () => {
+      await credentialService.save('h1', 'password', 'login-pw');
+      expect(await credentialService.get('h1', 'passphrase')).toBeUndefined();
+    });
+  });
+
   describe('listCredentials', () => {
     it('should return empty array for host with no credentials', () => {
       setMockConfig('sshLite.credentialIndex', {});

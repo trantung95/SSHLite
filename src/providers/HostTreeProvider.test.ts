@@ -17,6 +17,7 @@ import { createMockHostConfig, createMockCredential, createMockPinnedFolder } fr
 var mockGetAllHosts = jest.fn().mockReturnValue([]);
 var mockGetAllConnections = jest.fn().mockReturnValue([]);
 var mockListCredentials = jest.fn().mockReturnValue([]);
+var mockHasPassword = jest.fn().mockResolvedValue(true);
 var mockGetLastConnectionAttempt = jest.fn().mockReturnValue(undefined);
 var mockGetConnection = jest.fn().mockReturnValue(undefined);
 let mockConnectionChangeCallback: (() => void) | null = null;
@@ -55,6 +56,7 @@ jest.mock('../services/CredentialService', () => ({
   CredentialService: {
     getInstance: jest.fn().mockImplementation(() => ({
       get listCredentials() { return mockListCredentials; },
+      get hasPassword() { return mockHasPassword; },
     })),
   },
 }));
@@ -121,6 +123,30 @@ describe('HostTreeProvider', () => {
 
       const items = provider.getChildren() as ServerTreeItem[];
       expect(items).toHaveLength(2);
+    });
+  });
+
+  describe('SSH and FTP on the same address (C2, R3)', () => {
+    const both = (): IHostConfig[] => [
+      createMockHostConfig({ id: 'box:22:joe', host: 'box', port: 22, username: 'joe', name: 'Shell' }),
+      createMockHostConfig({ id: 'box:22:', host: 'box', port: 22, username: '', name: 'Files', connectionType: 'ftp' }),
+    ];
+
+    it('are two rows with their own ids; the SSH id stays as it was', () => {
+      mockGetAllHosts.mockReturnValue(both());
+      const items = provider.getChildren() as ServerTreeItem[];
+      expect(items.map((i) => [i.label, i.id])).toEqual([
+        ['Shell', 'server:box:22'],
+        ['Files', 'server:ftp:box:22'],
+      ]);
+    });
+
+    it('never share an account row id', () => {
+      const [shell] = both();
+      mockGetAllHosts.mockReturnValue([shell, { ...shell, connectionType: 'ftp', name: 'Files' }]);
+      const ids = (provider.getChildren() as ServerTreeItem[]).map((s) => provider.getChildren(s)[0].id);
+      expect(ids[0]).toBe('credential:box:22:joe');
+      expect(new Set(ids).size).toBe(2);
     });
   });
 
@@ -252,6 +278,27 @@ describe('HostTreeProvider', () => {
 
       // 2 users + 1 "Add User" item
       expect(children).toHaveLength(3);
+    });
+
+    it('does not say "Password saved" for an account whose password is gone', async () => {
+      mockGetAllHosts.mockReturnValue([createMockHostConfig({ id: 'h1', host: '10.0.0.1', port: 22, username: 'u', name: 'S1' })]);
+      mockListCredentials.mockReturnValue([createMockCredential({ type: 'password' })]);
+      const label = async (): Promise<unknown> => {
+        const [server] = provider.getChildren() as ServerTreeItem[];
+        provider.getChildren(server);
+        await new Promise((r) => setImmediate(r));
+        return provider.getChildren(server)[0].description;
+      };
+      const redraws = jest.fn();
+      provider.onDidChangeTreeData(redraws);
+
+      expect(await label()).toBe('Password saved');
+      expect(redraws).not.toHaveBeenCalled();
+      mockHasPassword.mockResolvedValue(false);
+      expect(await label()).toBe('No password saved');
+      expect(redraws).toHaveBeenCalledTimes(1);
+      mockHasPassword.mockResolvedValue(true);
+      expect(await label()).toBe('Password saved');
     });
 
     it('should include AddCredentialTreeItem at the end', () => {
@@ -493,11 +540,15 @@ describe('HostTreeProvider', () => {
       expect(provider.getChildren()).toHaveLength(3);
     });
 
-    it('should return empty when filter matches nothing', () => {
+    it.each([false, true])('says that nothing matches and names the filter, grouped: %s (R12)', (grouped) => {
       setupHosts();
-      provider.setFilter('nonexistent');
+      provider.setGrouped(grouped);
+      provider.setFilter('NonExistent');
       const items = provider.getChildren();
-      expect(items).toHaveLength(0);
+      expect(items).toHaveLength(1);
+      expect(items[0].label).toBe('No hosts match "NonExistent"');
+      expect(items[0].command?.command).toBe('sshLite.clearHostFilter');
+      expect(provider.getChildren(items[0])).toEqual([]);
     });
 
     it('should report filter pattern via getFilter', () => {

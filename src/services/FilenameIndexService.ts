@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import * as crypto from 'crypto';
 import { SSHConnection } from '../connection/SSHConnection';
+import { createNameMatcher, createPathFilter } from '../connection/searchCommandBuilder';
 import { infoLog, diagLog } from '../utils/diagnosticLog';
 import { assertCapability } from '../utils/capabilityGuard';
 import { effectiveHostPort } from './HostService';
@@ -33,6 +34,8 @@ interface SnapshotMeta {
   count: number;
   /** gz filename under the index dir. */
   file: string;
+  /** Not set on snapshots of older versions: those also hold folders, so a search cannot use them. */
+  filesOnly?: true;
 }
 
 interface IndexManifest {
@@ -113,15 +116,16 @@ export class FilenameIndexService {
     const t0 = Date.now();
     infoLog('filename-index', 'build-start', { hostKey: FilenameIndexService.hostKey(conn), basePath, cap });
 
-    // List everything under basePath (files + dirs). Cap+1 so we can DETECT an
-    // overflow (== cap means possibly truncated → refuse rather than ship a
-    // partial index). Empty pattern → match-all (-iname '**').
+    // List every file under basePath. Reaching the cap means the list may be cut
+    // → refuse rather than ship a partial index. Empty pattern → match-all.
+    let failed: string | undefined;
     const rows = await conn.searchFiles(basePath, '', {
       searchContent: false,
-      findType: 'both',
+      findType: 'f',
       maxResults: cap,
       nativeTools: vscode.workspace.getConfiguration('sshLite').get<'auto' | 'off'>('searchNativeTools', 'auto'),
       signal,
+      onSkipped: (skipped) => { failed = skipped.failed; },
     });
 
     if (signal?.aborted) {
@@ -129,13 +133,18 @@ export class FilenameIndexService {
       return { refused: 'aborted', limit: cap }; // caller no-ops silently
     }
 
-    if (rows.length >= cap) {
+    if (failed) {
+      infoLog('filename-index', 'build-rejected', { basePath, reason: 'cut-short', count: rows.length });
+      throw new Error(`The list of files on ${conn.host.name} was cut short: ${failed}`);
+    }
+
+    if (cap > 0 && rows.length >= cap) {
       infoLog('filename-index', 'build-rejected', { basePath, reason: 'too-large', count: rows.length, cap });
       return { refused: 'too-large', limit: cap };
     }
 
     const paths = rows.map((r) => r.path);
-    const blob = zlib.gzipSync(Buffer.from(paths.join('\n'), 'utf8'));
+    const blob = zlib.gzipSync(Buffer.from(paths.map((p) => `${p}\0`).join(''), 'utf8'));
     fs.mkdirSync(dir, { recursive: true });
     const key = this.snapshotKey(conn, basePath);
     const file = this.fileFor(key);
@@ -143,7 +152,7 @@ export class FilenameIndexService {
 
     const timestamp = Date.now();
     const manifest = this.getManifest();
-    manifest[key] = { hostKey: FilenameIndexService.hostKey(conn), basePath, timestamp, count: paths.length, file };
+    manifest[key] = { hostKey: FilenameIndexService.hostKey(conn), basePath, timestamp, count: paths.length, file, filesOnly: true };
     await this.setManifest(manifest);
 
     infoLog('filename-index', 'build-done', {
@@ -155,12 +164,12 @@ export class FilenameIndexService {
   /** Manifest lookup (does NOT load the gz). Null when no snapshot exists. */
   getSnapshotMeta(conn: SSHConnection, basePath: string): { timestamp: number; count: number } | null {
     const meta = this.getManifest()[this.snapshotKey(conn, basePath)];
-    return meta ? { timestamp: meta.timestamp, count: meta.count } : null;
+    return meta?.filesOnly ? { timestamp: meta.timestamp, count: meta.count } : null;
   }
 
   /**
-   * Match `pattern` against a folder's snapshot LOCALLY (basename contains, like
-   * the live `find -iname '*pattern*'`). Returns null when there is no snapshot
+   * Match `pattern` against a folder's snapshot LOCALLY, with the name, include and
+   * exclude rules of a live search. Returns null when there is no snapshot
    * (caller falls back to a live/indexed search) — distinct from an empty match.
    */
   search(
@@ -169,12 +178,14 @@ export class FilenameIndexService {
     pattern: string,
     caseSensitive: boolean,
     maxResults = 0,
+    includePattern = '',
+    excludePattern = '',
   ): { results: Array<{ path: string }>; timestamp: number; count: number } | null {
     const dir = this.indexDir();
     if (!dir) return null;
     const key = this.snapshotKey(conn, basePath);
     const meta = this.getManifest()[key];
-    if (!meta) return null;
+    if (!meta?.filesOnly) return null;
 
     let text: string;
     try {
@@ -185,13 +196,15 @@ export class FilenameIndexService {
       return null;
     }
 
-    const needle = caseSensitive ? pattern : pattern.toLowerCase();
+    const nameMatches = createNameMatcher(pattern, caseSensitive);
+    const pathFilter = createPathFilter(includePattern, excludePattern);
+    const relativeStart = basePath.endsWith('/') ? basePath.length : basePath.length + 1;
     const results: Array<{ path: string }> = [];
-    const lines = text.split('\n');
+    // A name may hold a line break, so each ends with a NUL byte; older snapshots have one per line
+    const lines = text.split(text.includes('\0') ? '\0' : '\n');
     for (const line of lines) {
       if (!line) continue;
-      const base = line.slice(line.lastIndexOf('/') + 1);
-      if ((caseSensitive ? base : base.toLowerCase()).includes(needle)) {
+      if (nameMatches(line.slice(line.lastIndexOf('/') + 1)) && pathFilter.accepts(line.slice(relativeStart))) {
         results.push({ path: line });
         if (maxResults > 0 && results.length >= maxResults) break;
       }

@@ -199,12 +199,12 @@ describe.each(CI_SERVERS)('VirtualDocProviders on $os', (server: OSServerConfig)
     expect(typeof out).toBe('string');
   });
 
-  it('RemoteCronDocumentProvider: returns a string (not null/undefined)', async () => {
+  it('RemoteCronDocumentProvider: reads the crontab or says why it cannot', async () => {
     const provider = new RemoteCronDocumentProvider();
     const { ConnectionManager } = require('../connection/ConnectionManager');
     jest.spyOn(ConnectionManager.getInstance(), 'getConnection').mockReturnValue(conn as any);
     const uri = buildUri(CRON_SCHEME, conn.id, '/crontab.cron');
-    const content = await provider.provideTextDocumentContent(uri);
+    const content = await provider.load(uri).catch((e: Error) => e.message);
     expect(typeof content).toBe('string');
     provider.dispose();
   });

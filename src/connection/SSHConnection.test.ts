@@ -36,6 +36,17 @@ jest.mock('../services/CredentialService', () => ({
 
 import { SSHConnection } from './SSHConnection';
 
+/** The sh script inside the `sh -c '...'` that search commands are sent as (see shCommand). */
+function scriptOf(cmd: string): string {
+  const m = /^sh -c '([\s\S]*)'$/.exec(cmd);
+  return m ? m[1].replace(/'\\(['\\])'/g, '$1') : cmd;
+}
+
+/** What the server sends for a command that prints a marker line before its own output. */
+function markedOutput(script: string, output: string): string {
+  return (script.startsWith('echo SSHLITE_OUTPUT_START; ') ? 'SSHLITE_OUTPUT_START\n' : '') + output;
+}
+
 describe('SSHConnection - Actual Class', () => {
   let connection: SSHConnection;
 
@@ -607,6 +618,7 @@ describe('SSHConnection - Actual Class', () => {
               // Fire close immediately to resolve the promise
               setTimeout(() => cb(), 0);
             }
+            if (event === 'data') cb(Buffer.from(markedOutput(capturedCommand, '')));
             return this;
           }),
           stderr: {
@@ -615,7 +627,8 @@ describe('SSHConnection - Actual Class', () => {
           close: jest.fn(),
         };
         clientExecSpy = jest.fn().mockImplementation((cmd: string, cb: (...args: any[]) => void) => {
-          capturedCommand = cmd;
+          expect(cmd).toMatch(/^sh -c '/); // also right when the login shell is fish or csh
+          capturedCommand = scriptOf(cmd);
           cb(null, mockStream);
         });
         (connection as any)._client = { exec: clientExecSpy, end: jest.fn(), destroy: jest.fn() };
@@ -659,39 +672,15 @@ describe('SSHConnection - Actual Class', () => {
         // as a literal grep argument, not a shell command. Verify escaping present.
         expect(capturedCommand).toContain("'\\''");
         // The command should still be a grep command, not hijacked
-        expect(capturedCommand).toMatch(/^grep /);
+        expect(capturedCommand).toContain('xargs -0 grep ');
       });
 
-      it('should apply both --exclude and --exclude-dir for glob patterns in content search', async () => {
-        await connection.searchFiles('/home', 'test', {
-          searchContent: true,
-          excludePattern: '*uat*',
-        });
-        // Both flags must be present so *uat* excludes files AND directories
-        expect(capturedCommand).toContain("--exclude='*uat*'");
-        expect(capturedCommand).toContain("--exclude-dir='*uat*'");
-      });
-
-      it('should apply both --exclude and --exclude-dir for dotted patterns too', async () => {
-        await connection.searchFiles('/home', 'test', {
-          searchContent: true,
-          excludePattern: '*.log',
-        });
-        expect(capturedCommand).toContain("--exclude='*.log'");
-        expect(capturedCommand).toContain("--exclude-dir='*.log'");
-      });
-
-      it('should handle multiple comma-separated exclude patterns', async () => {
+      it('should prune excluded names, files and folders alike', async () => {
         await connection.searchFiles('/home', 'test', {
           searchContent: true,
           excludePattern: '*uat*, *.tmp, node_modules',
         });
-        expect(capturedCommand).toContain("--exclude='*uat*'");
-        expect(capturedCommand).toContain("--exclude-dir='*uat*'");
-        expect(capturedCommand).toContain("--exclude='*.tmp'");
-        expect(capturedCommand).toContain("--exclude-dir='*.tmp'");
-        expect(capturedCommand).toContain("--exclude='node_modules'");
-        expect(capturedCommand).toContain("--exclude-dir='node_modules'");
+        expect(capturedCommand).toContain("\\( -name '*uat*' -o -name '*.tmp' -o -name 'node_modules' \\) -prune -o");
       });
 
       it('should apply find excludes for filename search via -prune', async () => {
@@ -705,7 +694,8 @@ describe('SSHConnection - Actual Class', () => {
         expect(capturedCommand).toContain("\\( -name '*uat*' \\) -prune -o");
         expect(capturedCommand).toContain('-print');
         // Should be a find command, not grep
-        expect(capturedCommand).toMatch(/^find /);
+        expect(capturedCommand).toContain('find -H ');
+        expect(capturedCommand).not.toContain('grep');
       });
 
       it('should accept string[] paths for grep content search', async () => {
@@ -714,7 +704,7 @@ describe('SSHConnection - Actual Class', () => {
         expect(capturedCommand).toContain("'/home'");
         expect(capturedCommand).toContain("'/var'");
         expect(capturedCommand).toContain("'/etc'");
-        expect(capturedCommand).toMatch(/^grep /);
+        expect(capturedCommand).toContain('xargs -0 grep ');
       });
 
       it('should accept string[] paths for find filename search', async () => {
@@ -722,25 +712,26 @@ describe('SSHConnection - Actual Class', () => {
         // Both paths should appear in the find command
         expect(capturedCommand).toContain("'/opt/a'");
         expect(capturedCommand).toContain("'/opt/b'");
-        expect(capturedCommand).toMatch(/^find /);
+        expect(capturedCommand).toContain('find -H ');
+        expect(capturedCommand).not.toContain('grep');
       });
 
       it('should handle single-element string[] same as string', async () => {
         await connection.searchFiles(['/home'], 'test', { searchContent: true });
         expect(capturedCommand).toContain("'/home'");
-        expect(capturedCommand).toMatch(/^grep /);
+        expect(capturedCommand).toContain('xargs -0 grep ');
       });
 
       it('should escape single quotes in multi-path search', async () => {
         await connection.searchFiles(["/home/user's dir", "/var/it's here"], 'test', { searchContent: true });
         expect(capturedCommand).toContain("'\\''");
-        expect(capturedCommand).toMatch(/^grep /);
+        expect(capturedCommand).toContain('xargs -0 grep ');
       });
 
       it('should add -w flag when wholeWord is true', async () => {
         await connection.searchFiles('/home', 'test', { searchContent: true, wholeWord: true });
         expect(capturedCommand).toContain('-w');
-        expect(capturedCommand).toMatch(/^grep /);
+        expect(capturedCommand).toContain('xargs -0 grep ');
       });
 
       it('should not add -w flag when wholeWord is false', async () => {
@@ -759,9 +750,8 @@ describe('SSHConnection - Actual Class', () => {
           searchContent: true,
           filePattern: '*.ts, *.js',
         });
-        expect(capturedCommand).toContain("--include='*.ts'");
-        expect(capturedCommand).toContain("--include='*.js'");
-        expect(capturedCommand).toMatch(/^grep /);
+        expect(capturedCommand).toContain("\\( -name '*.ts' -o -name '*.js' \\)");
+        expect(capturedCommand).toContain('xargs -0 grep ');
       });
 
       it('should handle single include pattern without comma', async () => {
@@ -769,16 +759,15 @@ describe('SSHConnection - Actual Class', () => {
           searchContent: true,
           filePattern: '*.ts',
         });
-        expect(capturedCommand).toContain("--include='*.ts'");
-        expect(capturedCommand).not.toContain("--include='*'");
+        expect(capturedCommand).toContain("\\( -name '*.ts' \\)");
       });
 
-      it('should default to --include=* when filePattern is empty', async () => {
+      it('should not filter names when filePattern is empty', async () => {
         await connection.searchFiles('/home', 'test', {
           searchContent: true,
           filePattern: '',
         });
-        expect(capturedCommand).toContain("--include='*'");
+        expect(capturedCommand).not.toContain('-name');
       });
     });
 
@@ -847,7 +836,13 @@ describe('SSHConnection - Actual Class', () => {
       });
 
       function mockExecOutput(output: string) {
-        execSpy = jest.spyOn(connection, 'exec').mockResolvedValue(output);
+        // Names are separated by NUL bytes, the markers and the reason by line breaks
+        const raw = output.split('<<DIR_MARKER>>\n').map((part) => part.replace(/\n/g, '\0')).join('<<DIR_MARKER>>\n') + '<<DIR_MARKER>>\n';
+        mockList(raw);
+      }
+      function mockList(raw: string, stderr = '') {
+        execSpy = jest.spyOn(connection, 'execWithExitCode')
+          .mockImplementation(async (cmd) => ({ stdout: markedOutput(scriptOf(cmd), raw), stderr, code: 0 }));
       }
 
       it('should throw when not connected', async () => {
@@ -895,42 +890,77 @@ describe('SSHConnection - Actual Class', () => {
         expect(result.dirs).toEqual(['/opt/sub1', '/opt/sub2']);
       });
 
+      it('should say what is missing or unreadable, and keep names as they are', async () => {
+        const said = 'SSHLITE_OUTPUT_START\n';
+        mockList('/opt/ a.ts \0<<DIR_MARKER>>\n<<DIR_MARKER>>\n', `${said}find: '/opt/sub': Input/output error\nfind: '/opt/b': Permission denied\n`);
+        const result = await connection.listEntries('/opt');
+        expect(result.files).toEqual(['/opt/ a.ts ']);
+        expect(result.unreadable).toEqual(['/opt/sub', '/opt/b']);
+        mockList('<<DIR_MARKER>>\n<<DIR_MARKER>>\n', `${said}find: /opt: No such file or directory\n`);
+        expect((await connection.listEntries('/opt')).missing).toEqual(['/opt']);
+      });
+
+      it.each([
+        ['find is not installed', '<<DIR_MARKER>>\n<<DIR_MARKER>>\n', 'sh: 1: find: not found\n'],
+        ['find was killed', '/opt/a.ts\0<<DIR_MARKER>>\n<<DIR_MARKER>>\n', 'find: terminated by signal 9\n'],
+        ['the shell was killed before the folders', '/opt/a.ts\0<<DIR_MARKER>>\n', ''],
+        ['the shell was killed in the middle', '/opt/a.ts\0/opt/b', ''],
+      ])('refuses a list that is not whole: %s', async (_why, raw, stderr) => {
+        mockList(raw, 'SSHLITE_OUTPUT_START\n' + stderr);
+        await expect(connection.listEntries('/opt')).rejects.toThrow(/\/opt/);
+      });
+
+      it('ignores what the login script says about its own commands', async () => {
+        mockList('/opt/a.ts\0<<DIR_MARKER>>\n<<DIR_MARKER>>\n', 'grep: .env: No such file or directory\nSSHLITE_OUTPUT_START\n');
+        expect(await connection.listEntries('/opt')).toEqual({ files: ['/opt/a.ts'], dirs: [], missing: [], unreadable: [] });
+        expect(scriptOf(execSpy.mock.calls[0][0])).toContain('echo SSHLITE_OUTPUT_START >&2');
+      });
+
+      it('ignores text that the login script prints', async () => {
+        const spy = jest.spyOn(connection, 'execWithExitCode').mockImplementation(async (cmd) => ({
+          stdout: 'Welcome to web\n' + markedOutput(scriptOf(cmd), '/opt/a.ts\0<<DIR_MARKER>>\n/opt/d\0<<DIR_MARKER>>\n'), stderr: '', code: 0 }));
+        expect(await connection.listEntries('/opt')).toMatchObject({ files: ['/opt/a.ts'], dirs: ['/opt/d'] });
+        spy.mockResolvedValue({ stdout: 'Welcome to web\n', stderr: '', code: 0 });
+        await expect(connection.listEntries('/opt')).rejects.toThrow(/did not run/);
+      });
+
+      it.each(['/opt/caf\ufffd.txt', '/opt/two\nlines.txt'])('refuses to list a name that cannot be used in a command (%j), so its folder is searched as a whole', async (name) => {
+        for (const raw of [`${name}\0<<DIR_MARKER>>\n<<DIR_MARKER>>\n`, `<<DIR_MARKER>>\n${name}\0<<DIR_MARKER>>\n`]) {
+          mockList(raw);
+          await expect(connection.listEntries('/opt')).rejects.toThrow(/name/);
+        }
+      });
+
       it('should apply filePattern filter', async () => {
         mockExecOutput('/opt/a.ts\n<<DIR_MARKER>>\n/opt/sub1\n');
         await connection.listEntries('/opt', '*.ts');
-        expect(execSpy).toHaveBeenCalledWith(
-          expect.stringContaining("-name '*.ts'")
-        );
+        expect(scriptOf(execSpy.mock.calls[0][0])).toContain("-name '*.ts'");
       });
 
       it('should not apply name filter when pattern is *', async () => {
         mockExecOutput('<<DIR_MARKER>>\n');
         await connection.listEntries('/opt', '*');
-        const cmd = execSpy.mock.calls[0][0] as string;
+        const cmd = scriptOf(execSpy.mock.calls[0][0]);
         expect(cmd).not.toContain("-name '*'");
       });
 
       it('should escape single quotes in path', async () => {
         mockExecOutput('<<DIR_MARKER>>\n');
         await connection.listEntries("/home/user's dir");
-        expect(execSpy).toHaveBeenCalledWith(
-          expect.stringContaining("'\\''")
-        );
+        expect(scriptOf(execSpy.mock.calls[0][0])).toContain("'\\''");
       });
 
       it('should escape single quotes in filePattern', async () => {
         mockExecOutput('<<DIR_MARKER>>\n');
         await connection.listEntries('/opt', "*.o'malley");
-        expect(execSpy).toHaveBeenCalledWith(
-          expect.stringContaining("'\\''")
-        );
+        expect(scriptOf(execSpy.mock.calls[0][0])).toContain("'\\''");
       });
 
       it('should use single SSH exec call with marker', async () => {
         mockExecOutput('<<DIR_MARKER>>\n');
         await connection.listEntries('/opt');
         expect(execSpy).toHaveBeenCalledTimes(1);
-        const cmd = execSpy.mock.calls[0][0] as string;
+        const cmd = scriptOf(execSpy.mock.calls[0][0]);
         expect(cmd).toContain('<<DIR_MARKER>>');
         expect(cmd).toContain('-type f');
         expect(cmd).toContain('-type d');
@@ -939,22 +969,22 @@ describe('SSHConnection - Actual Class', () => {
       it('should support comma-separated file patterns with OR', async () => {
         mockExecOutput('<<DIR_MARKER>>\n');
         await connection.listEntries('/opt', '*.ts, *.js');
-        const cmd = execSpy.mock.calls[0][0] as string;
+        const cmd = scriptOf(execSpy.mock.calls[0][0]);
         expect(cmd).toContain("\\( -name '*.ts' -o -name '*.js' \\)");
       });
 
       it('should use simple -name for single pattern', async () => {
         mockExecOutput('<<DIR_MARKER>>\n');
         await connection.listEntries('/opt', '*.ts');
-        const cmd = execSpy.mock.calls[0][0] as string;
-        expect(cmd).toContain("-name '*.ts'");
-        expect(cmd).not.toContain('\\(');
+        const cmd = scriptOf(execSpy.mock.calls[0][0]);
+        expect(cmd).toContain("\\( -name '*.ts' \\)");
+        expect(cmd).not.toContain(' -name '.repeat(2));
       });
 
       it('should handle three comma-separated patterns', async () => {
         mockExecOutput('<<DIR_MARKER>>\n');
         await connection.listEntries('/opt', '*.ts, *.js, *.json');
-        const cmd = execSpy.mock.calls[0][0] as string;
+        const cmd = scriptOf(execSpy.mock.calls[0][0]);
         expect(cmd).toContain("\\( -name '*.ts' -o -name '*.js' -o -name '*.json' \\)");
       });
     });
@@ -1232,7 +1262,7 @@ describe('SSHConnection - Actual Class', () => {
         const [command, , , options] = exec.mock.calls[0] as [string, string, unknown, unknown];
         expect(command).toContain("mv '/etc/it'\\''s.conf' '/etc/new.conf'");
         expect(command).toContain("if [ -e '/etc/new.conf' ]");
-        expect(options).toEqual({ runAsUser: undefined, untilDone: true });
+        expect(options).toEqual({ runAsUser: undefined });
       });
 
       it('should fail when the channel closed before mv finished', async () => {
@@ -1242,44 +1272,32 @@ describe('SSHConnection - Actual Class', () => {
     });
 
     describe('sudoListFiles', () => {
-      it('should parse ls -la output into IRemoteFile array', async () => {
-        const lsOutput = [
-          'total 12',
-          'drwxr-xr-x 2 root root 4096 Jan  1 12:00 subdir',
-          '-rw-r--r-- 1 www-data www-data 1234 Feb 15 09:30 index.html',
-          'lrwxrwxrwx 1 root root   11 Mar  1 08:00 link -> /etc/hosts',
-        ].join('\n');
-        (connection as any)._client.exec.mockImplementation((cmd: string, cb: any) => {
-          lastExecCmd = cmd;
-          cb(null, createAutoStream({ stdout: lsOutput }));
-        });
+      const answer = (stdout: string): void => {
+        (connection as any)._client.exec.mockImplementation((_cmd: string, cb: any) => cb(null, createAutoStream({ stdout })));
+      };
 
+      it('reads type, size, date, owner and any name from the output of stat', async () => {
+        answer([
+          '41ed 4096 1700000000 1700000001 root:root ./subdir',
+          '81a4 1234 1700000002 1700000003 www-data:domain users ./a -> b: c.html',
+          'a1ff 11 1700000004 1700000005 root:root ./link',
+          '81a4 5 1700000006 1700000007 root:root ./two',
+          'lines',
+          '',
+        ].join('\n'));
         const files = await connection.sudoListFiles('/var/www', 'pass');
-        expect(files).toHaveLength(3);
-        expect(files[0].name).toBe('subdir');
-        expect(files[0].isDirectory).toBe(true);
-        expect(files[0].path).toBe('/var/www/subdir');
-        expect(files[0].owner).toBe('root:root');
-        expect(files[0].connectionId).toBe(connection.id);
-        expect(files[1].name).toBe('index.html');
-        expect(files[1].size).toBe(1234);
-        expect(files[2].name).toBe('link');
+        expect(files.map((f) => [f.name, f.isDirectory, f.size, f.modifiedTime, f.owner, f.group, f.permissions])).toEqual([
+          ['subdir', true, 4096, 1700000000000, 'root', 'root', 'rwxr-xr-x'],
+          ['a -> b: c.html', false, 1234, 1700000002000, 'www-data', 'domain users', 'rw-r--r--'],
+          ['link', false, 11, 1700000004000, 'root', 'root', 'rwxrwxrwx'],
+          ['two\nlines', false, 5, 1700000006000, 'root', 'root', 'rw-r--r--'],
+        ]);
+        expect(files[0]).toMatchObject({ path: '/var/www/subdir', connectionId: connection.id });
       });
 
-      it('should skip . and .. entries', async () => {
-        const lsOutput = [
-          'total 4',
-          'drwxr-xr-x 2 root root 4096 Jan  1 12:00 .',
-          'drwxr-xr-x 3 root root 4096 Jan  1 12:00 ..',
-          '-rw-r--r-- 1 root root  100 Jan  1 12:00 file.txt',
-        ].join('\n');
-        (connection as any)._client.exec.mockImplementation((_cmd: string, cb: any) => {
-          cb(null, createAutoStream({ stdout: lsOutput }));
-        });
-
-        const files = await connection.sudoListFiles('/root', 'pass');
-        expect(files).toHaveLength(1);
-        expect(files[0].name).toBe('file.txt');
+      it('builds the path of a file in the root folder with one slash', async () => {
+        answer('81a4 1 1 1 root:root ./x\n');
+        expect((await connection.sudoListFiles('/', 'pass'))[0].path).toBe('/x');
       });
     });
 
@@ -1301,7 +1319,7 @@ describe('SSHConnection - native search tool detection + runtime fallback', () =
   let connection: SSHConnection;
   let execCalls: string[];
   // Per-command canned response: a function of the command string.
-  let responder: (cmd: string) => { stdout?: string; stderr?: string; code?: number };
+  let responder: (cmd: string) => { stdout?: string; stderr?: string; code?: number; signal?: string; noise?: string; noMarker?: boolean };
 
   beforeEach(() => {
     const host = createMockHostConfig({ host: '10.0.0.2', port: 22, username: 'testuser' });
@@ -1314,13 +1332,14 @@ describe('SSHConnection - native search tool detection + runtime fallback', () =
 
     const makeStream = (cmd: string) => {
       const resp = responder(cmd);
-      const stdout = resp.stdout ?? '';
+      const stdout = (resp.noise ?? '') + (resp.noMarker ? '' : markedOutput(cmd, resp.stdout ?? ''));
       const stderr = resp.stderr ?? '';
       const code = resp.code ?? 0;
       const stream: any = {
+        end: jest.fn(),
         on: jest.fn(function (this: any, event: string, cb: (...a: any[]) => void) {
           if (event === 'data' && stdout) setTimeout(() => cb(Buffer.from(stdout)), 0);
-          if (event === 'close') setTimeout(() => cb(code), 2);
+          if (event === 'close') setTimeout(() => (resp.signal ? cb(null, resp.signal) : cb(code)), 2);
           return this;
         }),
         stderr: {
@@ -1336,8 +1355,9 @@ describe('SSHConnection - native search tool detection + runtime fallback', () =
     };
 
     const execSpy = jest.fn((cmd: string, cb: (...a: any[]) => void) => {
-      execCalls.push(cmd);
-      cb(null, makeStream(cmd));
+      const script = scriptOf(cmd);
+      execCalls.push(script);
+      cb(null, makeStream(script));
     });
     (connection as any)._client = { exec: execSpy, end: jest.fn(), destroy: jest.fn() };
     // Avoid real SFTP stat enrichment.
@@ -1355,7 +1375,7 @@ describe('SSHConnection - native search tool detection + runtime fallback', () =
   it('does not probe the server when nativeTools is off', async () => {
     await connection.searchFiles('/home', 'x', { searchContent: true, nativeTools: 'off' });
     expect(execCalls.some((c) => c.includes(PROBE))).toBe(false);
-    expect(execCalls[0]).toMatch(/^grep /);
+    expect(execCalls[0]).toContain('xargs -0 grep ');
   });
 
   it('probes once on auto and reuses the cached profile on the next search', async () => {
@@ -1383,7 +1403,7 @@ describe('SSHConnection - native search tool detection + runtime fallback', () =
       : { stdout: '/home/a.txt:7:hello\n' };
     const res = await connection.searchFiles('/home', 'hello', { searchContent: true, nativeTools: 'auto' });
     expect(res.length).toBe(1);
-    expect(execCalls.some((c) => c.startsWith('grep '))).toBe(true);
+    expect(execCalls.some((c) => c.includes('xargs -0 grep '))).toBe(true);
   });
 
   it('uses rg when detected, falls back to legacy grep on runtime failure, and degrades rg', async () => {
@@ -1395,7 +1415,7 @@ describe('SSHConnection - native search tool detection + runtime fallback', () =
     const res1 = await connection.searchFiles('/home', 'hit', { searchContent: true, nativeTools: 'auto' });
     expect(res1.length).toBe(1);
     expect(execCalls.some((c) => c.includes('/usr/bin/rg'))).toBe(true); // rg was tried
-    expect(execCalls.some((c) => c.startsWith('grep '))).toBe(true); // legacy retry ran
+    expect(execCalls.some((c) => c.includes('xargs -0 grep '))).toBe(true); // legacy retry ran
 
     const before = execCalls.length;
     await connection.searchFiles('/home', 'hit', { searchContent: true, nativeTools: 'auto' });
@@ -1411,10 +1431,153 @@ describe('SSHConnection - native search tool detection + runtime fallback', () =
     const res = await connection.searchFiles('/home', 'nomatch', { searchContent: true, nativeTools: 'auto' });
     expect(res).toEqual([]);
     // Only probe + rg — no legacy grep retry (would double server load for nothing).
-    expect(execCalls.some((c) => c.startsWith('grep '))).toBe(false);
+    expect(execCalls.some((c) => c.includes('xargs -0 grep '))).toBe(false);
+  });
+
+  const PROFILE = (extra = '') => ({ stdout: `rg=/usr/bin/rg\ngrepv=grep (GNU grep) 3.7\nxargsv=xargs (GNU findutils) 4.8\nos=Linux\nnproc=2\n${extra}` });
+
+  it('reads file names with colons, digits and spaces around them exactly', async () => {
+    responder = () => ({ stdout: '/srv/a:12:b.txt\x005:x:7:y\n/srv/ c \x006:z\n' });
+    const res = await connection.searchFiles('/srv', 'x', {});
+    expect(res.map((r) => [r.path, r.line, r.match])).toEqual([['/srv/ c ', 6, 'z'], ['/srv/a:12:b.txt', 5, 'x:7:y']]);
+  });
+
+  it('without a separator (busybox) splits at the line number, so a colon in a name is kept', async () => {
+    responder = () => ({ stdout: '/srv/a:b.txt:5:x:7:y\nBinary file matches: /srv/x\n' });
+    const res = await connection.searchFiles('/srv', 'x', {});
+    expect(res.map((r) => [r.path, r.line, r.match])).toEqual([['/srv/a:b.txt', 5, 'x:7:y']]);
+  });
+
+  it('an unreadable folder is reported, and is no reason to give up a tool', async () => {
+    responder = (cmd) => cmd.includes(PROBE) ? PROFILE()
+      : { stderr: "find: '/srv/secret': Permission denied\nfind: '/nope': No such file or directory\n" };
+    const onSkipped = jest.fn();
+    const res = await connection.searchFiles(['/srv', '/nope'], 'x', { nativeTools: 'auto', onSkipped });
+    expect(res).toEqual([]);
+    expect(onSkipped).toHaveBeenCalledWith({ missing: ['/nope'], unreadable: ['/srv/secret'] });
+    expect(execCalls).toHaveLength(2); // probe + one search
+    expect((connection as any)._remoteTools.rg).toBe('/usr/bin/rg');
+  });
+
+  it('an invalid regular expression is an error for the user and does not disable the tool', async () => {
+    responder = (cmd) => cmd.includes(PROBE) ? PROFILE()
+      : cmd.includes('/usr/bin/rg') ? { stderr: 'rg: regex parse error:\n    (a\n    ^\nerror: unclosed group\n' }
+      : { stderr: 'grep: Unmatched ( or \\(\n' };
+    await expect(connection.searchFiles('/srv', '(a', { regex: true, nativeTools: 'auto' }))
+      .rejects.toThrow(/regular expression.*Unmatched \(/);
+    expect((connection as any)._remoteTools.rg).toBe('/usr/bin/rg');
+    await expect(connection.searchFiles('/srv', 'a(?=b)', { regex: true })).rejects.toThrow(/regular expression.*\(\?=/);
+  });
+
+  it('a search tool that fails for another reason is an error too, not "no results"', async () => {
+    responder = () => ({ stderr: 'sh: xargs: not found\n' });
+    await expect(connection.searchFiles('/srv', 'x', {})).rejects.toThrow(/xargs: not found/);
+  });
+
+  it('giving up parallel grep does not make busybox grep a GNU grep', async () => {
+    (connection as any)._remoteTools = { os: 'linux', nproc: 2, grepFlavor: 'unknown', xargsFlavor: 'gnu', degraded: [] };
+    (connection as any)._markToolDegraded('xargs-grep');
+    expect((connection as any)._remoteTools).toMatchObject({ grepFlavor: 'unknown', xargsFlavor: 'other' });
+  });
+
+  it('text that the login script prints is no result, and does not hide the tools', async () => {
+    const noise = 'Welcome\n/etc/motd:1:needle\n';
+    responder = (cmd) => ({ noise, ...(cmd.includes(PROBE) ? PROFILE() : { stdout: '/srv/a\x005:needle\n' }) });
+    const res = await connection.searchFiles('/srv', 'needle', { nativeTools: 'auto' });
+    expect(res.map((r) => r.path)).toEqual(['/srv/a']);
+    expect((connection as any)._remoteTools.rg).toBe('/usr/bin/rg');
+    responder = () => ({ noise, stdout: '/srv/a\n' });
+    expect((await connection.searchFiles('/srv', 'a', { searchContent: false })).map((r) => r.path)).toEqual(['/srv/a']);
+  });
+
+  it('what the login script complains about is no failure of the search', async () => {
+    const onSkipped = jest.fn();
+    const stderr = 'grep: .env: No such file or directory\nSSHLITE_OUTPUT_START\n';
+    responder = (cmd) => cmd.includes(PROBE) ? PROFILE() : { stdout: '/srv/a\x005:x\n', stderr };
+    expect(await connection.searchFiles('/srv', 'x', { nativeTools: 'auto', onSkipped })).toHaveLength(1);
+    expect(onSkipped).not.toHaveBeenCalled();
+    expect(execCalls.pop()).toContain('echo SSHLITE_OUTPUT_START >&2');
+    responder = () => ({ stderr });
+    expect(await connection.searchFiles('/srv', 'x', { nativeTools: 'auto' })).toEqual([]);
+    expect((connection as any)._remoteTools.rg).toBe('/usr/bin/rg');
+    // what comes after the marker still counts
+    responder = () => ({ stderr: stderr + 'grep: out of memory\n' });
+    await expect(connection.searchFiles('/srv', 'x')).rejects.toThrow(/out of memory/);
+    // without the marker the search command never started, and the reason is shown
+    responder = () => ({ stderr: 'sh: Argument list too long\n', code: 126, noMarker: true });
+    await expect(connection.searchFiles('/srv', 'x')).rejects.toThrow(/did not run.*Argument list too long/);
+  });
+
+  it('the server index is used when only the login script complained', async () => {
+    (connection as any)._remoteTools = { os: 'linux', nproc: 1, grepFlavor: 'gnu', xargsFlavor: 'gnu', plocate: '/usr/bin/plocate', degraded: [] };
+    responder = () => ({ stderr: 'grep: .env: No such file or directory\nSSHLITE_OUTPUT_START\n' });
+    expect(await connection.searchIndexed('/srv', 'x')).toMatchObject({ results: [], tool: 'plocate' });
+  });
+
+  it('a file name may hold a line break', async () => {
+    responder = () => ({ stdout: '/srv/two\nlines\x005:needle\n/srv/x: binary file matches\n/srv/b\x001:needle\n' });
+    expect((await connection.searchFiles('/srv', 'needle', {})).map((r) => [r.path, r.line])).toEqual([['/srv/b', 1], ['/srv/two\nlines', 5]]);
+    responder = () => ({ stdout: '/srv/two\0lines\n/srv/b\n' });
+    expect((await connection.searchFiles('/srv', '', { searchContent: false })).map((r) => r.path)).toEqual(['/srv/b', '/srv/two\nlines']);
+  });
+
+  it('says so when a tool was killed after a part of the rows, but not when the limit ended it', async () => {
+    const onSkipped = jest.fn();
+    responder = () => ({ stdout: '/srv/a\x005:x\n', stderr: 'xargs: grep: terminated by signal 9\n' });
+    expect(await connection.searchFiles('/srv', 'x', { onSkipped })).toHaveLength(1);
+    expect(onSkipped).toHaveBeenCalledWith({ missing: [], unreadable: [], failed: expect.stringContaining('signal 9') });
+    onSkipped.mockClear();
+    expect(await connection.searchFiles('/srv', 'x', { onSkipped, maxResults: 1 })).toHaveLength(1);
+    expect(onSkipped).not.toHaveBeenCalled();
+    // the whole command was killed; with some login shells that is an exit code
+    for (const [end, name] of [[{ signal: 'KILL' }, 'KILL'], [{ code: 137 }, 'signal 9']] as const) {
+      onSkipped.mockClear();
+      responder = () => ({ stdout: '/srv/a\x005:x\n', ...end });
+      await connection.searchFiles('/srv', 'x', { onSkipped });
+      expect(onSkipped).toHaveBeenCalledWith({ missing: [], unreadable: [], failed: expect.stringContaining(name) });
+    }
+  });
+
+  describe('file details that never arrive', () => {
+    let abort: AbortController;
+    const search = () => connection.searchFiles('/srv', 'x', { signal: abort.signal });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+    beforeEach(() => {
+      abort = new AbortController();
+      responder = () => ({ stdout: '/srv/a\x005:x\n' });
+      (connection as any).getSFTP = jest.fn().mockResolvedValue({ stat: jest.fn() });
+    });
+
+    it.each([
+      ['the connection drops', () => (connection as any).setState(ConnectionState.Disconnected)],
+      ['the search is cancelled', () => abort.abort()],
+    ])('do not keep the search open when %s', async (_when, end) => {
+      let rows: unknown[] | undefined;
+      void search().then((r) => { rows = r; });
+      await settle();
+      expect(rows).toBeUndefined();
+      end();
+      await settle();
+      expect(rows).toHaveLength(1);
+    });
+
+    it('are given up after a time limit', async () => {
+      (SSHConnection as any).DETAILS_TIME_LIMIT_MS = 30;
+      try {
+        expect(await search()).toHaveLength(1);
+      } finally {
+        (SSHConnection as any).DETAILS_TIME_LIMIT_MS = 5000;
+      }
+    }, 3000);
   });
 
   describe('searchIndexed (opt-in plocate/locate)', () => {
+    it('lists a file once, also when the index and the search beside it both found it', async () => {
+      responder = (cmd) => cmd.includes(PROBE) ? { stdout: 'plocate=/usr/bin/plocate\nos=Linux\nnproc=2\n' }
+        : cmd.includes('stat -c') ? {} : { stdout: '/u/app\n/u/app\n' };
+      expect((await connection.searchIndexed('/u', 'app', {}))!.results).toHaveLength(1);
+    });
+
     it('returns null when the server has no index tool (caller falls back to live find)', async () => {
       responder = (cmd) => cmd.includes(PROBE) ? { stdout: 'grepv=grep (GNU grep) 3.7\nos=Linux\nnproc=1\n' } : { stdout: '' };
       const res = await connection.searchIndexed('/home/user', 'app', {});
@@ -1443,6 +1606,20 @@ describe('SSHConnection - native search tool detection + runtime fallback', () =
       expect(res!.results.map((r) => r.path).sort()).toEqual(['/home/user/app.ts', '/home/user/sub/app.js']);
       expect(typeof res!.dbMTimeMs).toBe('number');
     });
+
+    it('applies include, exclude and then the limit', async () => {
+      responder = (cmd) => cmd.includes(PROBE) ? { stdout: 'plocate=/usr/bin/plocate\nos=Linux\nnproc=2\n' }
+        : cmd.includes('stat -c') ? { stdout: '' }
+        : { stdout: ['x/node_modules/app.ts', 'app.js', 'app.ts', 'b/app.ts', 'c/app.ts'].map((f) => `/u/${f}\n`).join('') };
+      const res = await connection.searchIndexed('/u', 'app', { filePattern: '*.ts', excludePattern: 'node_modules', maxResults: 2 });
+      expect(res!.results.map((r) => r.path)).toEqual(['/u/app.ts', '/u/b/app.ts']);
+    });
+
+    it('returns null when the index cannot be read, so a live search runs', async () => {
+      responder = (cmd) => cmd.includes(PROBE) ? { stdout: 'plocate=/usr/bin/plocate\nos=Linux\nnproc=2\n' }
+        : { stderr: '/var/lib/plocate/plocate.db: No such file or directory\n' };
+      expect(await connection.searchIndexed('/u', 'app', {})).toBeNull();
+    });
   });
 });
 
@@ -1455,6 +1632,7 @@ describe('SSHConnection - execWithExitCode', () => {
     const { EventEmitter } = require('events');
     stream = new EventEmitter();
     stream.stderr = new EventEmitter();
+    stream.end = jest.fn();
     (connection as any).state = ConnectionState.Connected;
     (connection as any)._client = {};
     (connection as any)._execChannel = jest.fn().mockResolvedValue(stream);
@@ -1486,6 +1664,41 @@ describe('SSHConnection - execWithExitCode', () => {
     await new Promise((r) => setImmediate(r));
     stream.emit('close', null, 'KILL');
     expect((await p).code).toBe(255);
+  });
+
+  it('T3: a channel closed without exit code and without signal is a failure, not success', async () => {
+    (connection as any)._reportsResults = true; // an earlier command came with an exit code
+    const p = connection.execWithExitCode('rm -r /data');
+    await new Promise((r) => setImmediate(r));
+    stream.emit('data', Buffer.from('half'));
+    stream.emit('close', undefined);
+    const result = await p;
+    expect(result.code).toBe(255);
+    expect(result.stdout).toBe('half');
+    expect(result.stderr).toMatch(/closed the command without reporting a result/);
+  });
+
+  it('T3: exec() rejects when the connection is lost before the command finished', async () => {
+    const p = connection.exec('ls');
+    await new Promise((r) => setImmediate(r));
+    stream.emit('data', Buffer.from('half'));
+    (connection as any).state = ConnectionState.Disconnected;
+    stream.emit('close', null);
+    await expect(p).rejects.toThrow(/Connection lost to .* before the command finished/);
+  });
+
+  it('T6: closes the input of the command, so a command that reads it ends', async () => {
+    const first = connection.exec('cat');
+    await new Promise((r) => setImmediate(r));
+    expect(stream.end).toHaveBeenCalledTimes(1);
+    stream.emit('close', 0);
+    await first;
+    stream.removeAllListeners();
+    const second = connection.execWithExitCode('cat');
+    await new Promise((r) => setImmediate(r));
+    expect(stream.end).toHaveBeenCalledTimes(2);
+    stream.emit('close', 0);
+    await second;
   });
 
   it('exec() keeps tolerating non-zero exit with empty stderr (unchanged semantics)', async () => {

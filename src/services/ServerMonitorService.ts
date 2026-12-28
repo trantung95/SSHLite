@@ -1,6 +1,9 @@
+import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { SSHConnection } from '../connection/SSHConnection';
+import { ConnectionManager } from '../connection/ConnectionManager';
 import { TerminalService } from './TerminalService';
+import { quoteForAnyShell } from '../utils/remoteShell';
 import { assertCapability } from '../utils/capabilityGuard';
 
 /**
@@ -30,7 +33,7 @@ export interface ServerStatus {
   swapTotal: number;
   diskUsage: DiskUsage[];
   topProcesses: ProcessInfo[];
-  networkConnections: number;
+  networkConnections: number | null; // null = could not be measured
   zombieProcesses: number;
   zombieProcessList: ZombieProcessInfo[];
 }
@@ -44,16 +47,105 @@ interface DiskUsage {
   mountPoint: string;
 }
 
+/** null = the server's ps does not report this value (busybox has no CPU column) */
 interface ProcessInfo {
   pid: number;
   user: string;
-  cpu: number;
-  mem: number;
-  vsz: number;  // Virtual memory size in KB
-  rss: number;  // Resident set size in KB
+  cpu: number | null;
+  mem: number | null;
+  vsz: number | null;  // Virtual memory size in KB
+  rss: number | null;  // Resident set size in KB
   stat: string; // Process state
   time: string; // CPU time
   command: string;
+}
+
+const NOT_AVAILABLE = 'not available';
+
+const SORT_FLAGS = new Map([
+  ['cpu', '-%cpu'],
+  ['mem', '-%mem'],
+  ['vsz', '-vsz'],
+  ['rss', '-rss'],
+]);
+type SortKey = 'cpu' | 'mem' | 'vsz' | 'rss';
+
+const MAX_PROCESS_COUNT = 100;
+
+/** Rows the monitor's own shell, ps and head can take in the process list. */
+const OWN_PROCESS_ROWS = 6;
+const BUSYBOX_PS = 'ps -o pid,ppid,user,vsz,rss,time,stat,args';
+const OWN_COMMAND = /^(ps aux( --sort=\S+)?|ps -o pid,ppid,user,vsz,rss,time,stat,args|head -n \d+)$/;
+
+/** Only /dev filesystems; -P keeps one line per filesystem and -k one unit everywhere. */
+const DISK_SCRIPT = 'df -kP 2>/dev/null | grep "^/dev";';
+
+const LISTENERS_SCRIPT = `
+  N=$(ss -tuln 2>/dev/null || netstat -tuln 2>/dev/null);
+  if [ -n "$N" ]; then printf "%s\\n" "$N" | grep -cE "^(tcp|udp)"; fi;`;
+
+/** PID PPID USER STAT COMMAND of every zombie. The second form is for busybox. */
+const ZOMBIE_SCRIPT = `
+  { ps -eo pid,ppid,user,stat,comm 2>/dev/null || ps -o pid,ppid,user,stat,comm 2>/dev/null; } | awk '$4 ~ /Z/'`;
+
+/**
+ * Print a ps table with a header line, the most useful one this server has: sorted and
+ * cut (GNU), complete with CPU and memory (BSD/macOS), or without them (busybox).
+ * ps keeps the login's own locale ($L): in the C locale it prints non-English names as "???".
+ */
+function processListScript(sortBy: string, count: number): string {
+  return `
+    P=$(LC_ALL=$L ps aux --sort=${SORT_FLAGS.get(sortBy)} 2>/dev/null | head -n ${count + 1 + OWN_PROCESS_ROWS});
+    [ -n "$P" ] || P=$(LC_ALL=$L ps aux 2>/dev/null);
+    case "$P" in USER*%CPU*) ;; *) P=$(${BUSYBOX_PS} 2>/dev/null) || P=$(ps 2>/dev/null) ;; esac;
+    printf "%s\\n" "$P";`;
+}
+
+/**
+ * Command line that runs a script in sh whatever the login shell is (fish, csh...), with
+ * untranslated output. Script lines are joined with a space, so end statements with ";".
+ */
+function shCommand(script: string, ...args: string[]): string {
+  const line = `L=$LC_ALL; LC_ALL=C; export LC_ALL; ${script.trim().replace(/\s*\n\s*/g, ' ')}`;
+  return ['sh -c', ...[line, 'sh', ...args].map(quoteForAnyShell)].join(' ');
+}
+
+/**
+ * Same, for a script that starts its sections with: echo "===NAME$M===". The random
+ * part keeps the script's own text, visible in the process list, from being read as output.
+ */
+function sectionsCommand(script: string, nonce: string): string {
+  return shCommand(`M=:${nonce}; ${script}`);
+}
+
+function makeNonce(): string {
+  return crypto.randomBytes(12).toString('hex');
+}
+
+/** 1536 -> "1.5M" */
+function formatKb(kb: number): string {
+  const units = ['K', 'M', 'G', 'T', 'P'];
+  let i = 0;
+  while (kb >= 1024 && i < units.length - 1) {
+    kb /= 1024;
+    i++;
+  }
+  return `${kb < 10 && i > 0 ? kb.toFixed(1) : Math.round(kb)}${units[i]}`;
+}
+
+/** Share of CPU time spent waiting for disks between two "cpu ..." lines of /proc/stat. */
+function parseIoWait(output: string): number | null {
+  const samples = output.trim().split('\n').map(line => line.trim().split(/\s+/).slice(1, 9).map(Number));
+  if (samples.length < 2 || samples.some(v => v.length < 5 || v.some(isNaN))) {
+    return null;
+  }
+  const delta = samples[1].map((v, i) => v - samples[0][i]);
+  const total = delta.reduce((sum, v) => sum + v, 0);
+  return total > 0 ? Math.round((delta[4] / total) * 100) : null;
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
 /**
@@ -91,73 +183,90 @@ export class ServerMonitorService {
 
     try {
       // Run all diagnostics in one command for speed
-      const result = await connection.exec(`
-        echo "===UPTIME==="
-        uptime
-        echo "===MEMORY==="
-        free -h
-        echo "===DISK==="
-        df -h | grep -E '^/dev'
-        echo "===LOAD==="
-        cat /proc/loadavg
-        echo "===TOP_CPU==="
-        ps aux --sort=-%cpu | head -6
-        echo "===TOP_MEM==="
-        ps aux --sort=-%mem | head -6
-        echo "===CONNECTIONS==="
-        ss -tuln 2>/dev/null | wc -l || netstat -tuln 2>/dev/null | wc -l
-        echo "===ZOMBIES==="
-        ps aux | grep -c ' Z '
-      `);
+      const nonce = makeNonce();
+      const result = await connection.exec(sectionsCommand(`
+        echo "===UPTIME$M===";
+        uptime;
+        echo "===MEMORY$M===";
+        free -h;
+        echo "===DISK$M===";
+        ${DISK_SCRIPT}
+        echo "===TOP_CPU$M===";
+        ${processListScript('cpu', 5)}
+        echo "===TOP_MEM$M===";
+        ${processListScript('mem', 5)}
+        echo "===CONNECTIONS$M===";
+        ${LISTENERS_SCRIPT}
+        echo "===ZOMBIES$M===";
+        ${ZOMBIE_SCRIPT} | wc -l
+      `, nonce));
 
-      this.parseAndDisplayQuickStatus(result);
+      this.parseAndDisplayQuickStatus(result, nonce);
     } catch (error) {
       this.outputChannel.appendLine(`Error: ${(error as Error).message}`);
     }
   }
 
   /**
+   * Split the output of sectionsCommand(). Only a whole line with this call's nonce
+   * starts a section.
+   */
+  private splitSections(output: string, nonce: string): Array<{ name: string; content: string }> {
+    const sections: Array<{ name: string; lines: string[] }> = [];
+    for (const line of output.split('\n')) {
+      const marker = line.match(/^===(\w+):(\w+)===$/);
+      if (marker && marker[2] === nonce) {
+        sections.push({ name: marker[1], lines: [] });
+      } else {
+        sections[sections.length - 1]?.lines.push(line);
+      }
+    }
+    return sections.map(({ name, lines }) => ({ name, content: lines.join('\n').trim() }));
+  }
+
+  /**
    * Parse and display quick status results
    */
-  private parseAndDisplayQuickStatus(output: string): void {
-    const sections = output.split(/===(\w+)===/);
+  private parseAndDisplayQuickStatus(output: string, nonce: string): void {
+    const indent = (text: string) => (text || NOT_AVAILABLE).split('\n').map(l => `  ${l}`).join('\n');
 
-    for (let i = 1; i < sections.length; i += 2) {
-      const sectionName = sections[i];
-      const content = sections[i + 1]?.trim() || '';
-
-      switch (sectionName) {
+    for (const { name, content } of this.splitSections(output, nonce)) {
+      switch (name) {
         case 'UPTIME':
           this.outputChannel.appendLine(`\nUptime & Load:`);
-          this.outputChannel.appendLine(`  ${content}`);
+          this.outputChannel.appendLine(indent(content));
           break;
         case 'MEMORY':
-          this.outputChannel.appendLine(`\nMemory Usage:\n${content.split('\n').map(l => `  ${l}`).join('\n')}`);
+          this.outputChannel.appendLine(`\nMemory Usage:\n${indent(content)}`);
           break;
-        case 'DISK':
-          this.outputChannel.appendLine(`\nDisk Usage:\n${content.split('\n').map(l => `  ${l}`).join('\n')}`);
+        case 'DISK': {
+          const disks = this.parseDiskUsage(content)
+            .map(d => `${d.filesystem} ${d.size} ${d.used} ${d.available} ${d.percent}% ${d.mountPoint}`);
+          this.outputChannel.appendLine(`\nDisk Usage:\n${indent(disks.join('\n'))}`);
           break;
+        }
         case 'TOP_CPU': {
-          const cpuLines = content.split('\n').slice(0, 5)
-            .map(line => { const p = line.trim().split(/\s+/); return p.length > 10 ? `  ${p[1]} ${p[2]}% CPU - ${p.slice(10).join(' ').substring(0, 50)}` : null; })
-            .filter(Boolean);
-          this.outputChannel.appendLine(`\nTop CPU Processes:\n${cpuLines.join('\n')}`);
+          const cpuLines = this.topProcesses(this.parseProcessList(content), 'cpu', 5, nonce)
+            .filter(p => p.cpu !== null)
+            .map(p => `${p.pid} ${p.cpu}% CPU - ${p.command.substring(0, 50)}`);
+          this.outputChannel.appendLine(`\nTop CPU Processes:\n${indent(cpuLines.join('\n'))}`);
           break;
         }
         case 'TOP_MEM': {
-          const memLines = content.split('\n').slice(0, 5)
-            .map(line => { const p = line.trim().split(/\s+/); return p.length > 10 ? `  ${p[1]} ${p[3]}% MEM - ${p.slice(10).join(' ').substring(0, 50)}` : null; })
-            .filter(Boolean);
-          this.outputChannel.appendLine(`\nTop Memory Processes:\n${memLines.join('\n')}`);
+          const memLines = this.topProcesses(this.parseProcessList(content), 'mem', 5, nonce).map(p => {
+            const kb = p.rss ?? p.vsz;
+            const mem = p.mem !== null ? `${p.mem}%` : kb !== null ? formatKb(kb) : NOT_AVAILABLE;
+            return `${p.pid} ${mem} MEM - ${p.command.substring(0, 50)}`;
+          });
+          this.outputChannel.appendLine(`\nTop Memory Processes:\n${indent(memLines.join('\n'))}`);
           break;
         }
         case 'CONNECTIONS':
-          this.outputChannel.appendLine(`\nNetwork Connections: ${content}`);
+          this.outputChannel.appendLine(`\nNetwork Connections: ${content || NOT_AVAILABLE}`);
           break;
         case 'ZOMBIES':
-          const zombies = parseInt(content, 10) - 1; // subtract grep itself
-          if (zombies > 0) {
-            this.outputChannel.appendLine(`\nZombie Processes: ${zombies}`);
+          if (parseInt(content, 10) > 0) {
+            this.outputChannel.appendLine(`\nZombie Processes: ${content}`);
           }
           break;
       }
@@ -175,42 +284,59 @@ export class ServerMonitorService {
     this.outputChannel.appendLine('='.repeat(60));
 
     const issues: string[] = [];
+    const notChecked: string[] = [];
 
     try {
       // Check load average
       this.outputChannel.appendLine('\nChecking load average...');
-      const loadResult = await connection.exec('cat /proc/loadavg && nproc');
+      const loadResult = await connection.exec(shCommand(`
+        cat /proc/loadavg 2>/dev/null || uptime 2>/dev/null;
+        nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null
+      `));
       const lines = loadResult.trim().split('\n');
-      const loadParts = lines[0].split(' ');
-      const cpuCount = parseInt(lines[1], 10) || 1;
+      const loadParts = (lines[0].match(/load averages?:\s*(.*)/i)?.[1] ?? lines[0]).split(/[\s,]+/);
+      const cpuCount = parseInt(lines[1], 10);
       const load1 = parseFloat(loadParts[0]);
       const load5 = parseFloat(loadParts[1]);
 
-      if (load1 > cpuCount * 2) {
-        issues.push(`HIGH LOAD: ${load1.toFixed(2)} (${cpuCount} CPUs) - System overloaded`);
-      } else if (load1 > cpuCount) {
-        issues.push(`MODERATE LOAD: ${load1.toFixed(2)} (${cpuCount} CPUs) - System busy`);
+      if (isNaN(load1) || isNaN(load5) || isNaN(cpuCount)) {
+        notChecked.push('load average');
+        this.outputChannel.appendLine(isNaN(load1) || isNaN(load5)
+          ? `  Load: ${NOT_AVAILABLE}`
+          : `  Load: ${load1.toFixed(2)} / ${load5.toFixed(2)} (number of CPUs ${NOT_AVAILABLE})`);
+      } else {
+        if (load1 > cpuCount * 2) {
+          issues.push(`HIGH LOAD: ${load1.toFixed(2)} (${cpuCount} CPUs) - System overloaded`);
+        } else if (load1 > cpuCount) {
+          issues.push(`MODERATE LOAD: ${load1.toFixed(2)} (${cpuCount} CPUs) - System busy`);
+        }
+        this.outputChannel.appendLine(`  Load: ${load1.toFixed(2)} / ${load5.toFixed(2)} (${cpuCount} CPUs)`);
       }
-      this.outputChannel.appendLine(`  Load: ${load1.toFixed(2)} / ${load5.toFixed(2)} (${cpuCount} CPUs)`);
 
       // Check memory
       this.outputChannel.appendLine('\nChecking memory...');
-      const memResult = await connection.exec("free -m | grep -E '^(Mem|Swap):'");
+      const memResult = await connection.exec(shCommand('free -m 2>/dev/null'));
       const memLines = memResult.trim().split('\n');
+      const availableColumn = memLines[0].trim().split(/\s+/).indexOf('available') + 1;
+      let memTotalKb = 0;
+      let memAvailable = NaN;
 
       for (const line of memLines) {
         const parts = line.split(/\s+/);
         if (parts[0] === 'Mem:') {
           const total = parseInt(parts[1], 10);
           const used = parseInt(parts[2], 10);
-          const available = parseInt(parts[6], 10);
+          memTotalKb = total * 1024;
+          memAvailable = availableColumn > 0 ? parseInt(parts[availableColumn], 10) : NaN;
           const usedPercent = ((used / total) * 100).toFixed(1);
-          const availPercent = ((available / total) * 100).toFixed(1);
+          const availPercent = ((memAvailable / total) * 100).toFixed(1);
 
-          this.outputChannel.appendLine(`  RAM: ${used}MB / ${total}MB (${usedPercent}% used, ${availPercent}% available)`);
+          this.outputChannel.appendLine(
+            `  RAM: ${used}MB / ${total}MB (${usedPercent}% used, ${isNaN(memAvailable) ? `free share ${NOT_AVAILABLE}` : `${availPercent}% available`})`
+          );
 
-          if (available < total * 0.1) {
-            issues.push(`LOW MEMORY: Only ${available}MB available (${availPercent}%)`);
+          if (memAvailable < total * 0.1) {
+            issues.push(`LOW MEMORY: Only ${memAvailable}MB available (${availPercent}%)`);
           }
         } else if (parts[0] === 'Swap:') {
           const swapTotal = parseInt(parts[1], 10);
@@ -223,67 +349,86 @@ export class ServerMonitorService {
         }
       }
 
+      if (isNaN(memAvailable)) {
+        notChecked.push('available memory');
+        if (memTotalKb === 0) {
+          this.outputChannel.appendLine(`  RAM: ${NOT_AVAILABLE}`);
+        }
+      }
+
       // Check disk I/O wait
       this.outputChannel.appendLine('\nChecking I/O wait...');
-      const ioResult = await connection.exec("vmstat 1 2 | tail -1 | awk '{print $16}'");
-      const ioWait = parseInt(ioResult.trim(), 10);
-      this.outputChannel.appendLine(`  I/O Wait: ${ioWait}%`);
+      const ioResult = await connection.exec(shCommand(
+        'if [ -r /proc/stat ]; then head -n 1 /proc/stat; sleep 1; head -n 1 /proc/stat; fi'
+      ));
+      const ioWait = parseIoWait(ioResult);
+      this.outputChannel.appendLine(`  I/O Wait: ${ioWait === null ? NOT_AVAILABLE : `${ioWait}%`}`);
 
-      if (ioWait > 20) {
+      if (ioWait === null) {
+        notChecked.push('I/O wait');
+      } else if (ioWait > 20) {
         issues.push(`HIGH I/O WAIT: ${ioWait}% - Disk bottleneck`);
       }
 
       // Check disk space
       this.outputChannel.appendLine('\nChecking disk space...');
-      const diskResult = await connection.exec("df -h | grep -E '^/dev' | awk '{print $5, $6}'");
-      const diskLines = diskResult.trim().split('\n');
+      const disks = this.parseDiskUsage(await connection.exec(shCommand(DISK_SCRIPT)));
+      if (disks.length === 0) {
+        notChecked.push('disk space');
+        this.outputChannel.appendLine(`  ${NOT_AVAILABLE}`);
+      }
 
-      for (const line of diskLines) {
-        const [percent, mount] = line.split(' ');
-        const usage = parseInt(percent, 10);
-        this.outputChannel.appendLine(`  ${mount}: ${percent}`);
+      for (const disk of disks) {
+        this.outputChannel.appendLine(`  ${disk.mountPoint}: ${disk.percent}%`);
 
-        if (usage > 90) {
-          issues.push(`DISK FULL: ${mount} at ${percent}`);
+        if (disk.percent > 90) {
+          issues.push(`DISK FULL: ${disk.mountPoint} at ${disk.percent}%`);
         }
       }
 
       // Check for CPU-hungry processes
       this.outputChannel.appendLine('\nChecking CPU-hungry processes...');
-      const cpuProcs = await connection.exec("ps aux --sort=-%cpu | head -4 | tail -3");
+      const nonce = makeNonce();
+      const cpuProcs = await connection.exec(sectionsCommand(processListScript('cpu', 3), nonce));
       const cpuOutputLines: string[] = [];
-      for (const line of cpuProcs.trim().split('\n')) {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length > 10) {
-          const cpu = parseFloat(parts[2]);
-          if (cpu > 50) {
-            issues.push(`HIGH CPU PROCESS: ${parts.slice(10).join(' ').substring(0, 40)} (${cpu}%)`);
+      for (const proc of this.topProcesses(this.parseProcessList(cpuProcs), 'cpu', 3, nonce)) {
+        if (proc.cpu !== null) {
+          if (proc.cpu > 50) {
+            issues.push(`HIGH CPU PROCESS: ${proc.command.substring(0, 40)} (${proc.cpu}%)`);
           }
-          cpuOutputLines.push(`  ${parts[2]}% - ${parts.slice(10).join(' ').substring(0, 50)}`);
+          cpuOutputLines.push(`  ${proc.cpu}% - ${proc.command.substring(0, 50)}`);
         }
       }
-      if (cpuOutputLines.length > 0) this.outputChannel.appendLine(cpuOutputLines.join('\n'));
+      if (cpuOutputLines.length === 0) {
+        notChecked.push('CPU use per process');
+        cpuOutputLines.push(`  ${NOT_AVAILABLE}`);
+      }
+      this.outputChannel.appendLine(cpuOutputLines.join('\n'));
 
       // Check for memory-hungry processes
       this.outputChannel.appendLine('\nChecking memory-hungry processes...');
-      const memProcs = await connection.exec("ps aux --sort=-%mem | head -4 | tail -3");
+      const memProcs = await connection.exec(sectionsCommand(processListScript('mem', 3), nonce));
       const memOutputLines: string[] = [];
-      for (const line of memProcs.trim().split('\n')) {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length > 10) {
-          const mem = parseFloat(parts[3]);
-          if (mem > 30) {
-            issues.push(`HIGH MEM PROCESS: ${parts.slice(10).join(' ').substring(0, 40)} (${mem}%)`);
+      const memList = this.parseProcessList(memProcs);
+      this.fillMemoryPercent(memList, memTotalKb);
+      for (const proc of this.topProcesses(memList, 'mem', 3, nonce)) {
+        if (proc.mem !== null) {
+          if (proc.mem > 30) {
+            issues.push(`HIGH MEM PROCESS: ${proc.command.substring(0, 40)} (${proc.mem}%)`);
           }
-          memOutputLines.push(`  ${parts[3]}% - ${parts.slice(10).join(' ').substring(0, 50)}`);
+          memOutputLines.push(`  ${proc.mem}% - ${proc.command.substring(0, 50)}`);
         }
       }
-      if (memOutputLines.length > 0) this.outputChannel.appendLine(memOutputLines.join('\n'));
+      if (memOutputLines.length === 0) {
+        notChecked.push('memory use per process');
+        memOutputLines.push(`  ${NOT_AVAILABLE}`);
+      }
+      this.outputChannel.appendLine(memOutputLines.join('\n'));
 
       // Check network
       this.outputChannel.appendLine('\nChecking network connections...');
-      const netResult = await connection.exec("ss -s 2>/dev/null || netstat -s 2>/dev/null | head -5");
-      this.outputChannel.appendLine(`  ${netResult.split('\n')[0]}`);
+      const netResult = await connection.exec(shCommand('ss -s 2>/dev/null || netstat -s 2>/dev/null | head -5'));
+      this.outputChannel.appendLine(`  ${netResult.split('\n')[0] || NOT_AVAILABLE}`);
 
       // Summary
       this.outputChannel.appendLine(`\n${'='.repeat(60)}`);
@@ -291,11 +436,16 @@ export class ServerMonitorService {
       this.outputChannel.appendLine('='.repeat(60));
 
       if (issues.length === 0) {
-        this.outputChannel.appendLine('  No obvious issues found. Server appears healthy.');
+        this.outputChannel.appendLine(notChecked.length === 0
+          ? '  No obvious issues found. Server appears healthy.'
+          : '  No issues found by the checks that could run.');
       } else {
         issues.forEach((issue, i) => {
           this.outputChannel.appendLine(`  ${i + 1}. ${issue}`);
         });
+      }
+      if (notChecked.length > 0) {
+        this.outputChannel.appendLine(`  Could not be checked on this server: ${notChecked.join(', ')}.`);
       }
     } catch (error) {
       this.outputChannel.appendLine(`Error during diagnosis: ${(error as Error).message}`);
@@ -313,7 +463,7 @@ export class ServerMonitorService {
     this.outputChannel.appendLine('='.repeat(60));
 
     try {
-      const result = await connection.exec(`top -b -n ${seconds} -d 1 | head -50`);
+      const result = await connection.exec(shCommand(`top -b -n ${seconds} -d 1 | head -50`));
       this.outputChannel.appendLine(result);
     } catch (error) {
       this.outputChannel.appendLine(`Error: ${(error as Error).message}`);
@@ -330,17 +480,23 @@ export class ServerMonitorService {
     this.outputChannel.appendLine(`Service Check: ${serviceName} on ${connection.host.name}`);
     this.outputChannel.appendLine('='.repeat(60));
 
+    const name = serviceName.trim();
+    if (!/^[\w@.:\\*?[\]][\w@.:\\*?[\]-]*$/.test(name)) {
+      this.outputChannel.appendLine(`"${serviceName}" is not a service name. Enter one name such as nginx or ssh.`);
+      return;
+    }
+
     try {
       // Try systemctl first, then fall back to service command
-      const result = await connection.exec(`
-        if command -v systemctl &>/dev/null; then
-          systemctl status ${serviceName} 2>&1 | head -20
-        elif command -v service &>/dev/null; then
-          service ${serviceName} status 2>&1
+      const result = await connection.exec(shCommand(`
+        if command -v systemctl >/dev/null 2>&1; then
+          systemctl status "$1" 2>&1 | head -20;
+        elif command -v service >/dev/null 2>&1; then
+          service "$1" status 2>&1;
         else
-          echo "Cannot determine service manager"
+          echo "Cannot determine service manager";
         fi
-      `);
+      `, name));
       this.outputChannel.appendLine(result);
     } catch (error) {
       this.outputChannel.appendLine(`Error: ${(error as Error).message}`);
@@ -358,13 +514,13 @@ export class ServerMonitorService {
     this.outputChannel.appendLine('='.repeat(60));
 
     try {
-      const result = await connection.exec(`
-        if command -v systemctl &>/dev/null; then
-          systemctl list-units --type=service --state=running --no-pager | head -30
+      const result = await connection.exec(shCommand(`
+        if command -v systemctl >/dev/null 2>&1; then
+          systemctl list-units --type=service --state=running --no-pager | head -30;
         else
-          service --status-all 2>/dev/null | grep '+' | head -30
+          service --status-all 2>/dev/null | grep '+' | head -30;
         fi
-      `);
+      `));
       this.outputChannel.appendLine(result);
     } catch (error) {
       this.outputChannel.appendLine(`Error: ${(error as Error).message}`);
@@ -382,17 +538,17 @@ export class ServerMonitorService {
     this.outputChannel.appendLine('='.repeat(60));
 
     try {
-      const result = await connection.exec(`
-        if command -v journalctl &>/dev/null; then
-          journalctl -n 50 --no-pager 2>/dev/null
+      const result = await connection.exec(shCommand(`
+        if command -v journalctl >/dev/null 2>&1; then
+          journalctl -n 50 --no-pager 2>/dev/null;
         elif [ -f /var/log/syslog ]; then
-          tail -50 /var/log/syslog
+          tail -50 /var/log/syslog;
         elif [ -f /var/log/messages ]; then
-          tail -50 /var/log/messages
+          tail -50 /var/log/messages;
         else
-          echo "No standard log file found"
+          echo "No standard log file found";
         fi
-      `);
+      `));
       this.outputChannel.appendLine(result);
     } catch (error) {
       this.outputChannel.appendLine(`Error: ${(error as Error).message}`);
@@ -410,19 +566,19 @@ export class ServerMonitorService {
     this.outputChannel.appendLine('='.repeat(60));
 
     try {
-      const result = await connection.exec(`
-        echo "=== INTERFACES ==="
-        ip addr 2>/dev/null || ifconfig
-        echo ""
-        echo "=== LISTENING PORTS ==="
-        ss -tuln 2>/dev/null || netstat -tuln
-        echo ""
-        echo "=== ROUTING TABLE ==="
-        ip route 2>/dev/null || route -n
-        echo ""
-        echo "=== DNS ==="
+      const result = await connection.exec(shCommand(`
+        echo "=== INTERFACES ===";
+        ip addr 2>/dev/null || ifconfig;
+        echo "";
+        echo "=== LISTENING PORTS ===";
+        ss -tuln 2>/dev/null || netstat -tuln;
+        echo "";
+        echo "=== ROUTING TABLE ===";
+        ip route 2>/dev/null || route -n;
+        echo "";
+        echo "=== DNS ===";
         cat /etc/resolv.conf | grep -v '^#'
-      `);
+      `));
       this.outputChannel.appendLine(result);
     } catch (error) {
       this.outputChannel.appendLine(`Error: ${(error as Error).message}`);
@@ -443,21 +599,22 @@ export class ServerMonitorService {
       const terminal = await terminalService.createTerminal(connection);
 
       // Fallback chain: htop -> top -> watch-based monitoring script
-      // The script is formatted as a single line with proper semicolons
+      // The script is formatted as a single line with proper semicolons.
+      // It is typed into the login shell, which can be fish or csh, so sh runs it.
       const fallbackScript =
-        'if command -v htop &>/dev/null; then htop; ' +
-        'elif command -v top &>/dev/null; then top; ' +
+        'if command -v htop >/dev/null 2>&1; then htop; ' +
+        'elif command -v top >/dev/null 2>&1; then top; ' +
         'else echo "Neither htop nor top found. Using basic monitoring..."; echo "Press Ctrl+C to exit"; ' +
         'while true; do clear; echo "=== Server Monitor ($(date)) ==="; echo ""; ' +
         'echo "=== UPTIME ==="; uptime 2>/dev/null || echo "N/A"; echo ""; ' +
         'echo "=== MEMORY ==="; free -h 2>/dev/null || cat /proc/meminfo 2>/dev/null | head -5; echo ""; ' +
         'echo "=== DISK ==="; df -h 2>/dev/null | grep -E "^/dev|Filesystem"; echo ""; ' +
-        'echo "=== TOP PROCESSES (CPU) ==="; ps aux --sort=-%cpu 2>/dev/null | head -6 || ps aux | head -6; echo ""; ' +
+        'echo "=== TOP PROCESSES (CPU) ==="; { ps aux --sort=-%cpu 2>/dev/null || ps aux; } | head -6; echo ""; ' +
         'echo "[Refreshing in 2s... Press Ctrl+C to exit]"; sleep 2; done; fi';
 
       // Small delay to ensure shell is ready
       setTimeout(() => {
-        terminal.sendText(fallbackScript);
+        terminal.sendText(`sh -c ${quoteForAnyShell(fallbackScript)}`);
       }, 500);
 
       vscode.window.setStatusBarMessage(
@@ -484,6 +641,9 @@ export class ServerMonitorService {
       }
     );
 
+    // A reconnect replaces the connection object: always use the current one of this id.
+    const currentConnection = () => ConnectionManager.getInstance().getConnection(connection.id) ?? connection;
+
     // Track if panel is disposed
     let isDisposed = false;
     let currentSortBy = 'cpu';
@@ -509,7 +669,7 @@ export class ServerMonitorService {
           panel.webview.postMessage({ command: 'refreshing', isRefreshing: true });
         }
 
-        const status = await this.fetchServerStatus(connection, currentSortBy, processCount);
+        const status = await this.fetchServerStatus(currentConnection(), currentSortBy, processCount);
 
         if (!isDisposed) {
           panel.webview.postMessage({
@@ -552,20 +712,25 @@ export class ServerMonitorService {
         // Reset countdown after manual refresh
         scheduleAutoRefresh();
       } else if (message.command === 'openTerminal') {
-        await this.watchLiveTerminal(connection);
-      } else if (message.command === 'setSortBy') {
+        await this.watchLiveTerminal(currentConnection());
+      } else if (message.command === 'setSortBy' && SORT_FLAGS.has(message.sortBy)) {
         currentSortBy = message.sortBy;
         await refreshStatus(true);
         scheduleAutoRefresh();
       } else if (message.command === 'setAutoRefresh') {
-        autoRefreshEnabled = message.enabled;
-        autoRefreshInterval = message.interval || autoRefreshInterval;
+        autoRefreshEnabled = message.enabled === true;
+        if (Number.isInteger(message.interval) && message.interval >= 5 && message.interval <= 3600) {
+          autoRefreshInterval = message.interval;
+        }
         if (autoRefreshEnabled) {
           scheduleAutoRefresh();
         } else if (autoRefreshTimer) {
           clearTimeout(autoRefreshTimer);
         }
-      } else if (message.command === 'setProcessCount') {
+      } else if (
+        message.command === 'setProcessCount' &&
+        Number.isInteger(message.count) && message.count >= 1 && message.count <= MAX_PROCESS_COUNT
+      ) {
         processCount = message.count;
         await refreshStatus(true);
         scheduleAutoRefresh();
@@ -584,42 +749,57 @@ export class ServerMonitorService {
    */
   private async fetchServerStatus(connection: SSHConnection, sortBy: string = 'cpu', processCount: number = 10): Promise<ServerStatus> {
     assertCapability(connection, 'supportsExec');
-    // Map sort options to ps sort flags
-    const sortMap: { [key: string]: string } = {
-      'cpu': '-%cpu',
-      'mem': '-%mem',
-      'vsz': '-vsz',
-      'rss': '-rss',
-    };
-    const sortFlag = sortMap[sortBy] || '-%cpu';
+    const nonce = makeNonce();
+    const result = await connection.exec(sectionsCommand(`
+      echo "===HOSTNAME$M===";
+      hostname;
+      echo "===UPTIME$M===";
+      uptime;
+      echo "===LOADAVG$M===";
+      cat /proc/loadavg;
+      echo "===MEMORY$M===";
+      free -b 2>/dev/null || vm_stat 2>/dev/null;
+      echo "===DISK$M===";
+      ${DISK_SCRIPT}
+      echo "===TOP_PROCS$M===";
+      ${processListScript(sortBy, processCount)}
+      echo "===CONNECTIONS$M===";
+      ${LISTENERS_SCRIPT}
+      echo "===ZOMBIE_LIST$M===";
+      ${ZOMBIE_SCRIPT} | head -10
+    `, nonce));
 
-    const result = await connection.exec(`
-      echo "===HOSTNAME==="
-      hostname
-      echo "===UPTIME==="
-      uptime
-      echo "===LOADAVG==="
-      cat /proc/loadavg
-      echo "===MEMORY==="
-      free -b 2>/dev/null || vm_stat 2>/dev/null
-      echo "===DISK==="
-      df -h | grep -E '^/dev'
-      echo "===TOP_PROCS==="
-      ps aux --sort=${sortFlag} 2>/dev/null | head -${processCount + 1} || ps aux | head -${processCount + 1}
-      echo "===CONNECTIONS==="
-      ss -tuln 2>/dev/null | wc -l || netstat -tuln 2>/dev/null | wc -l
-      echo "===ZOMBIE_LIST==="
-      ps -eo pid,ppid,user,stat,comm 2>/dev/null | awk '$4 ~ /Z/' | head -10 || echo ""
-    `);
+    const status = this.parseServerStatus(result, nonce);
+    status.topProcesses = this.topProcesses(status.topProcesses, sortBy as SortKey, processCount, nonce);
+    return status;
+  }
 
-    return this.parseServerStatus(result);
+  /**
+   * The first processes by CPU or memory, without the ones the monitor started itself.
+   * Without the wanted column (no CPU use on busybox) they are ordered by memory.
+   */
+  private topProcesses(procs: ProcessInfo[], sortBy: SortKey, count: number, nonce: string): ProcessInfo[] {
+    const keys: SortKey[] = [sortBy, 'rss', 'vsz'];
+    const key = keys.find(k => procs.some(p => p[k] !== null)) ?? sortBy;
+    return procs
+      .filter(p => !p.command.includes(nonce) && !OWN_COMMAND.test(p.command))
+      .sort((a, b) => (b[key] ?? 0) - (a[key] ?? 0))
+      .slice(0, count);
+  }
+
+  /** busybox ps reports the memory size of a process, but not its share of the total. */
+  private fillMemoryPercent(procs: ProcessInfo[], totalKb: number): void {
+    for (const proc of procs) {
+      if (proc.mem === null && proc.rss !== null && totalKb > 0) {
+        proc.mem = Math.round((proc.rss / totalKb) * 1000) / 10;
+      }
+    }
   }
 
   /**
    * Parse server status from command output
    */
-  private parseServerStatus(output: string): ServerStatus {
-    const sections = output.split(/===(\w+)===/);
+  private parseServerStatus(output: string, nonce: string): ServerStatus {
     const status: ServerStatus = {
       timestamp: new Date().toLocaleString(),
       hostname: '',
@@ -633,16 +813,13 @@ export class ServerMonitorService {
       swapTotal: 0,
       diskUsage: [],
       topProcesses: [],
-      networkConnections: 0,
+      networkConnections: null,
       zombieProcesses: 0,
       zombieProcessList: [],
     };
 
-    for (let i = 1; i < sections.length; i += 2) {
-      const sectionName = sections[i];
-      const content = sections[i + 1]?.trim() || '';
-
-      switch (sectionName) {
+    for (const { name, content } of this.splitSections(output, nonce)) {
+      switch (name) {
         case 'HOSTNAME':
           status.hostname = content;
           break;
@@ -678,7 +855,7 @@ export class ServerMonitorService {
           }
           break;
         case 'CONNECTIONS':
-          status.networkConnections = parseInt(content, 10) || 0;
+          status.networkConnections = content ? parseInt(content, 10) : null;
           break;
         case 'ZOMBIE_LIST':
           status.zombieProcessList = this.parseZombieList(content);
@@ -686,6 +863,7 @@ export class ServerMonitorService {
           break;
       }
     }
+    this.fillMemoryPercent(status.topProcesses, status.memoryTotal / 1024);
 
     return status;
   }
@@ -735,22 +913,22 @@ export class ServerMonitorService {
   }
 
   /**
-   * Parse disk usage from df output
+   * Parse disk usage from df -kP output. The mount point is the rest of the line and can contain spaces.
    */
   private parseDiskUsage(content: string): DiskUsage[] {
     const disks: DiskUsage[] = [];
-    const lines = content.split('\n');
+    const size = (value: string) => (/^\d+$/.test(value) ? formatKb(parseInt(value, 10)) : value);
 
-    for (const line of lines) {
-      const parts = line.trim().split(/\s+/);
-      if (parts.length >= 6 && parts[0].startsWith('/dev')) {
+    for (const line of content.split('\n')) {
+      const m = line.match(/^(\/dev\S*)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)%\s+(\/.*)$/);
+      if (m) {
         disks.push({
-          filesystem: parts[0],
-          size: parts[1],
-          used: parts[2],
-          available: parts[3],
-          percent: parseInt(parts[4], 10) || 0,
-          mountPoint: parts[5],
+          filesystem: m[1],
+          size: size(m[2]),
+          used: size(m[3]),
+          available: size(m[4]),
+          percent: parseInt(m[5], 10),
+          mountPoint: m[6],
         });
       }
     }
@@ -759,27 +937,49 @@ export class ServerMonitorService {
   }
 
   /**
-   * Parse process list from ps aux output
-   * Format: USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND
+   * Parse a ps table by its header line, for example
+   * USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND, or on busybox
+   * PID PPID USER VSZ RSS TIME STAT COMMAND. The command is always last.
    */
   private parseProcessList(content: string): ProcessInfo[] {
     const procs: ProcessInfo[] = [];
-    const lines = content.split('\n').slice(1); // Skip header
+    const lines = content.split('\n');
+    const columns = lines[0].trim().split(/\s+/);
+    const number = (value: string | undefined) => {
+      const n = parseFloat((value ?? '').replace(',', '.'));
+      return isNaN(n) ? null : n;
+    };
+    // busybox shortens sizes: 12m, 1.5g
+    const kb = (value: string | undefined) => {
+      const m = value?.match(/^([\d.]+)([mgt]?)$/i);
+      return m ? Math.round(parseFloat(m[1]) * 1024 ** ' mgt'.indexOf(m[2].toLowerCase() || ' ')) : null;
+    };
 
-    for (const line of lines) {
-      const parts = line.trim().split(/\s+/);
-      // ps aux format: USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND...
-      if (parts.length >= 11) {
+    for (const line of lines.slice(1)) {
+      const row = new Map<string, string>();
+      let rest = line.trim();
+      for (const column of columns.slice(0, -1)) {
+        // busybox prints some states with a space inside: "S <", "S N"
+        const value = rest.match(column === 'STAT' ? /^(\S+(?: [<N](?=\s))?)\s+/ : /^(\S+)\s+/);
+        if (!value) {
+          rest = '';
+          break;
+        }
+        row.set(column, value[1]);
+        rest = rest.slice(value[0].length);
+      }
+      const pid = parseInt(row.get('PID') ?? '', 10);
+      if (rest && !isNaN(pid)) {
         procs.push({
-          pid: parseInt(parts[1], 10) || 0,
-          user: parts[0],
-          cpu: parseFloat(parts[2]) || 0,
-          mem: parseFloat(parts[3]) || 0,
-          vsz: parseInt(parts[4], 10) || 0,
-          rss: parseInt(parts[5], 10) || 0,
-          stat: parts[7],
-          time: parts[9],
-          command: parts.slice(10).join(' '),
+          pid,
+          user: row.get('USER') ?? '',
+          cpu: number(row.get('%CPU')),
+          mem: number(row.get('%MEM')),
+          vsz: kb(row.get('VSZ')),
+          rss: kb(row.get('RSS')),
+          stat: row.get('STAT') ?? '',
+          time: row.get('TIME') ?? '',
+          command: rest,
         });
       }
     }
@@ -797,10 +997,12 @@ export class ServerMonitorService {
     autoRefreshInterval: number = 60,
     autoRefreshEnabled: boolean = true
   ): string {
+    const nonce = makeNonce();
     return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
   <style>
     body {
       font-family: var(--vscode-font-family);
@@ -999,14 +1201,14 @@ export class ServerMonitorService {
 <body>
   <div class="header">
     <div>
-      <h1>📊 <span id="hostName">${hostName}</span></h1>
+      <h1>📊 <span id="hostName">${escapeHtml(hostName)}</span></h1>
       <div class="timestamp">Last updated: <span id="timestamp">Loading...</span> <span class="refreshing-indicator" id="refreshingIndicator"><span class="spinner">⟳</span> Updating...</span></div>
     </div>
     <div class="header-actions">
       <span class="countdown" id="countdown"></span>
-      <button onclick="toggleAutoRefresh()" id="pauseBtn" class="secondary">${autoRefreshEnabled ? '⏸ Pause' : '▶ Resume'}</button>
-      <button onclick="refresh()" id="refreshBtn">↻ Refresh</button>
-      <button class="secondary" onclick="openTerminal()">▶ Live Terminal (htop)</button>
+      <button id="pauseBtn" class="secondary">${autoRefreshEnabled ? '⏸ Pause' : '▶ Resume'}</button>
+      <button id="refreshBtn">↻ Refresh</button>
+      <button class="secondary" id="terminalBtn">▶ Live Terminal (htop)</button>
     </div>
   </div>
 
@@ -1065,7 +1267,7 @@ export class ServerMonitorService {
       ⚡ Top Processes
       <span style="margin-left: auto; display: flex; align-items: center; gap: 8px;">
         <span class="sort-label">Show:</span>
-        <select id="processCountSelect" onchange="changeProcessCount(this.value)">
+        <select id="processCountSelect">
           <option value="5">5</option>
           <option value="10" selected>10</option>
           <option value="15">15</option>
@@ -1073,7 +1275,7 @@ export class ServerMonitorService {
           <option value="50">50</option>
         </select>
         <span class="sort-label">Sort by:</span>
-        <select id="sortSelect" onchange="changeSortBy(this.value)">
+        <select id="sortSelect">
           <option value="cpu" ${sortBy === 'cpu' ? 'selected' : ''}>CPU %</option>
           <option value="mem" ${sortBy === 'mem' ? 'selected' : ''}>Memory %</option>
           <option value="vsz" ${sortBy === 'vsz' ? 'selected' : ''}>Virtual Size</option>
@@ -1086,10 +1288,10 @@ export class ServerMonitorService {
         <tr>
           <th>PID</th>
           <th>User</th>
-          <th class="sortable" onclick="changeSortBy('cpu')">CPU</th>
-          <th class="sortable" onclick="changeSortBy('mem')">MEM</th>
-          <th class="sortable" onclick="changeSortBy('vsz')">VSZ</th>
-          <th class="sortable" onclick="changeSortBy('rss')">RSS</th>
+          <th class="sortable" data-sort="cpu">CPU</th>
+          <th class="sortable" data-sort="mem">MEM</th>
+          <th class="sortable" data-sort="vsz">VSZ</th>
+          <th class="sortable" data-sort="rss">RSS</th>
           <th>State</th>
           <th>Time</th>
           <th>Command</th>
@@ -1103,7 +1305,7 @@ export class ServerMonitorService {
     <p>💡 <strong>LITE Mode:</strong> Click "Refresh" to update. For continuous monitoring, use "Live Terminal" to open htop.</p>
   </div>
 
-  <script>
+  <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     let autoRefreshInterval = ${autoRefreshInterval};
     let countdownValue = autoRefreshInterval;
@@ -1111,6 +1313,15 @@ export class ServerMonitorService {
     let countdownInterval = null;
     let currentSortBy = '${sortBy}';
     let processCount = 10;
+
+    // Everything the server reports is text, never HTML
+    function esc(value) {
+      return String(value).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+    }
+
+    function percentText(value) {
+      return value === null ? 'N/A' : value.toFixed(1) + '%';
+    }
 
     function formatBytes(bytes) {
       if (bytes === 0) return '0 B';
@@ -1121,6 +1332,7 @@ export class ServerMonitorService {
     }
 
     function formatKB(kb) {
+      if (kb === null) return 'N/A';
       if (kb < 1024) return kb + ' KB';
       if (kb < 1024 * 1024) return (kb / 1024).toFixed(1) + ' MB';
       return (kb / (1024 * 1024)).toFixed(1) + ' GB';
@@ -1202,9 +1414,10 @@ export class ServerMonitorService {
       document.getElementById('loadSub').textContent = status.loadAverage || '-';
 
       // Memory
-      document.getElementById('memValue').textContent = status.memoryPercent + '%';
-      document.getElementById('memValue').style.color = getStatusColor(status.memoryPercent);
-      document.getElementById('memSub').textContent = formatBytes(status.memoryUsed) + ' / ' + formatBytes(status.memoryTotal);
+      const memKnown = status.memoryTotal > 0;
+      document.getElementById('memValue').textContent = memKnown ? status.memoryPercent + '%' : 'N/A';
+      document.getElementById('memValue').style.color = memKnown ? getStatusColor(status.memoryPercent) : '';
+      document.getElementById('memSub').textContent = memKnown ? formatBytes(status.memoryUsed) + ' / ' + formatBytes(status.memoryTotal) : '-';
 
       // Swap
       const swapPercent = status.swapTotal > 0 ? Math.round((status.swapUsed / status.swapTotal) * 100) : 0;
@@ -1213,7 +1426,7 @@ export class ServerMonitorService {
       document.getElementById('swapSub').textContent = formatBytes(status.swapUsed) + ' / ' + formatBytes(status.swapTotal);
 
       // Connections
-      document.getElementById('connValue').textContent = status.networkConnections;
+      document.getElementById('connValue').textContent = status.networkConnections === null ? 'N/A' : status.networkConnections;
 
       // Zombie processes
       const zombieSection = document.getElementById('zombieSection');
@@ -1224,7 +1437,7 @@ export class ServerMonitorService {
 
         const zombieBody = document.getElementById('zombieTableBody');
         zombieBody.innerHTML = (status.zombieProcessList || []).map(z =>
-          '<tr><td>' + z.pid + '</td><td>' + z.ppid + '</td><td>' + z.user + '</td><td>' + z.state + '</td><td>' + z.command + '</td></tr>'
+          '<tr><td>' + esc(z.pid) + '</td><td>' + esc(z.ppid) + '</td><td>' + esc(z.user) + '</td><td>' + esc(z.state) + '</td><td>' + esc(z.command) + '</td></tr>'
         ).join('');
       } else {
         zombieSection.classList.add('hidden');
@@ -1234,28 +1447,28 @@ export class ServerMonitorService {
       const diskBody = document.getElementById('diskTableBody');
       diskBody.innerHTML = (status.diskUsage || []).map(d =>
         '<tr>' +
-        '<td>' + d.mountPoint + '</td>' +
-        '<td>' + d.size + '</td>' +
-        '<td>' + d.used + ' / ' + d.available + '</td>' +
-        '<td><div class="progress-bar"><div class="progress-fill" style="width: ' + d.percent + '%; background: ' + getStatusColor(d.percent) + '"></div></div><span>' + d.percent + '%</span></td>' +
+        '<td>' + esc(d.mountPoint) + '</td>' +
+        '<td>' + esc(d.size) + '</td>' +
+        '<td>' + esc(d.used) + ' / ' + esc(d.available) + '</td>' +
+        '<td><div class="progress-bar"><div class="progress-fill" style="width: ' + esc(d.percent) + '%; background: ' + getStatusColor(d.percent) + '"></div></div><span>' + esc(d.percent) + '%</span></td>' +
         '</tr>'
-      ).join('');
+      ).join('') || '<tr><td colspan="4">Not available</td></tr>';
 
       // Processes
       const procBody = document.getElementById('processTableBody');
       procBody.innerHTML = (status.topProcesses || []).map(p =>
         '<tr>' +
-        '<td>' + p.pid + '</td>' +
-        '<td>' + p.user + '</td>' +
-        '<td>' + p.cpu.toFixed(1) + '%</td>' +
-        '<td>' + p.mem.toFixed(1) + '%</td>' +
+        '<td>' + esc(p.pid) + '</td>' +
+        '<td>' + esc(p.user) + '</td>' +
+        '<td>' + percentText(p.cpu) + '</td>' +
+        '<td>' + percentText(p.mem) + '</td>' +
         '<td>' + formatKB(p.vsz) + '</td>' +
         '<td>' + formatKB(p.rss) + '</td>' +
-        '<td>' + (p.stat || '-') + '</td>' +
-        '<td>' + (p.time || '-') + '</td>' +
-        '<td class="cmd">' + p.command + '</td>' +
+        '<td>' + esc(p.stat || '-') + '</td>' +
+        '<td>' + esc(p.time || '-') + '</td>' +
+        '<td class="cmd">' + esc(p.command) + '</td>' +
         '</tr>'
-      ).join('');
+      ).join('') || '<tr><td colspan="9">Not available</td></tr>';
 
       // Reset countdown
       startCountdown();
@@ -1274,6 +1487,13 @@ export class ServerMonitorService {
         btn.innerHTML = '↻ Refresh';
       }
     }
+
+    document.getElementById('pauseBtn').addEventListener('click', toggleAutoRefresh);
+    document.getElementById('refreshBtn').addEventListener('click', refresh);
+    document.getElementById('terminalBtn').addEventListener('click', openTerminal);
+    document.getElementById('processCountSelect').addEventListener('change', e => changeProcessCount(e.target.value));
+    document.getElementById('sortSelect').addEventListener('change', e => changeSortBy(e.target.value));
+    document.querySelectorAll('th[data-sort]').forEach(th => th.addEventListener('click', () => changeSortBy(th.dataset.sort)));
 
     // Handle messages from extension
     window.addEventListener('message', event => {

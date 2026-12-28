@@ -122,7 +122,7 @@ File opened → size > progressiveDownloadThreshold (1MB)?
 
 | Setting | Type | Default | Min/Max | Description |
 |---------|------|---------|---------|-------------|
-| `sshLite.searchMaxResults` | `number` | `2000` | `1` | Max search results. Higher = slower on large dirs |
+| `sshLite.searchMaxResults` | `number` | `2000` | `0` | Max search results, 0 = unlimited. Higher = slower on large dirs |
 | `sshLite.filterMaxResults` | `number` | `1000` | `1` | Max file filter results |
 | `sshLite.searchParallelProcesses` | `number` | `5` | `1`/`50` | Default parallel search workers per folder. Each server can override this inline in the search panel. Workers process file batches concurrently for faster results. Auto-throttled when user has active non-search operations, and divided equally among concurrent searches |
 | `sshLite.searchUseDefaultExcludes` | `boolean` | `true` | — | Auto-exclude common directories from search (`.git`, `node_modules`, `.svn`, `.hg`, `CVS`, `.DS_Store`, `bower_components`, `*.code-search`). Matches VS Code's default search behavior |
@@ -152,7 +152,7 @@ File opened → size > progressiveDownloadThreshold (1MB)?
 
 | Setting | Type | Default | Min | Description |
 |---------|------|---------|-----|-------------|
-| `sshLite.tempFileRetentionHours` | `number` | `504` | `0` | Auto-delete temp files older than N hours. Default: 504 = 21 days. **0 = disabled** |
+| `sshLite.tempFileRetentionHours` | `number` | `504` | `0` | Auto-delete temp files older than N hours. Default: 504 = 21 days. **0 = disabled**. Edits that are not on the server, and files whose record was lost, are kept |
 | `sshLite.diffTempRetentionHours` | `number` | `24` | -- | Auto-delete orphaned `sshlite-diff-*` temp directories (from "Diff with Local") older than N hours. Swept by `HousekeepingService` at activation and on FileService's hourly cleanup timer. The "Diff with Local" feature already removes its own temp dir when the diff tab closes; this is the safety net for any left behind |
 | `sshLite.auditLogPath` | `string` | `""` | — | Custom local audit log path. Empty uses `<workspace>/.vscode/ssh-lite-audit.json` for a local `file:` workspace, or `~/.ssh-lite/audit.json` for Remote-SSH, virtual, and no-workspace windows |
 

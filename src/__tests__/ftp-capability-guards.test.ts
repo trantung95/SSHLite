@@ -122,10 +122,9 @@ describe('FTP no-crash capability guards', () => {
         buildUri(ENV_SCHEME, '127.0.0.1:21:u', 'env.txt')
       );
       expect(env).toMatch(/not available over FTP/i);
-      const cron = await new RemoteCronDocumentProvider().provideTextDocumentContent(
+      await expect(new RemoteCronDocumentProvider().load(
         buildUri(CRON_SCHEME, '127.0.0.1:21:u', 'crontab.cron')
-      );
-      expect(cron).toMatch(/not available over FTP/i);
+      )).rejects.toThrow(/not available over FTP/i);
     } finally {
       spy.mockRestore();
     }

@@ -1,9 +1,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { spawn } from 'child_process';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { utils } from 'ssh2';
 import { SSHConnection } from '../connection/SSHConnection';
 import { assertCapability } from '../utils/capabilityGuard';
+import { infoLog } from '../utils/diagnosticLog';
+import { quoteForAnyShell, shCommand } from '../utils/remoteShell';
 
 export interface KeyGenOptions {
   type: 'ed25519' | 'rsa';
@@ -11,11 +15,50 @@ export interface KeyGenOptions {
   comment: string;
   passphrase: string;
   outFile: string;
+  /** Replace existing key files. Without it an existing file is an error. */
+  overwrite?: boolean;
 }
 
 export interface KeyGenResult {
   privateKeyPath: string;
   publicKeyPath: string;
+  /** Set when other users of this computer may be able to read the private key. */
+  warning?: string;
+}
+
+const PUBLIC_KEY_LINE =
+  /^(ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[ \t]+([A-Za-z0-9+/]+={0,2})(?:[ \t].*)?$/;
+
+/** The key line of a .pub file. The errors never contain the file's text: it may be a private key. */
+function parsePublicKeyFile(contents: string, filePath: string): string {
+  const text = contents.replace(/^\uFEFF/, '').trim();
+  const name = path.basename(filePath);
+  if (!text) {
+    throw new Error('Public key file is empty');
+  }
+  if (/PRIVATE KEY|^PuTTY-User-Key-File/m.test(text)) {
+    throw new Error(`${name} is a private key. It was not sent. Select the public key instead, usually the file with the same name ending in .pub.`);
+  }
+  const match = PUBLIC_KEY_LINE.exec(text);
+  if (match) {
+    // The key data starts with its own type: 4 bytes length, then the name.
+    const data = Buffer.from(match[2], 'base64');
+    const type = Buffer.from(match[1]);
+    // An ed25519 key is then 4 bytes length and exactly 32 bytes; no server accepts another size.
+    const complete = match[1] !== 'ssh-ed25519' || (data.length === 4 + type.length + 4 + 32 && data.readUInt32BE(4 + type.length) === 32);
+    if (complete && data.length > 4 + type.length && data.readUInt32BE(0) === type.length && data.subarray(4, 4 + type.length).equals(type)) {
+      return text;
+    }
+  }
+  throw new Error(`${name} is not an OpenSSH public key. Select a file with one line such as "ssh-ed25519 AAAA... name".`);
+}
+
+const MAX_KEY_ATTEMPTS = 10;
+
+/** True when the private key can be read back and belongs to the public key. */
+function isUsablePair(pair: { private: string; public: string }, passphrase: string): boolean {
+  const key = utils.parseKey(pair.private, passphrase || undefined);
+  return !(key instanceof Error) && key.getPublicSSH().equals(Buffer.from(pair.public.split(' ')[1] ?? '', 'base64'));
 }
 
 /**
@@ -34,33 +77,84 @@ export class SshKeyService {
   }
 
   /**
-   * Generate a new SSH keypair using the local `ssh-keygen` binary.
+   * Generate a new SSH keypair. Not with ssh-keygen: it only takes the passphrase as an
+   * argument, which every user of this computer can see in the process list.
    */
   async generateKey(options: KeyGenOptions): Promise<KeyGenResult> {
-    const args: string[] = ['-t', options.type];
-    if (options.type === 'rsa' && options.bits) {
-      args.push('-b', String(options.bits));
+    const privateKeyPath = options.outFile;
+    const publicKeyPath = options.outFile + '.pub';
+    if (options.passphrase && options.passphrase.length < 5) {
+      throw new Error('The passphrase is too short (minimum five characters)');
     }
-    args.push('-f', options.outFile);
-    args.push('-C', options.comment || '');
-    args.push('-N', options.passphrase || '');
+    if (!options.overwrite) {
+      const existing = [privateKeyPath, publicKeyPath].find((p) => fs.existsSync(p));
+      if (existing) {
+        throw new Error(`${existing} already exists`);
+      }
+    }
 
-    return new Promise((resolve, reject) => {
-      const proc = spawn('ssh-keygen', args, { windowsHide: true });
-      let stderr = '';
-      proc.stderr?.on('data', (d) => { stderr += d.toString(); });
-      proc.on('error', (err) => reject(new Error(`ssh-keygen failed to start: ${err.message}`)));
-      proc.on('close', (code) => {
-        if (code !== 0) {
-          reject(new Error(`ssh-keygen exited ${code}: ${stderr.trim()}`));
-          return;
-        }
-        resolve({
-          privateKeyPath: options.outFile,
-          publicKeyPath: options.outFile + '.pub',
-        });
-      });
+    const keyOptions = {
+      comment: options.comment || '',
+      ...(options.passphrase ? { passphrase: options.passphrase, cipher: 'aes256-ctr', rounds: 16 } : {}),
+    };
+    const makePair = (): Promise<{ private: string; public: string }> => new Promise((resolve, reject) => {
+      const done = (err: Error | null, keys: { private: string; public: string }): void => (err ? reject(err) : resolve(keys));
+      if (options.type === 'rsa') {
+        utils.generateKeyPair('rsa', { bits: options.bits ?? 3072, ...keyOptions }, done);
+      } else {
+        utils.generateKeyPair('ed25519', keyOptions, done);
+      }
     });
+    // ssh2 drops the zero byte that about 1 in 256 ed25519 public keys start with. No program
+    // accepts such a pair, so it must not be written, least of all over a working key.
+    let pair = await makePair();
+    for (let attempt = 1; !isUsablePair(pair, options.passphrase); attempt++) {
+      infoLog('ssh-key', 'unusable-pair', { type: options.type, attempt });
+      if (attempt >= MAX_KEY_ATTEMPTS) {
+        throw new Error(`No usable key could be generated in ${MAX_KEY_ATTEMPTS} attempts. Nothing was written. Please try again.`);
+      }
+      pair = await makePair();
+    }
+
+    // Written next to the target and renamed, so a failure cannot destroy the key being replaced.
+    const temp = `${privateKeyPath}.${process.pid}.tmp`;
+    let warning: string | undefined;
+    try {
+      fs.writeFileSync(temp, '', { mode: 0o600, flag: 'wx' });
+      warning = await this.restrictToCurrentUser(temp);
+      fs.writeFileSync(temp, pair.private.trimEnd() + '\n');
+      fs.renameSync(temp, privateKeyPath);
+    } catch (err) {
+      fs.rmSync(temp, { force: true });
+      throw err;
+    }
+    fs.writeFileSync(publicKeyPath, pair.public.trim() + '\n', { mode: 0o644 });
+    infoLog('ssh-key', 'generated', { type: options.type, overwrite: !!options.overwrite, restricted: !warning });
+    return { privateKeyPath, publicKeyPath, warning };
+  }
+
+  /** Windows ignores the file mode; ssh refuses a private key that other users can read. */
+  private async restrictToCurrentUser(file: string): Promise<string | undefined> {
+    if (process.platform !== 'win32') {
+      return undefined;
+    }
+    try {
+      const run = promisify(execFile);
+      const system32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+      const whoami = await run(path.join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { windowsHide: true });
+      const sid = /S-1-[\d-]+/.exec(whoami.stdout)?.[0];
+      if (!sid) {
+        throw new Error('current user not found');
+      }
+      // The user, SYSTEM and Administrators, as ssh-keygen sets it.
+      await run(path.join(system32, 'icacls.exe'), [
+        file, '/inheritance:r', '/grant:r', `*${sid}:F`, '*S-1-5-18:F', '*S-1-5-32-544:F',
+      ], { windowsHide: true });
+      return undefined;
+    } catch (err) {
+      infoLog('ssh-key', 'restrict-failed', { error: (err as Error).message });
+      return 'Other users of this computer may be able to read the private key: its access rights could not be limited to your account.';
+    }
   }
 
   /**
@@ -71,15 +165,9 @@ export class SshKeyService {
   }
 
   /**
-   * Escape a path/string for safe use in single-quoted shell strings.
-   */
-  private esc(p: string): string {
-    return p.replace(/'/g, "'\\''");
-  }
-
-  /**
    * Append a public key file to the remote ~/.ssh/authorized_keys.
-   * Creates ~/.ssh with mode 700 and authorized_keys with mode 600 when needed.
+   * Creates ~/.ssh (mode 700) and authorized_keys (mode 600) when missing; an existing file is
+   * only appended to, so its content, mode, owner and a symlink stay as they are.
    * Skips if the exact key line already exists.
    */
   async pushPublicKey(connection: SSHConnection, localPubKeyPath: string): Promise<{ added: boolean; reason?: string }> {
@@ -87,36 +175,39 @@ export class SshKeyService {
     if (!fs.existsSync(localPubKeyPath)) {
       throw new Error(`Public key not found: ${localPubKeyPath}`);
     }
-    const pubContent = fs.readFileSync(localPubKeyPath, 'utf8').trim();
-    if (!pubContent) {
-      throw new Error('Public key file is empty');
-    }
+    const keyLine = parsePublicKeyFile(fs.readFileSync(localPubKeyPath, 'utf8'), localPubKeyPath);
+    const fallbackHome = quoteForAnyShell(`/home/${connection.host.username}`);
 
-    const homeRaw = (await connection.exec('echo $HOME')).trim();
-    const home = homeRaw || (connection.host.username ? `/home/${connection.host.username}` : '');
-    if (!home) {
-      throw new Error('Cannot resolve remote home directory (empty $HOME and no username)');
-    }
-    const sshDir = `${home}/.ssh`;
-    const authFile = `${sshDir}/authorized_keys`;
-    const escSshDir = this.esc(sshDir);
-    const escAuthFile = this.esc(authFile);
+    // The key travels in the command, not over SFTP: a public key is no secret, and SFTP does not
+    // work on servers whose login script prints text.
+    const res = await connection.execWithExitCode(shCommand([
+      `k=${quoteForAnyShell(keyLine)}`,
+      `umask 077; h=$HOME; [ -n "$h" ] || h=${fallbackHome}; d=$h/.ssh; f=$d/authorized_keys`,
+      `has_key() { sed 's/^[[:space:]]*//;s/[[:space:]]*$//' "$f" | grep -qxF -e "$k"; }`,
+      '[ -d "$d" ] || mkdir -p "$d" || exit 1',
+      'if [ -e "$f" ]; then ' +
+        '[ -r "$f" ] || { echo "$f cannot be read" >&2; exit 1; }; ' +
+        'if has_key; then echo SSHLITE_KEY_PRESENT; exit 0; fi; ' +
+        // Without a final line break the new key would become part of the last one.
+        'if [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f" || exit 1; fi; fi',
+      `printf '%s\\n' "$k" >> "$f" || exit 1`,
+      // The SSH server ignores the file when others can write to it.
+      'chmod go-w "$d" "$f" 2>/dev/null',
+      'has_key && echo SSHLITE_KEY_ADDED',
+    ].join('; ')));
 
-    await connection.exec(`mkdir -p '${escSshDir}' && chmod 700 '${escSshDir}'`);
-
-    let existing = '';
-    try {
-      existing = await connection.exec(`cat '${escAuthFile}' 2>/dev/null || true`);
-    } catch {
-      existing = '';
-    }
-
-    if (existing.split('\n').some((line) => line.trim() === pubContent)) {
+    const added = res.stdout.includes('SSHLITE_KEY_ADDED');
+    const present = res.stdout.includes('SSHLITE_KEY_PRESENT');
+    infoLog('ssh-key', 'push', { host: connection.host.name, added, present, code: res.code });
+    if (present) {
       return { added: false, reason: 'Key already present in authorized_keys' };
     }
-
-    const escLine = this.esc(pubContent);
-    await connection.exec(`printf '%s\\n' '${escLine}' >> '${escAuthFile}' && chmod 600 '${escAuthFile}'`);
+    if (!added) {
+      throw new Error(
+        `the key could not be confirmed in authorized_keys of ${connection.host.username}@${connection.host.name}: ` +
+        (res.stderr.trim() || `the connection was lost or the command failed (exit code ${res.code})`)
+      );
+    }
     return { added: true };
   }
 }

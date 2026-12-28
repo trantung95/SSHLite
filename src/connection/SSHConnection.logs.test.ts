@@ -51,6 +51,7 @@ jest.mock('../services/CredentialService', () => ({
       getCredentialSecret: jest.fn().mockResolvedValue(undefined),
       listCredentials: jest.fn().mockReturnValue([]),
       deleteAll: jest.fn(),
+      forgetRejectedPassword: jest.fn().mockResolvedValue(false),
     }),
   },
 }));

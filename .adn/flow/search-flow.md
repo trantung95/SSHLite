@@ -59,7 +59,7 @@ SearchPanel.performSearch()
     │   │   │   ├─ DIR item → listEntries(path) → batch files (32KB) + add subdirs
     │   │   │   └─ FILES item → searchFiles(filePaths[], query)
     │   │   ├─ Filter system dirs if root / + searchExcludeSystemDirs
-    │   │   └─ Fallback: if listEntries fails → grep -r on that dir
+    │   │   └─ Fallback: if listEntries fails → one recursive command for that dir
     │   │
     │   ├─ Single search (fallback when parallelProcesses = 1):
     │   │   └─ searchFiles(path, query, options)

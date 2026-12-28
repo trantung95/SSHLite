@@ -7,7 +7,8 @@
 
 /**
  * Parse host info from an SSH temp file path.
- * Path format: {tempDir}/{hostHash}/[SSH] filename
+ * Path format: {tempDir}/{hostHash}/{folder}/[prefix] filename, where the prefix can be
+ * switched off; early versions: {tempDir}/{hostHash}/[SSH] filename
  *
  * @param filePath - The file path to parse
  * @param sshTempDir - The SSH temp directory root
@@ -17,19 +18,22 @@ export function parseHostInfoFromPath(
   filePath: string,
   sshTempDir: string
 ): { hostHash: string; fileName: string } | null {
-  if (!filePath.includes(sshTempDir) && !filePath.includes('ssh-lite')) {
+  // The drive letter may be written in another case
+  const lowerPath = filePath.toLowerCase();
+  const root = [sshTempDir.toLowerCase(), 'ssh-lite'].find((r) => lowerPath.includes(r));
+  if (!root) {
     return null;
   }
 
   // Split by forward or back slashes to handle both Unix and Windows
-  const pathParts = filePath.split(/[/\\]/);
-  const sshIndex = pathParts.findIndex((p) => p.includes('[SSH]'));
-  if (sshIndex > 0) {
-    const hostHash = pathParts[sshIndex - 1];
-    const fileName = pathParts[sshIndex].replace('[SSH] ', '');
-    return { hostHash, fileName };
+  const pathParts = filePath.slice(lowerPath.indexOf(root) + root.length).split(/[/\\]/).filter(Boolean);
+  const [hostHash] = pathParts;
+  const name = pathParts[pathParts.length - 1];
+  const fileName = name?.replace(/^\[[^\]]*\] /, '');
+  if (!/^[0-9a-f]+$/.test(hostHash ?? '') || pathParts.length < 2 || (pathParts.length === 2 && fileName === name)) {
+    return null;
   }
-  return null;
+  return { hostHash, fileName };
 }
 
 /**

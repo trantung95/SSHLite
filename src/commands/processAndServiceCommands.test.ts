@@ -67,6 +67,16 @@ describe('showRemoteProcesses', () => {
     expect(vscode.window.showInformationMessage).toHaveBeenCalled();
   });
 
+  it('does not claim an order by CPU when the server does not report it (busybox)', async () => {
+    const conn = makeConn();
+    for (const [cpuKnown, expected] of [[true, 'top 1 by CPU'], [false, 'not sorted by CPU']] as const) {
+      mockListProcesses.mockResolvedValueOnce([{ ...makeProcess(), cpuKnown }]);
+      await vscode.commands.executeCommand('sshLite.showRemoteProcesses', conn as any);
+      const options = (vscode.window.showQuickPick as jest.Mock).mock.calls.pop()[1];
+      expect(options.placeHolder).toContain(expected);
+    }
+  });
+
   it('returns early when user cancels process QuickPick', async () => {
     const conn = makeConn();
     mockGetAllConnections.mockReturnValue([conn]);

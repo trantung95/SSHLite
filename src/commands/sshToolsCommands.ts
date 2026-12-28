@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { SSHConnection } from '../connection/SSHConnection';
 import { hasCapability } from '../utils/capabilityGuard';
+import { infoLog } from '../utils/diagnosticLog';
 import {
   RemoteEnvDocumentProvider, RemoteCronDocumentProvider,
 } from '../providers/VirtualDocProviders';
@@ -31,43 +32,61 @@ export function getConnectedConnections(): SSHConnection[] {
     .filter((c) => c.state === 'connected' && hasCapability(c, 'supportsExec'));
 }
 
+function isUsable(c: SSHConnection | undefined): c is SSHConnection {
+  return !!c && c.state === 'connected' && typeof c.exec === 'function' && hasCapability(c, 'supportsExec');
+}
+
 /**
- * Coerce a command argument into a live SSHConnection. VS Code passes whatever
+ * Coerce a command argument into live SSHConnections. VS Code passes whatever
  * the invocation context provides: an SSHConnection (rare), or - when the
  * command runs from a context menu - a tree item. A host row is a
- * `ServerTreeItem` (has `.hosts`: host configs with `.id`); a credential row is
- * a `ConnectionTreeItem` (has `.connection`). Duck-typed so this module does not
- * depend on the tree-provider classes (avoids an import cycle).
+ * `ServerTreeItem` (has `.hosts`: host configs with `.id`); an account row has
+ * `.hostConfig`; a connection row is a `ConnectionTreeItem` (has `.connection`).
+ * Duck-typed so this module does not depend on the tree-provider classes (avoids
+ * an import cycle). undefined = no server was clicked; [] = the clicked server has
+ * no usable connection.
  */
-function resolvePreselect(arg: unknown): SSHConnection | undefined {
+function resolvePreselect(arg: unknown): SSHConnection[] | undefined {
   if (!arg || typeof arg !== 'object') { return undefined; }
   const a = arg as Record<string, unknown>;
 
   // Already an SSHConnection (has exec() + a host config).
-  if (typeof a.exec === 'function' && a.host) { return arg as unknown as SSHConnection; }
+  if (typeof a.exec === 'function' && a.host) { return [arg as unknown as SSHConnection]; }
 
   // ConnectionTreeItem: carries the live connection directly.
-  const conn = a.connection as Record<string, unknown> | undefined;
-  if (conn && typeof conn.exec === 'function') { return conn as unknown as SSHConnection; }
-
-  // ServerTreeItem: resolve the first connected user under this host.
-  if (Array.isArray(a.hosts)) {
-    const mgr = ConnectionManager.getInstance();
-    for (const h of a.hosts) {
-      const id = (h as Record<string, unknown> | null)?.id;
-      if (typeof id === 'string') {
-        const c = mgr.getConnection(id);
-        if (c) { return c; }
-      }
-    }
+  if (a.connection) {
+    const conn = a.connection as SSHConnection;
+    return isUsable(conn) ? [conn] : [];
   }
-  return undefined;
+
+  // ServerTreeItem / account row: every connected account of this host.
+  const hosts = Array.isArray(a.hosts) ? a.hosts : a.hostConfig ? [a.hostConfig] : undefined;
+  if (!hosts) { return undefined; }
+  const mgr = ConnectionManager.getInstance();
+  const found = new Set<SSHConnection>();
+  for (const h of hosts) {
+    const id = (h as Record<string, unknown> | null)?.id;
+    const c = typeof id === 'string' ? mgr.getConnection(id) : undefined;
+    if (isUsable(c)) { found.add(c); }
+  }
+  return [...found];
+}
+
+function rowName(arg: unknown): string {
+  const a = arg as { label?: unknown; hosts?: { name?: string }[]; hostConfig?: { name?: string }; connection?: SSHConnection };
+  return a.hosts?.[0]?.name ?? a.hostConfig?.name ?? a.connection?.host?.name ?? (typeof a.label === 'string' ? a.label : 'this server');
 }
 
 export async function pickConnection(prompt: string, preselect?: unknown): Promise<SSHConnection | undefined> {
   const resolved = resolvePreselect(preselect);
-  if (resolved) { return resolved; }
-  const conns = getConnectedConnections();
+  if (resolved && resolved.length === 0) {
+    // Never fall back to another server: the user clicked this one.
+    const name = rowName(preselect);
+    infoLog('ssh-tools', 'row-not-connected', { name });
+    vscode.window.showInformationMessage(`There is no active SSH connection to ${name}. Connect to it first, then try again.`);
+    return undefined;
+  }
+  const conns = resolved ?? getConnectedConnections();
   if (conns.length === 0) {
     vscode.window.showInformationMessage('No active SSH connections.');
     return undefined;

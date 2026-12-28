@@ -50,6 +50,7 @@ export function setupCredentialServiceMock(): void {
       }
     ),
     deleteAll: jest.fn(),
+    forgetRejectedPassword: jest.fn().mockResolvedValue(false),
     listCredentials: jest.fn().mockReturnValue([]),
     updateCredentialPassword: jest.fn().mockResolvedValue(undefined),
     setSessionCredential: jest.fn(),

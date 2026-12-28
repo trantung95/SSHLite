@@ -176,7 +176,7 @@ Logs persist on the host under `test-docker/logs/hybr8-prod-slow-01/` and
 | Port | Server |
 |------|--------|
 | 2201-2203 | base web / api / db |
-| 2204 | sudo server |
+| 2204, 2209 | sudo server |
 | **2205** | **slow (Approach 1, netem)** |
 | **2206** | **slow via toxiproxy (Approach 2)** |
 | **8474** | **Toxiproxy HTTP API** |

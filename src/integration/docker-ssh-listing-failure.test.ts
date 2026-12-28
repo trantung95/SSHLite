@@ -107,6 +107,8 @@ describe('issue #13 failed directory listing must not loop — docker integratio
     // First render starts the (doomed) load and shows the spinner
     const first = await provider.getChildren(connItem);
     expect(first[0]).toBeInstanceOf(LoadingTreeItem);
+    // The answer of a busy server can take longer than flushAsync() waits
+    await Promise.allSettled(listSpy.mock.results.map((r) => r.value));
     await flushAsync();
 
     const callsAfterFailure = listSpy.mock.calls.filter((c) => c[0] === DENIED_DIR).length;

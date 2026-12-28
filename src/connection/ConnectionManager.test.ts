@@ -5,8 +5,8 @@
  * SSHConnection is fully mocked to avoid real SSH connections.
  */
 
-import { ConnectionState } from '../types';
-import { commands } from '../__mocks__/vscode';
+import { ConnectionState, SSHError } from '../types';
+import { commands, window } from '../__mocks__/vscode';
 import { createMockHostConfig, createMockCredential } from '../__mocks__/testHelpers';
 
 // Mock SSHConnection - captures onStateChange listener for simulating disconnects
@@ -416,6 +416,150 @@ describe('ConnectionManager', () => {
       (conn as any).state = ConnectionState.Connected;
 
       expect(manager.hasConnectionsOrReconnecting()).toBe(true);
+    });
+  });
+
+  describe('connection lifecycle (N3, N4, N5, N6)', () => {
+    const host = createMockHostConfig();
+    const id = `${host.host}:${host.port}:${host.username}`;
+    const { SSHConnection } = require('./SSHConnection');
+    const made = (): any[] => (SSHConnection as jest.Mock).mock.results.map((r) => r.value);
+    const setState = (conn: any, state: ConnectionState): void => { conn.state = state; conn._stateEmitter.fire(state); };
+    const cancelled = (): SSHError => new SSHError('cancelled', 'CANCELLED');
+    const flush = async (): Promise<void> => { for (let i = 0; i < 20; i++) { await Promise.resolve(); } };
+    /** The next connects wait until the test settles them, like a slow server. */
+    const slowConnects = (): Array<{ ok: () => void; fail: (e: Error) => void }> => {
+      const attempts: Array<{ ok: () => void; fail: (e: Error) => void }> = [];
+      mockConnectBehavior = () => new Promise<void>((ok, fail) => { attempts.push({ ok, fail }); });
+      return attempts;
+    };
+    const loseConnection = async (): Promise<any> => {
+      await manager.connect(host);
+      const conn = made()[0];
+      setState(conn, ConnectionState.Connected);
+      setState(conn, ConnectionState.Disconnected);
+      expect(manager.isReconnecting(id)).toBe(true);
+      return conn;
+    };
+
+    it('N3: a first login that fails does not start auto-reconnect', async () => {
+      const attempts = slowConnects();
+      const p = manager.connect(host).catch((e) => e);
+      setState(made()[0], ConnectionState.Error);
+      setState(made()[0], ConnectionState.Disconnected);
+      attempts[0].fail(new Error('refused'));
+      await p;
+      expect(manager.getReconnectingConnections()).toEqual([]);
+      await jest.advanceTimersByTimeAsync(10000);
+      expect(made()).toHaveLength(1);
+    });
+
+    it('N3: a reconnect that fails for a temporary reason is tried again', async () => {
+      await loseConnection();
+      mockConnectBehavior = async () => { throw new Error('connect ECONNREFUSED'); };
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(made()).toHaveLength(2);
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(made()).toHaveLength(3);
+      expect(manager.isReconnecting(id)).toBe(true);
+    });
+
+    it('a connection that drops again before the reconnect is finished is reconnected', async () => {
+      await loseConnection();
+      mockConnectBehavior = async () => {
+        const conn = made()[made().length - 1];
+        setState(conn, ConnectionState.Connected);
+        if (made().length === 2) { setState(conn, ConnectionState.Disconnected); }
+      };
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(made()).toHaveLength(2);
+      expect(manager.isReconnecting(id)).toBe(true);
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(made()).toHaveLength(3);
+      expect(manager.isReconnecting(id)).toBe(false);
+    });
+
+    it('a host key the user did not accept ends the reconnect instead of asking every 3 seconds', async () => {
+      await loseConnection();
+      mockConnectBehavior = async () => { throw new Error('Connection error: Host denied (verification failed)'); };
+      await jest.advanceTimersByTimeAsync(20000);
+      expect(made()).toHaveLength(2);
+      expect(manager.isReconnecting(id)).toBe(false);
+      expect((window.showErrorMessage as jest.Mock).mock.calls.flat().join()).toMatch(/host key of the server was not accepted/);
+    });
+
+    it('a login question closed during the reconnect ends it, and the user is told', async () => {
+      await loseConnection();
+      mockConnectBehavior = async () => { throw cancelled(); };
+      await jest.advanceTimersByTimeAsync(20000);
+      expect(made()).toHaveLength(2);
+      expect(manager.isReconnecting(id)).toBe(false);
+      expect((window.showWarningMessage as jest.Mock).mock.calls.flat().join()).toMatch(/Stopped reconnecting to .*login question was closed/);
+    });
+
+    it('C4: only a background reconnect keeps a rejected password', async () => {
+      await loseConnection();
+      expect(made()[0].keepSavedPassword).toBe(false);
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(made()[1].keepSavedPassword).toBe(true);
+    });
+
+    it('N4: a double click opens one connection, also when the two clicks use different commands', async () => {
+      const attempts = slowConnects();
+      const both = Promise.all([manager.connect(host), manager.connectWithCredential(host, createMockCredential())]);
+      await flush();
+      expect(made()).toHaveLength(1);
+      attempts[0].ok();
+      const [a, b] = await both;
+      expect(a).toBe(b);
+    });
+
+    it('N4: Disconnect while connecting ends the attempt; a new connect does not wait for it', async () => {
+      const attempts = slowConnects();
+      const first = manager.connect(host).catch((e) => e);
+      await flush();
+      await manager.disconnect(id);
+      expect(made()[0].disconnect).toHaveBeenCalled();
+      expect(manager.getConnection(id)).toBeUndefined();
+
+      const second = manager.connect(host);
+      await flush();
+      expect(made()).toHaveLength(2);
+      attempts[0].fail(cancelled());
+      expect(await first).toMatchObject({ code: 'CANCELLED' });
+      attempts[1].ok();
+      expect(await second).toBe(made()[1]);
+      expect(manager.getConnection(id)).toBe(made()[1]);
+    });
+
+    it('N5: Disconnect removes the connection at once, and its late events do not touch a newer one', async () => {
+      await manager.connect(host);
+      const old = made()[0];
+      setState(old, ConnectionState.Connected);
+      await manager.disconnect(id);
+      expect(manager.getConnection(id)).toBeUndefined();
+
+      await manager.connect(host);
+      const fresh = made()[1];
+      setState(fresh, ConnectionState.Connected);
+      setState(old, ConnectionState.Disconnected);
+      expect(manager.getConnection(id)).toBe(fresh);
+      expect(manager.getReconnectingConnections()).toEqual([]);
+    });
+
+    it('N6: stopping the reconnect during an attempt does not bring the connection back', async () => {
+      await loseConnection();
+      const attempts = slowConnects();
+      await jest.advanceTimersByTimeAsync(3000);
+      expect(attempts).toHaveLength(1);
+      manager.stopReconnect(id);
+      expect(made()[1].disconnect).toHaveBeenCalled();
+      attempts[0].fail(cancelled());
+      await flush();
+      await jest.advanceTimersByTimeAsync(20000);
+      expect(made()).toHaveLength(2);
+      expect(manager.getReconnectingConnections()).toEqual([]);
+      expect(manager.getConnection(id)).toBeUndefined();
     });
   });
 

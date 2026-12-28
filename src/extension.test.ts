@@ -68,6 +68,26 @@ describe('Extension Helpers - Real Exports', () => {
       expect(result!.fileName).toBe('my config file.ts');
     });
 
+    it.each([
+      ['today', '/tmp/ssh-lite/abc12345/app_0a1b2c3d/[root@web] a.conf'],
+      ['with a label', '/tmp/ssh-lite/abc12345/app_0a1b2c3d/[PRD] a.conf'],
+      ['without a prefix', '/tmp/ssh-lite/abc12345/app_0a1b2c3d/a.conf'],
+      ['of a second copy after a move', '/tmp/ssh-lite/abc12345/app_0a1b2c3d/moved-2/[root@web] a.conf'],
+      ['in a remote folder with the same name', '/tmp/ssh-lite/abc12345/ssh-lite_0a1b2c3d/[root@web] a.conf'],
+    ])('should parse the temp file path %s', (_name, filePath) => {
+      expect(parseHostInfoFromPath(filePath, tempDir)).toEqual({ hostHash: 'abc12345', fileName: 'a.conf' });
+    });
+
+    it('should parse a path whose drive letter is written in another case', () => {
+      expect(parseHostInfoFromPath('d:\\ssh-lite-dev\\Temp\\ssh-lite\\abc12345\\app_0a1b2c3d\\[root@web] a.conf', 'D:\\ssh-lite-dev\\Temp\\ssh-lite'))
+        .toEqual({ hostHash: 'abc12345', fileName: 'a.conf' });
+    });
+
+    it('should return null for the copies in the temp folder itself and for local backups', () => {
+      expect(parseHostInfoFromPath('/tmp/ssh-lite/preview-0a1b2c3d-a.conf', tempDir)).toBeNull();
+      expect(parseHostInfoFromPath('/tmp/ssh-lite/backups/app/a.conf', tempDir)).toBeNull();
+    });
+
     it('should extract hash from path with mixed separators', () => {
       const result = parseHostInfoFromPath(
         '/tmp/ssh-lite/abc12345/[SSH] file.ts',

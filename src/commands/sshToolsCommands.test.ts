@@ -187,7 +187,7 @@ describe('pickConnection - tree item arguments', () => {
     expect(vscode.window.showQuickPick).not.toHaveBeenCalled();
   });
 
-  it('picks the first connected host under a ServerTreeItem with multiple hosts', async () => {
+  it('uses the only connected account of a ServerTreeItem with multiple hosts', async () => {
     const conn = connectedConn('h2', 'Api');
     mockGetConnection.mockImplementation((id: string) => (id === 'h2' ? conn : undefined));
     const serverItem = { hosts: [{ id: 'h1' }, { id: 'h2' }] } as any;
@@ -202,13 +202,30 @@ describe('pickConnection - tree item arguments', () => {
     expect(result).toBe(conn);
   });
 
-  it('falls back to the picker when a ServerTreeItem has no live connection', async () => {
+  it('asks which account when several of the host are connected', async () => {
+    const root = connectedConn('h1', 'Web');
+    const dev = connectedConn('h2', 'Web');
+    const other = connectedConn('h3', 'Other');
+    mockGetConnection.mockImplementation((id: string) => ({ h1: root, h2: dev, h3: other } as any)[id]);
+    mockGetAllConnections.mockReturnValue([root, dev, other]);
+    (vscode.window.showQuickPick as jest.Mock).mockResolvedValueOnce({ conn: dev });
+    const result = await pickConnection('pick', { hosts: [{ id: 'h1' }, { id: 'h2' }] } as any);
+    expect(result).toBe(dev);
+    const items = (vscode.window.showQuickPick as jest.Mock).mock.calls[0][0];
+    expect(items.map((i: any) => i.conn)).toEqual([root, dev]);
+  });
+
+  it.each([
+    ['host row', { hosts: [{ id: 'gone', name: 'Web' }] }],
+    ['account row', { hostConfig: { id: 'gone', name: 'Web' } }],
+    ['connection row', { connection: { ...disconnectedConn('gone'), host: { name: 'Web' }, exec: jest.fn() } }],
+  ])('stops with a message for a %s without a live connection, never uses another server', async (_row, item) => {
     mockGetConnection.mockReturnValue(undefined);
-    mockGetAllConnections.mockReturnValue([]);
-    const serverItem = { hosts: [{ id: 'gone' }] } as any;
-    const result = await pickConnection('pick', serverItem);
+    mockGetAllConnections.mockReturnValue([connectedConn('x', 'Other')]);
+    const result = await pickConnection('pick', item as any);
     expect(result).toBeUndefined();
-    expect(vscode.window.showInformationMessage).toHaveBeenCalled();
+    expect(vscode.window.showQuickPick).not.toHaveBeenCalled();
+    expect(vscode.window.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining('Web'));
   });
 });
 

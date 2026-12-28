@@ -31,6 +31,7 @@ function mockConnection() {
     sudoMode: false,
     sudoPassword: null,
     exec: jest.fn().mockResolvedValue(''),
+    execWithExitCode: jest.fn().mockResolvedValue({ stdout: '', stderr: '', code: 0 }),
     sudoExec: jest.fn().mockResolvedValue(''),
   } as any;
 }
@@ -115,12 +116,29 @@ describe('SystemToolsService', () => {
   });
 
   describe('listProcesses', () => {
+    const rows = (n: number): string =>
+      'PID USER %CPU %MEM COMMAND\n' + Array.from({ length: n }, (_, i) => `${i + 1} root ${i / 100} 0 p${i + 1}`).join('\n');
+
     it('caps limit at 5000 and runs ps', async () => {
       const conn = mockConnection();
-      conn.exec.mockResolvedValueOnce('PID USER %CPU %MEM COMMAND\n1 root 0 0 init');
-      await service.listProcesses(conn, 10 ** 9);
-      const cmd = conn.exec.mock.calls[0][0] as string;
-      expect(cmd).toContain('head -5001');
+      conn.exec.mockResolvedValueOnce(rows(5100));
+      expect(await service.listProcesses(conn, 10 ** 9)).toHaveLength(5000);
+    });
+
+    it('returns the busiest processes, not the first process numbers', async () => {
+      const conn = mockConnection();
+      conn.exec.mockResolvedValueOnce('Welcome!\nSSHLITE_OUTPUT_START\n' + rows(300));
+      const procs = await service.listProcesses(conn, 100);
+      expect(procs).toHaveLength(100);
+      expect(procs[0].pid).toBe(300);
+      expect(procs[99].pid).toBe(201);
+      expect(conn.exec.mock.calls[0][0]).toMatch(/^sh -c '/); // fish and tcsh cannot read the command
+    });
+
+    it('says when the server reports no CPU usage', async () => {
+      const conn = mockConnection();
+      conn.exec.mockResolvedValueOnce('PID   USER     TIME  COMMAND\n    1 root      0:00 /sbin/init\n');
+      expect((await service.listProcesses(conn, 10))[0].cpuKnown).toBe(false);
     });
 
     it('uses fallback ps aux command structure', async () => {
@@ -128,16 +146,49 @@ describe('SystemToolsService', () => {
       conn.exec.mockResolvedValueOnce('PID USER %CPU %MEM COMMAND\n1 root 0 0 init');
       await service.listProcesses(conn, 10);
       const cmd = conn.exec.mock.calls[0][0] as string;
-      expect(cmd).toContain('ps -eo pid,user,%cpu,%mem,comm');
+      expect(cmd).toContain('ps -A -o pid,user,%cpu,%mem,comm');
       expect(cmd).toContain('ps aux');
       expect(cmd).toContain('2>/dev/null');
     });
 
     it('clamps negative/NaN limits to 1', async () => {
       const conn = mockConnection();
-      await service.listProcesses(conn, -5);
-      const cmd = conn.exec.mock.calls[0][0] as string;
-      expect(cmd).toContain('head -2');
+      conn.exec.mockResolvedValue(rows(3));
+      expect(await service.listProcesses(conn, -5)).toHaveLength(1);
+      expect(await service.listProcesses(conn, 0)).toHaveLength(1);
+    });
+  });
+
+  describe('listServices', () => {
+    it('adds installed services that are stopped and not loaded', async () => {
+      const conn = mockConnection();
+      conn.exec
+        .mockResolvedValueOnce([
+          'SSHLITE_OUTPUT_START',
+          'sshd.service loaded active running OpenSSH server',
+          'SSHLITE_UNIT_FILES',
+          'sshd.service enabled enabled', 'backup.service disabled enabled', 'getty@.service enabled', 'off.service masked',
+          'esc\\x2dape.service static', 'dbus-alias.service alias', '',
+        ].join('\n'))
+        .mockResolvedValueOnce([
+          'SSHLITE_OUTPUT_START',
+          'Id=backup.service', 'Description=Nightly = backup', 'LoadState=loaded', 'ActiveState=inactive', 'SubState=dead', '',
+          'Id=esc\\x2dape.service', 'Description=E', 'LoadState=loaded', 'ActiveState=failed', 'SubState=failed', '',
+          'Id=sshd.service', 'Description=OpenSSH server', 'LoadState=loaded', 'ActiveState=active', 'SubState=running', '',
+        ].join('\n'));
+      const list = await service.listServices(conn);
+      expect(list.map((s) => `${s.name} ${s.active}/${s.sub}`)).toEqual([
+        'backup.service inactive/dead', 'esc\\x2dape.service failed/failed', 'sshd.service active/running',
+      ]);
+      expect(list[0].description).toBe('Nightly = backup');
+      expect(conn.exec.mock.calls[1][0]).not.toContain('off.service');
+    });
+
+    it('is empty without systemd', async () => {
+      const conn = mockConnection();
+      conn.exec.mockResolvedValueOnce('SSHLITE_OUTPUT_START\nSSHLITE_UNIT_FILES\n');
+      expect(await service.listServices(conn)).toEqual([]);
+      expect(conn.exec).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -176,7 +227,36 @@ describe('SystemToolsService', () => {
     it('accepts template units like getty@tty1.service', async () => {
       const conn = mockConnection();
       await service.runServiceAction(conn, 'getty@tty1.service', 'status', false);
-      expect(conn.exec).toHaveBeenCalledWith('systemctl status getty@tty1.service');
+      expect(conn.execWithExitCode).toHaveBeenCalledWith('systemctl status getty@tty1.service');
+    });
+
+    it('returns the status of a stopped service together with a warning', async () => {
+      const conn = mockConnection();
+      conn.execWithExitCode.mockResolvedValue({ stdout: 'Active: failed\n', stderr: 'Warning: unit file changed on disk\n', code: 3 });
+      const out = await service.runServiceAction(conn, 'a.service', 'status', false);
+      expect(out).toContain('Active: failed');
+      expect(out).toContain('changed on disk');
+    });
+
+    it('fails when there is no status at all', async () => {
+      const conn = mockConnection();
+      conn.execWithExitCode.mockResolvedValue({ stdout: '', stderr: 'Unit a.service could not be found.', code: 4 });
+      await expect(service.runServiceAction(conn, 'a.service', 'status', false)).rejects.toThrow('could not be found');
+    });
+
+    it('accepts the escaped names systemd makes itself', async () => {
+      const conn = mockConnection();
+      await service.runServiceAction(conn, 'dev-disk\\x2duuid.service', 'start', false);
+      expect(conn.exec).toHaveBeenCalledWith("systemctl start 'dev-disk\\x2duuid.service'");
+    });
+
+    it('does not use sudo when logged in as root (it may not be installed)', async () => {
+      const conn = mockConnection();
+      conn.host.username = 'root';
+      await service.runServiceAction(conn, 'nginx.service', 'restart', true);
+      await service.killProcess(conn, 1234, true);
+      expect(conn.sudoExec).not.toHaveBeenCalled();
+      expect(conn.exec.mock.calls.map((c: any[]) => c[0])).toEqual(['systemctl restart nginx.service', 'kill -TERM 1234']);
     });
 
     it('uses sudoExec for non-status actions when useSudo', async () => {

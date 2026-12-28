@@ -65,6 +65,25 @@ Tests: real SSH connection, SFTP upload/download, cross-server grep search, canc
 
 `src/integration/docker-move-network-cut.test.ts` moves files through Toxiproxy while the link is slow, stalls or is cut. `src/integration/docker-move-random.test.ts` makes random moves, renames and saves across two filesystems, two SSH servers and a File Transfer Protocol (FTP) server, then checks that no file or edit is lost, left behind or duplicated. Repeat a failure with `MOVE_SEED=<seed>`; run more with `MOVE_ROUNDS=<n>`.
 
+### Hosts panel suites (2026-12 sweep)
+
+`src/integration/docker-hosts-<area>.test.ts` run the real commands and services behind each button of the Hosts panel:
+
+| Area | Covers |
+|---|---|
+| `crud` | add, edit, remove, import and export of hosts, then a real login with the result |
+| `connection` | logins, rejected passwords, double click, Disconnect at every stage, lost and frozen links, cut commands |
+| `files` | temporary files, private backups, one account against another, restore, Sudo Mode |
+| `monitor` | Server Monitor and Open Terminal Here, with hostile folder and process names |
+| `tools` | processes, services, crontab, environment, snippets, scripts, keys |
+| `search` | the same searches on every server, compared with an answer computed separately |
+
+Special servers that no container offers (one-time codes, one session per connection, no exit status) are built with the ssh2 server class in `SSHConnection.login.test.ts`.
+
+### Isolation from the developer's computer
+
+Every Jest configuration loads `scripts/test-isolation.js` before anything else. It gives the run its own home and temporary folders, and loads `scripts/test-network-guard.js`, which refuses connections to any address that is not local. That script also gives each Jest worker its own temporary folder, because one test file may clear it while another one uses it. Without it a test reads the real `~/.ssh/config` and writes the real `~/.ssh-lite`. `src/__tests__/testIsolation.test.ts` checks every configuration.
+
 ### Old-feature regression files (2026-11 sweep)
 
 These files exercise long-shipped features on the real servers; tests titled "issue regression" failed on the pre-fix code:

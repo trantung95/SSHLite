@@ -3,6 +3,7 @@ import { SSHConnection } from '../connection/SSHConnection';
 import { assertCapability } from '../utils/capabilityGuard';
 import { CredentialService } from './CredentialService';
 import { infoLog } from '../utils/diagnosticLog';
+import { outputAfterMarker, shCommandWithMarker } from '../utils/remoteShell';
 
 /** Thrown when the user dismisses the sudo password prompt. Callers should treat it as a silent cancel. */
 export class SudoCancelledError extends Error {
@@ -16,12 +17,22 @@ function isSudoAuthFailure(err: unknown): boolean {
   return /incorrect password/i.test((err as Error)?.message ?? '');
 }
 
+/** Unit names, including systemd's own escapes such as "\x2d". */
+const SERVICE_NAME = /^(?:[a-zA-Z0-9@._\-:]|\\x[0-9a-fA-F]{2})+$/;
+
+/** root needs no sudo, and minimal servers do not even have it installed. */
+function isRoot(connection: SSHConnection): boolean {
+  return connection.host.username === 'root';
+}
+
 export interface ProcessEntry {
   pid: number;
   user: string;
   cpu: number;
   mem: number;
   command: string;
+  /** False when the server's ps has no CPU column (busybox): cpu and mem are then 0. */
+  cpuKnown: boolean;
 }
 
 export interface ServiceEntry {
@@ -95,7 +106,7 @@ export class SystemToolsService {
       }
 
       if (!Number.isFinite(pid) || pid <= 0) { continue; }
-      entries.push({ pid, user, cpu, mem, command });
+      entries.push({ pid, user, cpu, mem, command, cpuKnown: !isBusybox });
     }
     return entries;
   }
@@ -120,19 +131,45 @@ export class SystemToolsService {
   async listProcesses(connection: SSHConnection, limit = 100): Promise<ProcessEntry[]> {
     assertCapability(connection, 'supportsExec');
     const safeLimit = Math.max(1, Math.min(Math.floor(limit), 5000));
-    // Try GNU ps with cpu/mem first; capture exit code separately so || fallback works correctly.
     // Busybox ps does not support %cpu/%mem columns, so we fall back to ps aux.
-    const cmd = `{ ps -eo pid,user,%cpu,%mem,comm 2>/dev/null && true || ps aux 2>/dev/null; } | head -${safeLimit + 1}`;
-    const out = await connection.exec(cmd);
-    return this.parseProcessOutput(out);
+    const out = await connection.exec(shCommandWithMarker('ps -A -o pid,user,%cpu,%mem,comm 2>/dev/null || ps aux 2>/dev/null'));
+    // Sort before cutting: ps lists by process number, so the busiest one may come last.
+    return this.parseProcessOutput(outputAfterMarker(out) ?? out)
+      .sort((a, b) => b.cpu - a.cpu)
+      .slice(0, safeLimit);
   }
 
   async listServices(connection: SSHConnection): Promise<ServiceEntry[]> {
     assertCapability(connection, 'supportsExec');
-    const out = await connection.exec(
-      'systemctl list-units --type=service --no-pager --plain --state=loaded 2>/dev/null || true'
-    );
-    return this.parseServiceOutput(out);
+    const FILES = 'SSHLITE_UNIT_FILES';
+    const out = await connection.exec(shCommandWithMarker(
+      'systemctl list-units --type=service --no-pager --plain --state=loaded 2>/dev/null; ' +
+      `echo ${FILES}; systemctl list-unit-files --type=service --no-pager --no-legend 2>/dev/null; true`
+    ));
+    const [units, files = ''] = (outputAfterMarker(out) ?? out).split(FILES + '\n');
+    const services = this.parseServiceOutput(units);
+
+    // systemd forgets a stopped service nothing refers to: list-units no longer has it.
+    const known = new Set(services.map((s) => s.name));
+    const stopped = files.split('\n')
+      .map((line) => line.trim().split(/\s+/))
+      .filter(([name, state]) => SERVICE_NAME.test(name) && name.endsWith('.service') && !name.includes('@.') &&
+        !known.has(name) && !/^masked/.test(state ?? ''))
+      .map(([name]) => `'${name}'`);
+    if (stopped.length === 0) { return services; }
+    const shown = await connection.exec(shCommandWithMarker(
+      `systemctl show --no-pager -p Id -p LoadState -p ActiveState -p SubState -p Description ${stopped.join(' ')} 2>/dev/null; true`
+    ));
+    for (const block of (outputAfterMarker(shown) ?? shown).split(/\n\s*\n/)) {
+      const value = (key: string): string => new RegExp(`^${key}=(.*)$`, 'm').exec(block)?.[1].trim() ?? '';
+      const name = value('Id'); // the real name when the file is an alias
+      if (value('LoadState') !== 'loaded' || known.has(name)) { continue; }
+      known.add(name);
+      services.push({
+        name, load: 'loaded', active: value('ActiveState'), sub: value('SubState'), description: value('Description'),
+      });
+    }
+    return services.sort((a, b) => (a.name < b.name ? -1 : 1));
   }
 
   async killProcess(connection: SSHConnection, pid: number, useSudo: boolean, signal: string = 'TERM'): Promise<void> {
@@ -144,7 +181,7 @@ export class SystemToolsService {
       throw new Error(`Invalid signal: ${signal}`);
     }
     const cmd = `kill -${signal} ${pid}`;
-    if (useSudo) {
+    if (useSudo && !isRoot(connection)) {
       await this.sudoWithPassword(connection, (pw) => connection.sudoExec(cmd, pw));
     } else {
       await connection.exec(cmd);
@@ -158,14 +195,22 @@ export class SystemToolsService {
     useSudo: boolean
   ): Promise<string> {
     assertCapability(connection, 'supportsExec');
-    if (!/^[a-zA-Z0-9@._\-:]+$/.test(serviceName)) {
+    if (!SERVICE_NAME.test(serviceName)) {
       throw new Error(`Invalid service name: ${serviceName}`);
     }
-    const cmd = `systemctl ${action} ${serviceName}`;
-    if (useSudo) {
+    const cmd = `systemctl ${action} ${serviceName.includes('\\') ? `'${serviceName}'` : serviceName}`;
+    if (useSudo && !isRoot(connection)) {
       return this.sudoWithPassword(connection, (pw) => connection.sudoExec(cmd, pw));
     }
-    return connection.exec(cmd);
+    if (action !== 'status') {
+      return connection.exec(cmd);
+    }
+    // status exits with 3 for a stopped or failed service: that is the answer, not an error.
+    const res = await connection.execWithExitCode(cmd);
+    if (res.code !== 0 && !res.stdout.trim()) {
+      throw new Error(`Command failed (exit code ${res.code}): ${res.stderr.trim()}`);
+    }
+    return [res.stdout, res.stderr].filter((t) => t.trim()).join('\n');
   }
 
   /**

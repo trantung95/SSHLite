@@ -9,6 +9,7 @@
 
 import * as vscode from 'vscode';
 import * as fs from 'fs';
+import * as path from 'path';
 
 var mockGetAllConnections = jest.fn().mockReturnValue([]);
 var mockGetConnection = jest.fn();
@@ -24,6 +25,7 @@ jest.mock('../connection/ConnectionManager', () => ({
 
 jest.mock('fs', () => ({ existsSync: jest.fn(), readFileSync: jest.fn() }));
 jest.mock('path', () => ({
+  ...jest.requireActual('path'),
   extname: jest.fn().mockReturnValue('.sh'),
   basename: jest.fn().mockReturnValue('test.sh'),
   dirname: jest.fn().mockReturnValue('/tmp'),
@@ -56,7 +58,7 @@ function makeConn(id: string, name: string) {
   return {
     id, state: 'connected',
     host: { name, host: name, port: 22, username: 'u' },
-    exec: jest.fn().mockResolvedValue(''),
+    exec: jest.fn().mockResolvedValue('SSHLITE_TEMP:/tmp/sshlite-run-abc\n'),
     execWithExitCode: jest.fn().mockResolvedValue({ stdout: 'output from ' + name, stderr: '', code: 0 }),
     writeFile: jest.fn().mockResolvedValue(undefined),
     deleteFile: jest.fn().mockResolvedValue(undefined),
@@ -191,9 +193,9 @@ describe('runLocalScriptRemote command', () => {
     (fs.readFileSync as jest.Mock).mockReturnValue(Buffer.from('#!/bin/bash\necho hello'));
     await vscode.commands.executeCommand('sshLite.runLocalScriptRemote');
     expect(conn.writeFile).toHaveBeenCalled();
-    expect(conn.exec).toHaveBeenCalledTimes(1); // chmod
-    expect(conn.execWithExitCode).toHaveBeenCalledTimes(1); // run
-    expect(conn.deleteFile).toHaveBeenCalled();
+    expect(conn.exec).toHaveBeenCalledTimes(1); // private folder
+    expect(conn.execWithExitCode).toHaveBeenCalledTimes(1); // run and delete
+    expect(conn.execWithExitCode.mock.calls[0][0]).toContain('rm -rf /tmp/sshlite-run-abc');
     expect(ctx.outputChannel.show).toHaveBeenCalled();
   });
 
@@ -213,7 +215,7 @@ describe('runLocalScriptRemote command', () => {
     await vscode.commands.executeCommand('sshLite.runLocalScriptRemote');
     expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('exit code 3'));
     expect(ctx.logResult).toHaveBeenCalledWith('runLocalScriptRemote', false, expect.stringContaining('3'));
-    expect(conn.deleteFile).toHaveBeenCalled();
+    expect(conn.execWithExitCode.mock.calls[0][0]).toContain('rm -rf /tmp/sshlite-run-abc');
   });
 
   it('shows stderr in the output channel when the script exits 0', async () => {
@@ -230,6 +232,37 @@ describe('runLocalScriptRemote command', () => {
     await vscode.commands.executeCommand('sshLite.runLocalScriptRemote');
     const uploaded = conn.writeFile.mock.calls[0][1] as Buffer;
     expect(uploaded.toString()).toBe('#!/bin/sh\necho hi\n');
+  });
+
+  it('drops a byte order mark and keeps every other byte (Latin-1)', async () => {
+    const conn = setupScript(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('#!/bin/sh\r\necho caf\xe9\r\n', 'latin1')]), { stdout: '', stderr: '', code: 0 });
+    await vscode.commands.executeCommand('sshLite.runLocalScriptRemote');
+    expect((conn.writeFile.mock.calls[0][1] as Buffer).toString('latin1')).toBe('#!/bin/sh\necho caf\xe9\n');
+  });
+
+  it.each([
+    ['.py', 'print(1)\n', ["command -v 'python3'", "command -v 'python'"]],
+    ['.PL', 'print 1;\n', ["'perl' /tmp/sshlite-run-abc/sshlite-run-script.PL"]],
+    ['.rb', 'puts 1\n', ["'ruby' /tmp/"]],
+    ['.sh', 'echo 1\n', ["then 'bash' /tmp/", "elif command -v 'sh' >/dev/null 2>&1; then 'sh' /tmp/"]],
+    ['.bash', 'echo 1\n', ["then 'bash' /tmp/", "elif command -v 'sh' >/dev/null 2>&1; then 'sh' /tmp/"]],
+    ['.txt', 'echo 1\n', ["then 'bash' /tmp/", "elif command -v 'sh' >/dev/null 2>&1; then 'sh' /tmp/"]],
+    ['.py', '#!/usr/bin/env -S python3 -u\nprint(1)\n', ["command -v 'python3'", "'/usr/bin/env' 'python3' '-u' /tmp/"]],
+    ['.sh', '#! /bin/bash -e\necho 1\n', ["command -v '/bin/bash'", "'/bin/bash' '-e' /tmp/"]],
+  ])('runs a %s file starting with %j through its interpreter', async (ext, text, expected) => {
+    (path.extname as jest.Mock).mockReturnValueOnce(ext);
+    const conn = setupScript(Buffer.from(text), { stdout: '', stderr: '', code: 0 });
+    await vscode.commands.executeCommand('sshLite.runLocalScriptRemote');
+    const cmd = (conn.execWithExitCode.mock.calls[0][0] as string).replace(/'\\''/g, "'");
+    for (const part of expected) { expect(cmd).toContain(part); }
+    expect(cmd).not.toContain('chmod');
+  });
+
+  it('names the missing interpreter', async () => {
+    (path.extname as jest.Mock).mockReturnValueOnce('.rb');
+    setupScript(Buffer.from('puts 1\n'), { stdout: '', stderr: 'SSHLITE_NO_INTERPRETER\n', code: 127 });
+    await vscode.commands.executeCommand('sshLite.runLocalScriptRemote');
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringMatching(/A does not have ruby/));
   });
 
   it('does not touch binary content (NUL byte) containing CRLF', async () => {

@@ -13,6 +13,8 @@
  */
 
 import { SearchPanel, SearchScope, ServerSearchEntry, SearchPath } from './SearchPanel';
+import { buildContentSearchCommand, LEGACY_TOOLS } from '../connection/searchCommandBuilder';
+import { shCommand } from '../utils/remoteShell';
 import { window, setMockConfig, clearMockConfig, createMockExtensionContext } from '../__mocks__/vscode';
 import { createMockConnection, createMockHostConfig, createMockCredential } from '../__mocks__/testHelpers';
 
@@ -2040,4 +2042,488 @@ describe('SearchPanel', () => {
     });
   });
 
+
+  describe('correct and complete searches', () => {
+    const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+    /** A server with a folder tree; the fake answers like the real listEntries/searchFiles. */
+    function setup(id: string, tree: Record<string, { files?: string[]; dirs?: string[]; missing?: string[]; unreadable?: string[] }> = {}, entry: Partial<ServerSearchEntry> = {}) {
+      const host = createMockHostConfig({ id, name: id });
+      const conn = createMockConnection({ id, host });
+      (conn as any).listEntries = jest.fn(async (p: string) => ({ files: [], dirs: [], ...tree[p] }));
+      (conn as any).resolveHomePath = jest.fn().mockResolvedValue('/home/me');
+      (conn.searchFiles as jest.Mock).mockImplementation(async (paths: string | string[]) =>
+        (Array.isArray(paths) ? paths : [paths]).map((path) => ({ path, line: 1, match: 'x' })));
+      return { conn, entry: createServerEntry({ id, hostConfig: host, connected: true, checked: true, ...entry }) };
+    }
+    function mockPanel(): any[] {
+      const messages: any[] = [];
+      (panel as any).panel = { webview: { postMessage: (m: any) => { messages.push(m); } }, reveal: jest.fn() };
+      return messages;
+    }
+    const run = (query = 'x', o: any = {}) => (panel as any).performSearch(
+      query, o.include ?? '', o.exclude ?? '', false, !!o.regex, !!o.find, false, !!o.useIndex) as Promise<void>;
+    const of = (messages: any[], type: string) => messages.filter((m) => m.type === type);
+    const rows = (messages: any[]) => of(messages, 'searchBatch').flatMap((m) => m.results.map((r: any) => r.path)).sort();
+
+    beforeEach(() => {
+      setMockConfig('sshLite.searchParallelProcesses', 2);
+      setMockConfig('sshLite.searchMaxResults', 2000);
+    });
+    afterEach(() => {
+      panel.cancelSearch();
+      clearMockConfig();
+    });
+
+    describe('starting workers ends when there is nothing left for them', () => {
+      const tree = { '/w': { files: ['/w/a.ts'], dirs: ['/w/one', '/w/two', '/w/three'] } };
+
+      it('after the regular expression was refused while folders were being listed', async () => {
+        const a = setup('pool', { ...tree, '/w/one': { files: ['/w/one/b'], dirs: ['/w/one/x', '/w/one/y'] } }, { searchPaths: [{ path: '/w' }], maxSearchProcesses: 6 });
+        const list = (a.conn as any).listEntries;
+        (a.conn as any).listEntries = jest.fn(async (p: string) => { if (p !== '/w') await tick(30); return list(p); });
+        (a.conn.searchFiles as jest.Mock).mockRejectedValue(new Error('This regular expression cannot be used: Unmatched ( or \\('));
+        const messages = mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => a.conn as any);
+        await run('x(', { regex: true });
+        expect(of(messages, 'searchBatch').pop()).toMatchObject({ done: true });
+      });
+
+      it('after more workers were set during the last files', async () => {
+        const a = setup('pool', { '/w': { files: ['/w/a.ts'] } }, { searchPaths: [{ path: '/w' }] });
+        const finish: Array<() => void> = [];
+        (a.conn.searchFiles as jest.Mock).mockImplementation(() => new Promise((r) => finish.push(() => r([{ path: '/w/a.ts', line: 1, match: 'x' }]))));
+        const messages = mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => a.conn as any);
+        const search = run();
+        while (finish.length === 0) await tick(5);
+        (panel as any).extensionContext = undefined;
+        await (panel as any).handleMessage({ type: 'setServerMaxProcesses', serverId: 'pool', value: 6 });
+        finish.forEach((f) => f());
+        await search;
+        expect(rows(messages)).toEqual(['/w/a.ts']);
+      });
+    });
+
+    it('"increase limit" accepts 0 for no limit, and nothing below it', async () => {
+      (window.showInputBox as jest.Mock).mockResolvedValue(undefined);
+      await (panel as any).increaseSearchLimit();
+      const { validateInput, prompt } = (window.showInputBox as jest.Mock).mock.calls.pop()[0];
+      expect(prompt).toContain('0 = no limit');
+      expect(['0', '5000', '-1', 'x'].map((v) => !validateInput(v))).toEqual([true, true, false, false]);
+    });
+
+    describe('include and exclude with several workers', () => {
+      const tree = {
+        '/w': { files: ['/w/a.ts', '/w/b.log', '/w/c.js'], dirs: ['/w/src', '/w/dist', '/w/pkg'] },
+        '/w/src': { files: ['/w/src/d.ts'], dirs: ['/w/src/gen'] },
+        '/w/src/gen': { files: ['/w/src/gen/e.ts'] },
+        '/w/dist': { files: ['/w/dist/f.ts'] },
+        '/w/pkg': { files: ['/w/pkg/g.js'], dirs: ['/w/pkg/dist'] },
+        '/w/pkg/dist': { files: ['/w/pkg/dist/h.ts'] },
+      };
+      it.each([
+        ['', 'dist', ['/w/a.ts', '/w/b.log', '/w/c.js', '/w/pkg/g.js', '/w/src/d.ts', '/w/src/gen/e.ts']],
+        ['', 'src/gen/**, **/dist', ['/w/a.ts', '/w/b.log', '/w/c.js', '/w/pkg/g.js', '/w/src/d.ts']],
+        ['', '*.{ts,js}', ['/w/b.log']],
+        ['src/**', '', ['/w/src/d.ts', '/w/src/gen/e.ts']],
+        ['*.{js,log}', '', ['/w/b.log', '/w/c.js', '/w/pkg/g.js']],
+        ['*.ts, *.log', 'pkg, dist', ['/w/a.ts', '/w/b.log', '/w/src/d.ts', '/w/src/gen/e.ts']],
+      ])('include "%s" exclude "%s"', async (include, exclude, expected) => {
+        const a = setup('pool', tree, { searchPaths: [{ path: '/w' }] });
+        const messages = mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => a.conn as any);
+        await run('x', { include, exclude });
+        expect(rows(messages)).toEqual(expected);
+      });
+
+      it('tells the connection that a batch is a list of files', async () => {
+        const a = setup('pool', tree, { searchPaths: [{ path: '/w' }] });
+        mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => a.conn as any);
+        await run();
+        const calls = (a.conn.searchFiles as jest.Mock).mock.calls;
+        expect(calls.length).toBeGreaterThan(0);
+        for (const [, , options] of calls) expect(options).toMatchObject({ fileList: true });
+      });
+
+      it('does not even list an excluded folder', async () => {
+        const a = setup('pool', tree, { searchPaths: [{ path: '/w' }] });
+        mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => a.conn as any);
+        await run('x', { exclude: 'dist' });
+        expect((a.conn as any).listEntries.mock.calls.map((c: any[]) => c[0])).not.toContain('/w/dist');
+      });
+    });
+
+    it('starts at / without /proc, /sys and /dev, and says so', async () => {
+      const a = setup('root', { '/': { files: [], dirs: ['/etc', '/proc', '/sys', '/dev'] }, '/etc': { files: ['/etc/hosts'] } });
+      const messages = mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => a.conn as any);
+      await run();
+      expect((a.conn as any).listEntries.mock.calls.map((c: any[]) => c[0])).toEqual(['/', '/etc']);
+      expect(of(messages, 'searchNotice')[0].notices.join('\n')).toMatch(/root.*\/proc, \/sys and \/dev/);
+
+      setMockConfig('sshLite.searchParallelProcesses', 1);
+      await run();
+      expect((a.conn.searchFiles as jest.Mock).mock.calls.pop()![2].excludePattern).toMatch(/,\/proc,\/sys,\/dev$/);
+    });
+
+    it('searches /proc when the user picked it, also next to /', async () => {
+      const a = setup('root', { '/proc': { files: ['/proc/version'] } }, { searchPaths: [{ path: '/' }, { path: '/proc' }] });
+      const messages = mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => a.conn as any);
+      await run();
+      expect(rows(messages)).toEqual(['/proc/version']);
+    });
+
+    it('expands ~ and ~/folder to the home folder', async () => {
+      const a = setup('home', { '/home/me/app': { files: ['/home/me/app/a.ts'] } }, { searchPaths: [{ path: '~/app' }] });
+      const messages = mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => a.conn as any);
+      await run();
+      expect(rows(messages)).toEqual(['/home/me/app/a.ts']);
+      setMockConfig('sshLite.searchParallelProcesses', 1);
+      a.entry.searchPaths = [{ path: '~' }];
+      await run();
+      expect((a.conn.searchFiles as jest.Mock).mock.calls.pop()![0]).toBe('/home/me');
+    });
+
+    it('names missing and unreadable folders per server in one short line each', async () => {
+      const a = setup('web', {
+        '/ok': { files: ['/ok/a'], dirs: ['/ok/secret', '/ok/gone'] },
+        '/ok/secret': { unreadable: ['/ok/secret'] }, '/ok/gone': { missing: ['/ok/gone'] }, '/nope': { missing: ['/nope'] },
+      }, { searchPaths: [{ path: '/ok' }, { path: '/nope' }] });
+      (a.conn.searchFiles as jest.Mock).mockImplementation(async (paths: string[], _q: string, o: any) => {
+        o.onSkipped?.({ missing: [], unreadable: ['/ok/a'] });
+        return [];
+      });
+      const messages = mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => a.conn as any);
+      await run();
+      const notices = of(messages, 'searchNotice');
+      expect(notices).toHaveLength(1);
+      expect(notices[0].searchId).toBe((panel as any).currentSearchId);
+      expect(notices[0].notices).toEqual([
+        'web (testuser): folder not found: /nope',
+        'web (testuser): no permission to read 2 files or folders, for example /ok/a',
+      ]);
+    });
+
+    it('reports what a folder list could not read, but not what is excluded', async () => {
+      const a = setup('web', { '/ok': { files: ['/ok/a'], unreadable: ['/ok/sub', '/ok/dist'] } }, { searchPaths: [{ path: '/ok' }] });
+      const messages = mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => a.conn as any);
+      await run('x', { exclude: 'dist' });
+      expect(of(messages, 'searchNotice')[0].notices).toEqual(['web (testuser): no permission to read /ok/sub']);
+    });
+
+    it('searches a folder that cannot be listed as a whole, with the patterns of the start folder', async () => {
+      const a = setup('fb', { '/': { files: [], dirs: ['/srv'] } });
+      const list = (a.conn as any).listEntries;
+      (a.conn as any).listEntries = jest.fn(async (p: string) => { if (p === '/srv') throw new Error('cut short'); return list(p); });
+      const messages = mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => a.conn as any);
+      await run('x', { include: 'srv/src/*.txt', exclude: './srv/aaa' });
+      const [path, , options] = (a.conn.searchFiles as jest.Mock).mock.calls[0];
+      expect(path).toBe('/srv');
+      expect(options).toMatchObject({ patternRoot: '/', filePattern: 'srv/src/*.txt', excludePattern: expect.stringMatching(/\.\/srv\/aaa,\/proc,\/sys,\/dev$/) });
+      expect(rows(messages)).toEqual(['/srv']); // the server applied the patterns, before the limit
+    });
+
+    it('measures a batch of files by the bytes of the command, quotes included', async () => {
+      const files = Array.from({ length: 1500 }, (_, i) => `/q/'a'${i}\u00e9`);
+      const a = setup('q', { '/q': { files } }, { searchPaths: [{ path: '/q' }] });
+      mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => a.conn as any);
+      await run();
+      const batches = (a.conn.searchFiles as jest.Mock).mock.calls.map((c) => c[0] as string[]);
+      expect(batches.flat().sort()).toEqual([...files].sort());
+      for (const searchPaths of batches) {
+        const { command } = buildContentSearchCommand({
+          pattern: 'x', searchPaths, caseSensitive: false, regex: false, wholeWord: false, filePattern: '', excludePattern: '', maxResults: 0, fileList: true,
+        }, LEGACY_TOOLS);
+        expect(Buffer.byteLength(shCommand(command))).toBeLessThan(34_000);
+      }
+      expect(batches.length).toBeLessThan(6); // and not many small ones
+    });
+
+    it('says that results can be missing when a tool was stopped halfway', async () => {
+      const a = setup('web', { '/ok': { files: ['/ok/a'], dirs: [] } }, { searchPaths: [{ path: '/ok' }] });
+      (a.conn.searchFiles as jest.Mock).mockImplementation(async (_paths: string[], _q: string, o: any) => {
+        o.onSkipped?.({ missing: [], unreadable: [], failed: 'grep: terminated by signal 9' });
+        return [{ path: '/ok/a', line: 1, match: 'x' }];
+      });
+      const messages = mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => a.conn as any);
+      await run();
+      expect(rows(messages)).toEqual(['/ok/a']);
+      expect(of(messages, 'searchNotice')[0].notices).toEqual([
+        'web (testuser): the search was cut short, so results can be missing: grep: terminated by signal 9',
+      ]);
+    });
+
+    describe('a final status is always sent', () => {
+      it('when the result limit stops the search', async () => {
+        setMockConfig('sshLite.searchMaxResults', 2);
+        const a = setup('lim', { '/': { files: ['/1', '/2', '/3'], dirs: ['/a', '/b'] } });
+        const messages = mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => a.conn as any);
+        await run();
+        const batches = of(messages, 'searchBatch');
+        expect(batches[batches.length - 1]).toMatchObject({ done: true, hitLimit: true });
+        expect(batches.filter((b) => b.done)).toHaveLength(1);
+      });
+
+      it('when no server could be connected', async () => {
+        const a = setup('down', {}, { connected: false, credential: createMockCredential() as any });
+        const messages = mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => undefined);
+        panel.setAutoConnectCallback(async () => { throw new Error('refused'); });
+        await run();
+        expect(of(messages, 'searchBatch')).toEqual([expect.objectContaining({ done: true, totalResults: 0 })]);
+      });
+    });
+
+    it('searchMaxResults 0 means no limit', async () => {
+      setMockConfig('sshLite.searchMaxResults', 0);
+      for (const workers of [1, 2]) {
+        setMockConfig('sshLite.searchParallelProcesses', workers);
+        const a = setup('all', { '/z': { files: ['/z/1', '/z/2'] } }, { searchPaths: [{ path: '/z' }] });
+        const messages = mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => a.conn as any);
+        await run();
+        expect(rows(messages).length).toBeGreaterThan(0);
+        expect(of(messages, 'searchBatch').some((b) => b.hitLimit)).toBe(false);
+        expect((a.conn.searchFiles as jest.Mock).mock.calls[0][2].maxResults).toBe(0);
+      }
+    });
+
+    it('uses the filename index whatever the number of workers, with the same filters', async () => {
+      const a = setup('idx', {}, { searchPaths: [{ path: '/i' }] });
+      (a.conn as any).searchIndexed = jest.fn().mockResolvedValue({ results: [{ path: '/i/hit.ts' }], tool: 'plocate', dbMTimeMs: Date.now() });
+      const messages = mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => a.conn as any);
+      await run('hit', { find: true, useIndex: true, include: '*.ts', exclude: 'old' });
+      expect(rows(messages)).toEqual(['/i/hit.ts']);
+      expect((a.conn as any).searchIndexed.mock.calls[0][2]).toMatchObject({ filePattern: '*.ts', excludePattern: expect.stringMatching(/node_modules.*,old$/) });
+      expect(a.conn.searchFiles).not.toHaveBeenCalled();
+    });
+
+    it('stops a server at an invalid regular expression and shows the reason once', async () => {
+      const files = Array.from({ length: 5 }, (_, i) => `/r/${i}`);
+      const a = setup('rx', { '/r': { files, dirs: ['/r/a', '/r/b'] }, '/r/a': { files: ['/r/a/1'] }, '/r/b': { files: ['/r/b/1'] } }, { searchPaths: [{ path: '/r' }] });
+      (a.conn.searchFiles as jest.Mock).mockRejectedValue(new Error('This regular expression cannot be used: Unmatched ( or \\('));
+      const messages = mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => a.conn as any);
+      await run('(', { regex: true });
+      const warnings = (window.showWarningMessage as jest.Mock).mock.calls.map((c) => c[0]);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0].match(/Unmatched/g)).toHaveLength(1);
+      expect(of(messages, 'searchBatch').pop().done).toBe(true);
+    });
+
+    it('keeps the failure warning short', async () => {
+      const dirs = Array.from({ length: 40 }, (_, i) => `/f/${i}`);
+      const tree: any = { '/f': { dirs } };
+      for (const d of dirs) tree[d] = { files: [`${d}/x`] };
+      const a = setup('many', tree, { searchPaths: [{ path: '/f' }] });
+      (a.conn.searchFiles as jest.Mock).mockImplementation(async (p: string[]) => { throw new Error(`failed at ${p[0]}`); });
+      mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => a.conn as any);
+      await run();
+      const text = (window.showWarningMessage as jest.Mock).mock.calls[0][0];
+      expect(text).toMatch(/and 37 more/);
+      expect(text.length).toBeLessThan(400);
+    });
+
+    it('says that a connected server without a usable connection was not searched', async () => {
+      const a = setup('recon');
+      mockPanel();
+      panel.setServerList([a.entry]);
+      panel.setConnectionResolver(() => undefined);
+      await run();
+      expect((window.showWarningMessage as jest.Mock).mock.calls[0][0]).toMatch(/recon.*reconnect/i);
+    });
+
+    describe('servers that the search connected itself', () => {
+      function autoServer() {
+        const a = setup('auto', {}, { connected: false, credential: createMockCredential() as any });
+        let open = false;
+        const disconnect = jest.fn(async () => { open = false; });
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => (open ? a.conn as any : undefined));
+        panel.setAutoConnectCallback(async () => { open = true; return a.conn as any; });
+        panel.setAutoDisconnectCallback(disconnect);
+        setMockConfig('sshLite.searchParallelProcesses', 1);
+        return { ...a, disconnect, isOpen: () => open };
+      }
+
+      it('stay connected while a newer search uses them', async () => {
+        const s = autoServer();
+        const messages = mockPanel();
+        const finish: Array<(rows: any[]) => void> = [];
+        (s.conn.searchFiles as jest.Mock).mockImplementation(() => new Promise((r) => finish.push(r)));
+        const first = run('one');
+        await tick(5);
+        const second = run('two');
+        await tick(5);
+        finish[0]([]);
+        await first;
+        expect(s.disconnect).not.toHaveBeenCalled();
+        finish[1]([{ path: '/hit', line: 1, match: 'two' }]);
+        await second;
+        expect(rows(messages)).toEqual(['/hit']);
+        expect(s.disconnect).not.toHaveBeenCalled();
+      });
+
+      it('are disconnected once the last search without a hit ends', async () => {
+        const s = autoServer();
+        mockPanel();
+        const finish: Array<(rows: any[]) => void> = [];
+        (s.conn.searchFiles as jest.Mock).mockImplementation(() => new Promise((r) => finish.push(r)));
+        const first = run('one');
+        await tick(5);
+        const second = run('two');
+        await tick(5);
+        finish[0]([]); await first;
+        finish[1]([]); await second;
+        expect(s.disconnect).toHaveBeenCalledTimes(1);
+      });
+
+      it('are closed again when the search was cancelled while connecting', async () => {
+        const s = autoServer();
+        mockPanel();
+        let connected: () => void = () => undefined;
+        panel.setAutoConnectCallback(() => new Promise((r) => { connected = () => r(s.conn as any); }));
+        const search = run();
+        await tick();
+        expect(s.entry.status).toBe('connecting');
+        panel.cancelSearch();
+        expect(s.entry.status).toBeUndefined();
+        connected();
+        await search;
+        expect(s.disconnect).toHaveBeenCalledWith('auto');
+        expect(s.entry.connected).toBe(false);
+      });
+    });
+
+    describe('cancel', () => {
+      it('ends the search even when a worker waits for a folder list that never comes', async () => {
+        const a = setup('hang', {});
+        (a.conn as any).listEntries = jest.fn()
+          .mockResolvedValueOnce({ files: [], dirs: ['/a', '/b'] })
+          .mockImplementationOnce(async () => ({ files: [], dirs: [] }))
+          .mockImplementation(() => new Promise((r) => setTimeout(() => r({ files: [], dirs: [] }), 30)));
+        mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => a.conn as any);
+        const search = run();
+        await tick(10);
+        panel.cancelSearch();
+        await expect(Promise.race([search.then(() => 'ended'), tick(1000).then(() => 'still running')])).resolves.toBe('ended');
+      });
+
+      it('of one search tells the webview which one, and leaves a kept search alone', () => {
+        const messages = mockPanel();
+        const kept = new AbortController();
+        const current = new AbortController();
+        (panel as any).activeSearches.set(1, { abortController: kept, activityIds: [], kept: true, serverIds: new Set() });
+        (panel as any).activeSearches.set(2, { abortController: current, activityIds: [], kept: false, serverIds: new Set() });
+        panel.cancelSearch(2);
+        expect(current.signal.aborted).toBe(true);
+        expect(kept.signal.aborted).toBe(false);
+        expect(of(messages, 'searchCancelled')).toEqual([{ type: 'searchCancelled', searchId: 2 }]);
+        expect(of(messages, 'state').pop().isSearching).toBe(false);
+      });
+
+      it('from the activity list also ends the search in the panel', async () => {
+        const { ActivityService } = require('../services/ActivityService');
+        setMockConfig('sshLite.searchParallelProcesses', 1);
+        const a = setup('act');
+        let finish: (r: any[]) => void = () => undefined;
+        (a.conn.searchFiles as jest.Mock).mockImplementation(() => new Promise((r) => { finish = r; }));
+        const messages = mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => a.conn as any);
+        const start = ActivityService.getInstance().startActivity as jest.Mock;
+        start.mockClear();
+        const search = run();
+        await tick(5);
+        start.mock.calls[0][4].onCancel();
+        expect(of(messages, 'searchCancelled')).toHaveLength(1);
+        finish([]);
+        await search;
+      });
+
+      it('happens when the panel is closed', () => {
+        const createPanel = window.createWebviewPanel as jest.Mock;
+        let dispose: () => void = () => undefined;
+        createPanel.mockReturnValueOnce({
+          webview: { html: '', postMessage: jest.fn(), onDidReceiveMessage: jest.fn(), asWebviewUri: (u: any) => u, cspSource: '' },
+          onDidDispose: jest.fn((cb: () => void) => { dispose = cb; }),
+          reveal: jest.fn(),
+        });
+        panel.loadSortOrder(createMockExtensionContext() as any);
+        jest.spyOn(panel as any, 'getWebviewContent').mockReturnValue('');
+        panel.show();
+        const controller = new AbortController();
+        (panel as any).activeSearches.set(1, { abortController: controller, activityIds: [], kept: true, serverIds: new Set() });
+        dispose();
+        expect(controller.signal.aborted).toBe(true);
+        expect(panel.isSearchInProgress()).toBe(false);
+      });
+    });
+
+    describe('panel state', () => {
+      it('a removed folder is no longer searched', async () => {
+        const a = setup('rm', { '/old': { files: ['/old/x'] } }, { checked: false });
+        const messages = mockPanel();
+        panel.setServerList([a.entry]);
+        panel.setConnectionResolver(() => a.conn as any);
+        panel.addScope('/old', a.conn as any);
+        panel.removeServerPath('rm', 0);
+        expect(panel.hasScopes()).toBe(false);
+        await run();
+        expect(a.conn.searchFiles).not.toHaveBeenCalled();
+        expect(of(messages, 'results')).toHaveLength(1);
+      });
+
+      it('a server without saved login becomes usable when it connects and unusable when it disconnects', () => {
+        const a = setup('grey', {}, { connected: false, credential: null, disabled: true });
+        panel.setServerList([a.entry]);
+        panel.updateServerConnection('grey', true);
+        expect(a.entry.disabled).toBe(false);
+        panel.updateServerConnection('grey', false);
+        expect(a.entry.disabled).toBe(true);
+      });
+
+      it('opens a result with the query of its own tab, not of the last search', async () => {
+        const open = jest.fn().mockResolvedValue(undefined);
+        panel.setOpenFileCallback(open);
+        (panel as any).lastSearchQuery = 'newer';
+        await (panel as any).handleMessage({ type: 'openResult', result: { path: '/a', connectionId: 'c' }, line: 3, query: 'kept' });
+        expect(open).toHaveBeenCalledWith('c', '/a', 3, 'kept');
+      });
+    });
+  });
 });

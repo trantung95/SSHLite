@@ -6,6 +6,7 @@
 
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { parseHostId } from './hostId';
 
 // connectionId -> tabLabel (registered when opening files)
 const connectionTabLabels = new Map<string, string>();
@@ -37,10 +38,15 @@ export function setTabPrefixMode(mode: TabPrefixMode): void {
 }
 
 /**
- * Register a tab label for a connection (from IHostConfig.tabLabel).
+ * Register a tab label for a connection (from IHostConfig.tabLabel), or forget it when
+ * the label was cleared.
  */
-export function registerTabLabel(connectionId: string, tabLabel: string): void {
-  connectionTabLabels.set(connectionId, tabLabel);
+export function registerTabLabel(connectionId: string, tabLabel: string | undefined): void {
+  if (tabLabel) {
+    connectionTabLabels.set(connectionId, tabLabel);
+  } else {
+    connectionTabLabels.delete(connectionId);
+  }
 }
 
 /**
@@ -53,11 +59,8 @@ export function getConnectionPrefix(connectionId: string): string {
     return tabLabel;
   }
   // connectionId format: host:port:username
-  const parts = connectionId.split(':');
-  if (parts.length >= 3) {
-    return `${parts[2]}@${parts[0]}`;
-  }
-  return 'SSH';
+  const { host, port, username } = parseHostId(connectionId);
+  return Number.isNaN(port) ? 'SSH' : `${username}@${host}`;
 }
 
 /**
@@ -136,7 +139,8 @@ export function buildLocalTempPath(
 
   const base = path.posix.basename(remotePath);
   const prefix = buildTabPrefix(connectionId);
-  const fileName = prefix ? `[${prefix}] ${base}` : base;
+  // A label or user name may hold characters that no file name can ("EU/PRD", "CORP\\al", "::1").
+  const fileName = prefix ? `[${prefix.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')}] ${base}` : base;
   return { dir, filePath: path.join(dir, fileName) };
 }
 

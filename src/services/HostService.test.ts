@@ -357,18 +357,7 @@ describe('HostService', () => {
     });
   });
 
-  describe('removeHostFromSSHConfig', () => {
-    it('should remove Host block and write file', async () => {
-      const fs = require('fs');
-      fs.readFileSync.mockReturnValue('Host test\n  HostName 1.2.3.4\n');
-      mockToString.mockReturnValue('');
-
-      await service.removeHostFromSSHConfig('test');
-
-      expect(mockRemove).toHaveBeenCalledWith({ Host: 'test' });
-      expect(mockWriteFileSync).toHaveBeenCalled();
-    });
-  });
+  // removeHostFromSSHConfig is tested with a real file in HostService.sshConfig.test.ts
 
   describe('invalidateCache', () => {
     it('should clear the SSH config cache', () => {

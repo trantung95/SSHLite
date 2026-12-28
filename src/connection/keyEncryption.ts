@@ -31,6 +31,11 @@ export function isPrivateKeyEncrypted(keyData: string | Buffer): boolean {
   return false;
 }
 
+/** True when this passphrase opens the private key. */
+export function opensPrivateKey(keyData: string | Buffer, passphrase: string): boolean {
+  return !(ssh2Utils.parseKey(keyData, passphrase) instanceof Error);
+}
+
 /**
  * True if a connection error means the private key could not be decrypted with
  * the supplied passphrase — i.e. the passphrase was wrong, empty, or missing.

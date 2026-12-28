@@ -2,7 +2,7 @@
   "name": "ssh-lite",
   "displayName": "SSH Lite (SSH Tools)",
   "description": "A visual SSH client for VS Code. Browse, edit, monitor, manage services - by clicking, not typing vi/systemctl/crontab. Nothing installed on the remote server. Perfect for VPS, cloud servers (AWS/Azure/GCP), and Linux administration.",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "publisher": "hybr8",
   "engines": {
     "vscode": "^1.85.0"
@@ -918,7 +918,7 @@
       "editor/title": [
         {
           "command": "sshLite.reconnectOrphanedFile",
-          "when": "resourcePath =~ /\\[SSH\\]/ && !sshLite.isConnectedFile",
+          "when": "resourcePath =~ /ssh-lite.[0-9a-f]{8}./ && !sshLite.isConnectedFile",
           "group": "navigation"
         },
         {
@@ -931,14 +931,14 @@
       "editor/title/context": [
         {
           "command": "sshLite.reconnectOrphanedFile",
-          "when": "resourcePath =~ /\\[SSH\\]/ && !sshLite.isConnectedFile",
+          "when": "resourcePath =~ /ssh-lite.[0-9a-f]{8}./ && !sshLite.isConnectedFile",
           "group": "1_close@0"
         }
       ],
       "editor/context": [
         {
           "command": "sshLite.reconnectOrphanedFile",
-          "when": "resourcePath =~ /\\[SSH\\]/ && !sshLite.isConnectedFile",
+          "when": "resourcePath =~ /ssh-lite.[0-9a-f]{8}./ && !sshLite.isConnectedFile",
           "group": "1_modification@0"
         }
       ],
@@ -1138,37 +1138,37 @@
         },
         {
           "command": "sshLite.renamePinnedFolder",
-          "when": "view == sshLite.hosts && viewItem == pinnedFolder",
+          "when": "view == sshLite.hosts && viewItem =~ /^pinnedFolder/",
           "group": "inline@1"
         },
         {
           "command": "sshLite.deletePinnedFolder",
-          "when": "view == sshLite.hosts && viewItem == pinnedFolder",
+          "when": "view == sshLite.hosts && viewItem =~ /^pinnedFolder/",
           "group": "inline@2"
         },
         {
           "command": "sshLite.editHost",
-          "when": "view == sshLite.hosts && viewItem =~ /^(savedServer|connectedServer\\.saved)$/",
+          "when": "view == sshLite.hosts && viewItem =~ /^(savedServer|connectedServer(\\.ftp)?\\.saved(\\.sudo)?|reconnectingServer\\.saved)$/",
           "group": "1_modify@1"
         },
         {
           "command": "sshLite.removeHost",
-          "when": "view == sshLite.hosts && viewItem =~ /^(savedServer|connectedServer\\.saved)$/",
+          "when": "view == sshLite.hosts && viewItem =~ /^(savedServer|connectedServer(\\.ftp)?\\.saved(\\.sudo)?|reconnectingServer\\.saved)$/",
           "group": "1_modify@2"
         },
         {
           "command": "sshLite.renameHost",
-          "when": "view == sshLite.hosts && viewItem =~ /^(savedServer|connectedServer\\.saved)$/",
+          "when": "view == sshLite.hosts && viewItem =~ /^(savedServer|connectedServer(\\.ftp)?\\.saved(\\.sudo)?|reconnectingServer\\.saved)$/",
           "group": "1_modify@3"
         },
         {
           "command": "sshLite.setTabLabel",
-          "when": "view == sshLite.hosts && viewItem =~ /^(savedServer|connectedServer\\.saved)$/",
+          "when": "view == sshLite.hosts && viewItem =~ /^(savedServer|connectedServer(\\.ftp)?\\.saved(\\.sudo)?|reconnectingServer\\.saved)$/",
           "group": "1_modify@4"
         },
         {
           "command": "sshLite.clearCredentials",
-          "when": "view == sshLite.hosts && viewItem =~ /^(server|savedServer|connectedServer)/",
+          "when": "view == sshLite.hosts && viewItem =~ /^(server|savedServer|connectedServer|reconnectingServer)/",
           "group": "2_credentials@1"
         },
         {
@@ -1258,7 +1258,7 @@
         },
         {
           "command": "sshLite.copyHost",
-          "when": "view == sshLite.hosts && viewItem =~ /^(server|savedServer|connectedServer|credential)/",
+          "when": "view == sshLite.hosts && viewItem =~ /^(server|savedServer|connectedServer|reconnectingServer|credential)/",
           "group": "4_copy@1"
         },
         {
@@ -1808,7 +1808,7 @@
         "sshLite.searchMaxResults": {
           "type": "number",
           "default": 2000,
-          "minimum": 1,
+          "minimum": 0,
           "description": "Maximum number of search results to return (default: 2000). Set to 0 for unlimited. Higher values may be slower on large directories."
         },
         "sshLite.filterMaxResults": {
@@ -1820,8 +1820,8 @@
         "sshLite.filenameIndexMaxEntries": {
           "type": "number",
           "default": 2000000,
-          "minimum": 1000,
-          "description": "Maximum number of paths a client-side filename snapshot index may hold (default: 2,000,000 ~ a few tens of MB gzipped). A folder that would exceed this is refused rather than indexed partially — a truncated index would silently miss files. Used by the 'Index Folder for Fast Filename Search' command."
+          "minimum": 0,
+          "description": "Maximum number of paths a client-side filename snapshot index may hold (default: 2,000,000 ~ a few tens of MB gzipped). Set to 0 for unlimited. A folder that would exceed this is refused rather than indexed partially — a truncated index would silently miss files. Used by the 'Index Folder for Fast Filename Search' command."
         },
         "sshLite.searchParallelProcesses": {
           "type": "number",
@@ -1921,7 +1921,7 @@
         "command": "sshLite.connect",
         "key": "ctrl+shift+c",
         "mac": "cmd+shift+c",
-        "when": "view == sshLite.hosts"
+        "when": "focusedView == sshLite.hosts"
       },
       {
         "command": "sshLite.openTerminal",

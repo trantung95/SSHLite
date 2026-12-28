@@ -7,7 +7,9 @@
  * fetchServerStatus behavior using mocked exec results.
  */
 
+import * as vscode from 'vscode';
 import { ServerMonitorService, ServerStatus } from './ServerMonitorService';
+import { ConnectionManager } from '../connection/ConnectionManager';
 
 // Access private methods for testing parse logic
 function getServiceInstance(): ServerMonitorService {
@@ -16,12 +18,35 @@ function getServiceInstance(): ServerMonitorService {
   return ServerMonitorService.getInstance();
 }
 
+/** Add the per-call random part to the section markers, as the server's output has it. */
+function withNonce(output: string, nonce: string): string {
+  return output.replace(/^===(\w+)===$/gm, `===$1:${nonce}===`);
+}
+
 /**
  * Helper: Call the private parseServerStatus method
  */
 function parseServerStatus(output: string): ServerStatus {
   const service = getServiceInstance();
-  return (service as any).parseServerStatus(output);
+  return (service as any).parseServerStatus(withNonce(output, 'testnonce'), 'testnonce');
+}
+
+/** Lines written to the Output channel while running a monitor action. */
+async function outputOf(run: (service: ServerMonitorService) => Promise<void>): Promise<string> {
+  const service = getServiceInstance();
+  const lines: string[] = [];
+  (service as any).outputChannel = { show: jest.fn(), appendLine: (s: string) => lines.push(s), dispose: jest.fn() };
+  await run(service);
+  return lines.join('\n');
+}
+
+/** A connection whose exec answers by looking at the command (undefined = empty output). */
+function fakeConnection(answer: (command: string, nonce: string) => string | undefined): any {
+  return {
+    id: '10.0.0.1:22:admin',
+    host: { name: 'TestServer' },
+    exec: jest.fn(async (command: string) => answer(command, command.match(/M=:(\w+)/)?.[1] ?? '') ?? ''),
+  };
 }
 
 /**
@@ -363,7 +388,7 @@ describe('ServerMonitorService', () => {
       const command = mockConnection.exec.mock.calls[0][0];
       expect(command).toContain('uptime');
       expect(command).toContain('free -h');
-      expect(command).toContain('df -h');
+      expect(command).toContain('df -kP');
     });
 
     it('should handle exec error', async () => {
@@ -432,6 +457,227 @@ describe('ServerMonitorService', () => {
       const output = '===ZOMBIE_LIST===\n\n';
       const status = parseServerStatus(output);
       expect(status.zombieProcessList).toEqual([]);
+    });
+  });
+
+  describe('section markers', () => {
+    it('ignores markers in the monitor command itself when it shows up in the process list', () => {
+      const output = [
+        '===HOSTNAME===', 'web-01',
+        '===TOP_PROCS===',
+        'USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND',
+        'bob 9 0.0 0.0 1 1 ? S 10:00 0:00 sh -c echo "===HOSTNAME==="; hostname; echo "===LOADAVG:other==="',
+        '===CONNECTIONS===', '3',
+      ].join('\n');
+      const status = parseServerStatus(output);
+      expect(status.hostname).toBe('web-01');
+      expect(status.loadAverage).toBe('');
+      expect(status.topProcesses).toHaveLength(1);
+      expect(status.networkConnections).toBe(3);
+    });
+
+    it('uses a new random marker for every call and hides its own processes', async () => {
+      const service = getServiceInstance();
+      const nonces: string[] = [];
+      const connection = fakeConnection((command, nonce) => {
+        nonces.push(nonce);
+        return withNonce([
+          '===TOP_PROCS===',
+          'USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND',
+          'bob 9 99.0 0.0 1 1 ? S 10:00 0:00 ps aux --sort=-%cpu',
+          `bob 8 98.0 0.0 1 1 ? S 10:00 0:00 sh -c LC_ALL=C; M=:${nonce}; echo`,
+          'bob 7 1.0 0.0 1 1 ? S 10:00 0:00 node app.js',
+        ].join('\n'), nonce);
+      });
+      const status = await (service as any).fetchServerStatus(connection, 'cpu', 10);
+      await (service as any).fetchServerStatus(connection, 'cpu', 10);
+      expect(status.topProcesses.map((p: any) => p.command)).toEqual(['node app.js']);
+      expect(nonces[0]).toMatch(/^[0-9a-f]{16,}$/);
+      expect(nonces[1]).not.toBe(nonces[0]);
+      expect(connection.exec).toHaveBeenCalledTimes(2); // one round trip per refresh
+    });
+  });
+
+  describe('commands', () => {
+    it('run in sh with untranslated output, on one line', async () => {
+      const connection = fakeConnection(() => '');
+      await outputOf(async (s) => {
+        await s.quickStatus(connection);
+        await s.diagnoseSlowness(connection);
+        await s.watchStatus(connection, 2);
+        await s.checkService(connection, 'nginx');
+        await s.listServices(connection);
+        await s.recentLogs(connection);
+        await s.networkDiagnostics(connection);
+        await (s as any).fetchServerStatus(connection);
+      });
+      expect(connection.exec.mock.calls.length).toBeGreaterThanOrEqual(8);
+      for (const [command] of connection.exec.mock.calls) {
+        expect(command).toMatch(/^sh -c 'L=\$LC_ALL; LC_ALL=C; export LC_ALL; /);
+        expect(command).not.toContain('\n');
+        expect(command).not.toContain('&>');
+      }
+    });
+
+    it.each(['nginx; touch /tmp/x', '$(id)', '-H evil@host', 'a b', '../x', ''])('checkService refuses %j', async (name) => {
+      const connection = fakeConnection(() => '');
+      const out = await outputOf((s) => s.checkService(connection, name));
+      expect(connection.exec).not.toHaveBeenCalled();
+      expect(out).toContain('is not a service name');
+    });
+
+    it.each(['nginx', 'getty@tty1.service', 'php*', ' ssh '])('checkService accepts %j', async (name) => {
+      const connection = fakeConnection(() => 'active');
+      await outputOf((s) => s.checkService(connection, name));
+      expect(connection.exec.mock.calls[0][0]).toMatch(new RegExp(` 'sh' '${name.trim().replace('*', '\\*')}'$`));
+    });
+  });
+
+  describe('servers without GNU tools', () => {
+    const BUSYBOX = [
+      'PID   PPID  USER     VSZ  RSS  TIME  STAT COMMAND',
+      '    1     0 root     1628  880  0:00 S    /sbin/init',
+      '   20     1 app      1.5g 512m  9:59 R    node my app.js',
+      '   21     1 root     1628    4  0:00 S <  nice thing',
+    ].join('\n');
+
+    it('reads a busybox process list, with CPU as not measured', () => {
+      const procs = parseProcessList(BUSYBOX);
+      expect(procs).toHaveLength(3);
+      expect(procs[1]).toEqual({
+        pid: 20, user: 'app', cpu: null, mem: null, vsz: 1572864, rss: 524288, stat: 'R', time: '9:59', command: 'node my app.js',
+      });
+      expect(procs[2]).toMatchObject({ stat: 'S <', command: 'nice thing' });
+    });
+
+    it('reads the plain busybox list (PID USER TIME COMMAND)', () => {
+      expect(parseProcessList('PID   USER     TIME  COMMAND\n    1 root      0:01 init')[0])
+        .toMatchObject({ pid: 1, user: 'root', cpu: null, rss: null, command: 'init' });
+    });
+
+    it('fills in the memory share and orders by memory when CPU is unknown', async () => {
+      const service = getServiceInstance();
+      const status: ServerStatus = await (service as any).fetchServerStatus(fakeConnection((_c, nonce) => withNonce(
+        `===MEMORY===\nMem: 1073741824 1 1\n===TOP_PROCS===\n${BUSYBOX}\n===CONNECTIONS===\n`, nonce)), 'cpu', 2);
+      expect(status.topProcesses.map(p => [p.pid, p.cpu, p.mem])).toEqual([[20, null, 50], [1, null, 0.1]]);
+      expect(status.networkConnections).toBeNull();
+    });
+
+    it('sorts a BSD/macOS list, whose ps cannot sort', async () => {
+      const service = getServiceInstance();
+      const status: ServerStatus = await (service as any).fetchServerStatus(fakeConnection((_c, nonce) => withNonce([
+        '===TOP_PROCS===',
+        'USER               PID  %CPU %MEM      VSZ    RSS   TT  STAT STARTED      TIME COMMAND',
+        'root                 1   0.0  0.1 34000000   9000   ??  Ss   Tue09AM   1:00.00 /sbin/launchd',
+        'me                 700  80.5  2.0 35000000 300000   ??  R    10:23AM   0:10.00 /Applications/My App.app/x',
+      ].join('\n'), nonce)), 'cpu', 1);
+      expect(status.topProcesses).toHaveLength(1);
+      expect(status.topProcesses[0]).toMatchObject({ pid: 700, cpu: 80.5, command: '/Applications/My App.app/x' });
+    });
+
+    it('diagnosis says what it could not measure instead of "healthy"', async () => {
+      const out = await outputOf((s) => s.diagnoseSlowness(fakeConnection((c) => {
+        if (c.includes('/proc/loadavg')) return '0.10 0.20 0.30 1/50 99\n4\n';
+        if (c.includes('free -m')) return '              total        used        free      shared  buff/cache   available\nMem:          10000        5000        1000           0        4000        5000\nSwap:             0           0           0\n';
+        if (c.includes('ps -o')) return BUSYBOX;
+        return '';
+      })));
+      expect(out).not.toMatch(/NaN|undefined|healthy/);
+      expect(out).toContain('I/O Wait: not available');
+      expect(out).toContain('No issues found by the checks that could run.');
+      expect(out).toContain('Could not be checked on this server: I/O wait, disk space, CPU use per process.');
+      expect(out).toContain('5.1% - node my app.js');
+    });
+  });
+
+  describe('diagnoseSlowness on a measurable server', () => {
+    const answers = (io: string) => (c: string): string | undefined => {
+      if (c.includes('/proc/loadavg')) return '0.10 0.20 0.30 1/50 99\n4\n';
+      if (c.includes('free -m')) return 'total used free shared buff/cache available\nMem: 1000 500 100 0 400 500\nSwap: 0 0 0\n';
+      if (c.includes('/proc/stat')) return io;
+      if (c.includes('df -kP')) return '/dev/sda1 104857600 99614720 5242880 95% /mnt/My Backup\n';
+      if (c.includes('ps aux')) return 'USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND\nroot 1 0.0 0.1 1 1 ? S 1 1 init\n';
+      return undefined;
+    };
+
+    it('measures I/O wait from /proc/stat and names mount points with spaces in full', async () => {
+      const out = await outputOf((s) => s.diagnoseSlowness(fakeConnection(answers('cpu 100 0 100 1000 50 0 0 0 0 0\ncpu 110 0 110 1050 80 0 0 0 0 0\n'))));
+      expect(out).toContain('I/O Wait: 30%');
+      expect(out).toContain('HIGH I/O WAIT: 30%');
+      expect(out).toContain('DISK FULL: /mnt/My Backup at 95%');
+      expect(out).not.toContain('Could not be checked');
+    });
+  });
+
+  describe('parseDiskUsage with df -kP', () => {
+    it('keeps spaces in the mount point and shows readable sizes', () => {
+      expect(parseDiskUsage('/dev/sdb1    104857600 99614720   5242880      95% /mnt/My Backup')).toEqual([
+        { filesystem: '/dev/sdb1', size: '100G', used: '95G', available: '5.0G', percent: 95, mountPoint: '/mnt/My Backup' },
+      ]);
+    });
+  });
+
+  describe('quickStatus output', () => {
+    it('counts zombies as reported, without subtracting one', async () => {
+      const out = await outputOf((s) => s.quickStatus(fakeConnection((_c, nonce) =>
+        withNonce('===CONNECTIONS===\n\n===ZOMBIES===\n1\n', nonce))));
+      expect(out).toContain('Zombie Processes: 1');
+      expect(out).toContain('Network Connections: not available');
+    });
+  });
+
+  describe('live monitor panel', () => {
+    async function openPanel(connection: any): Promise<any> {
+      const service = getServiceInstance();
+      await service.openLiveMonitorPanel(connection);
+      return (vscode.window.createWebviewPanel as jest.Mock).mock.results.slice(-1)[0].value;
+    }
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('has a content security policy and no inline event handlers', async () => {
+      const connection = fakeConnection(() => '');
+      connection.host.name = '<img src=x onerror=alert(1)>';
+      const panel = await openPanel(connection);
+      const html: string = panel.webview.html;
+      const nonce = html.match(/script-src 'nonce-(\w+)'/)![1];
+      expect(html).toContain("default-src 'none'");
+      expect(html.match(/<script[^>]*>/g)).toEqual([`<script nonce="${nonce}">`]);
+      expect(html).not.toMatch(/\son\w+="/);
+      expect(html).not.toContain('<img');
+      panel._fireDispose();
+    });
+
+    it.each([
+      { command: 'setProcessCount', count: '1; touch /tmp/x; echo ' },
+      { command: 'setProcessCount', count: 1e9 },
+      { command: 'setProcessCount', count: 2.5 },
+      { command: 'setSortBy', sortBy: 'cpu; touch /tmp/x' },
+    ])('ignores %j', async (message) => {
+      const connection = fakeConnection(() => '');
+      const panel = await openPanel(connection);
+      connection.exec.mockClear();
+      panel._fireMessage(message);
+      await new Promise((r) => setImmediate(r));
+      expect(connection.exec).not.toHaveBeenCalled();
+      panel._fireMessage({ command: 'setProcessCount', count: 20 });
+      await new Promise((r) => setImmediate(r));
+      expect(connection.exec).toHaveBeenCalledTimes(1);
+      expect(connection.exec.mock.calls[0][0]).not.toContain('/tmp/x');
+      panel._fireDispose();
+    });
+
+    it('uses the new connection of the same id after a reconnect', async () => {
+      const old = fakeConnection(() => '');
+      const panel = await openPanel(old);
+      old.exec.mockClear();
+      const fresh = fakeConnection(() => '');
+      jest.spyOn(ConnectionManager.getInstance(), 'getConnection').mockImplementation((id) => (id === old.id ? fresh : undefined));
+      panel._fireMessage({ command: 'refresh' });
+      await new Promise((r) => setImmediate(r));
+      expect(fresh.exec).toHaveBeenCalledTimes(1);
+      expect(old.exec).not.toHaveBeenCalled();
+      panel._fireDispose();
     });
   });
 });

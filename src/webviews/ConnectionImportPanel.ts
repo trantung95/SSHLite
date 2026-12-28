@@ -282,7 +282,11 @@ export class ConnectionImportPanel {
     function selectedIds() { return fileRadios.filter(function (r) { return r.checked; }).map(function (r) { return r.getAttribute('data-id'); }); }
     // Light-highlight whichever side is currently selected.
     function syncHighlights() { allRadios.forEach(function (r) { var s = r.closest('.side'); if (s) { s.classList.toggle('sel', r.checked); } }); }
-    function refresh() { syncHighlights(); countEl.textContent = selectedIds().length + ' of ' + fileRadios.length + ' will be imported'; }
+    function refresh() { syncHighlights(); countEl.textContent = selectedIds().length + ' of ' + fileRadios.length + ' will be imported'; keepChoices(); }
+    // The page is rebuilt when its tab is shown again: remember the rows set to "current".
+    function keepChoices() { vscode.setState({ keepCurrent: localRadios.filter(function (r) { return r.checked; }).map(function (r) { return r.getAttribute('data-id'); }) }); }
+    var kept = (vscode.getState() || { keepCurrent: [] }).keepCurrent;
+    localRadios.forEach(function (r) { if (kept.indexOf(r.getAttribute('data-id')) >= 0) { r.checked = true; } });
     allRadios.forEach(function (r) { r.addEventListener('change', refresh); });
     document.getElementById('all').addEventListener('click', function () { fileRadios.forEach(function (r) { r.checked = true; }); refresh(); });
     document.getElementById('none').addEventListener('click', function () { localRadios.forEach(function (r) { r.checked = true; }); refresh(); });

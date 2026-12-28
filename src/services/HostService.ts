@@ -6,8 +6,8 @@ import SSHConfig from 'ssh-config';
 import { IHostConfig } from '../types';
 import { expandPath, validatePort } from '../utils/helpers';
 import { pickPrivateKeyPath } from '../utils/keyFilePicker';
-import { buildHostId, parseHostId } from '../utils/hostId';
-import { diagLog } from '../utils/diagnosticLog';
+import { buildHostId, isEndpointHost, parseHostId } from '../utils/hostId';
+import { diagLog, infoLog } from '../utils/diagnosticLog';
 
 /**
  * Resolve a saved host's effective port, defaulting by connection type:
@@ -20,6 +20,43 @@ import { diagLog } from '../utils/diagnosticLog';
 export function effectiveHostPort(h: { port?: number; connectionType?: 'ssh' | 'ftp' }): number {
   return h.port || (h.connectionType === 'ftp' ? 21 : 22);
 }
+
+/** A saved host as it is stored in the `sshLite.hosts` setting. */
+interface SavedHostRecord {
+  name: string;
+  host: string;
+  port?: number;
+  username?: string;
+  isEndpoint?: boolean;
+  privateKeyPath?: string;
+  tabLabel?: string;
+  connectionType?: 'ssh' | 'ftp';
+  secure?: boolean;
+  anonymous?: boolean;
+}
+
+/** What the user chose in Edit Host. Nothing is written until {@link HostService.applyHostEdit}. */
+export interface IHostEdit {
+  /** Every saved record of the server, before and after. */
+  changes: Array<{ from: IHostConfig; to: IHostConfig }>;
+  /** The edited record after the change. */
+  host: IHostConfig;
+  /** New private key path, '' when the key was removed, undefined when it did not change. */
+  privateKeyPath?: string;
+}
+
+/** The names on a `Host` line of an SSH config file, one or several. */
+function hostNames(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((v) => (typeof v === 'string' ? v : v.val)) : [value as string];
+}
+
+/** Keywords in an SSH config file are case-insensitive, but the ssh-config library only knows this spelling. */
+const SSH_CONFIG_KEYWORDS = new Map(
+  ['Host', 'Match', 'HostName', 'Port', 'User', 'IdentityFile'].map((k): [string, string] => [k.toLowerCase(), k])
+);
+
+/** True for a line that starts a `Host` or `Match` block. */
+const SSH_CONFIG_BLOCK_START = /^[ \t]*(?:Host|Match)[ \t=]/i;
 
 /**
  * Service for managing SSH host configurations
@@ -68,6 +105,14 @@ export class HostService {
     this.savedHostsSignature = this.getSavedHostsSignature();
     await config.update('hosts', hosts, vscode.ConfigurationTarget.Global);
     this.notifySavedHostsConfigurationChanged(reason);
+
+    const setting = config.inspect?.('hosts');
+    if (setting?.workspaceValue !== undefined || setting?.workspaceFolderValue !== undefined) {
+      void vscode.window.showWarningMessage(
+        'The Hosts panel shows the host list from this workspace (sshLite.hosts in its settings). SSH Lite changes ' +
+          'only your user settings, so this change is not visible here. Edit the workspace settings to change that list.'
+      );
+    }
   }
 
   private notifySavedHostsConfigurationChanged(reason: string): void {
@@ -119,33 +164,35 @@ export class HostService {
     const configPath = this.getSSHConfigPath();
 
     if (!fs.existsSync(configPath)) {
-      this.sshConfigHostsCache = [];
+      this.sshConfigHostsCache = null;
       return [];
     }
 
     // Check if file has been modified since last cache
+    let mtime = 0;
     try {
       const stats = fs.statSync(configPath);
       if (this.sshConfigHostsCache !== null && stats.mtimeMs === this.sshConfigMtime) {
         // Return cached hosts - file hasn't changed
         return this.sshConfigHostsCache;
       }
-      this.sshConfigMtime = stats.mtimeMs;
+      mtime = stats.mtimeMs;
     } catch {
       // If stat fails, proceed to parse
     }
 
     try {
       const content = fs.readFileSync(configPath, 'utf-8');
-      const parsed = SSHConfig.parse(content);
+      const parsed = this.parseSSHConfig(content, configPath);
       const hosts: IHostConfig[] = [];
 
       for (const section of parsed) {
-        if (section.type === SSHConfig.DIRECTIVE && section.param === 'Host') {
-          const hostPattern = section.value as string;
-
-          // Skip wildcard patterns
-          if (hostPattern.includes('*') || hostPattern.includes('?')) {
+        if (section.type !== SSHConfig.DIRECTIVE || section.param !== 'Host') {
+          continue;
+        }
+        for (const hostPattern of hostNames(section.value)) {
+          // Skip wildcard patterns and exclusions ("Host * !local")
+          if (hostPattern.includes('*') || hostPattern.includes('?') || hostPattern.startsWith('!')) {
             continue;
           }
 
@@ -182,12 +229,50 @@ export class HostService {
 
       // Cache the parsed hosts
       this.sshConfigHostsCache = hosts;
+      this.sshConfigMtime = mtime;
       return hosts;
     } catch (error) {
-      console.error('Failed to parse SSH config:', error);
-      this.sshConfigHostsCache = [];
-      return [];
+      // Not cached: the next refresh reads the file again.
+      infoLog('host-service', 'ssh-config-read-failed', { message: (error as Error).message });
+      return this.sshConfigHostsCache ?? [];
     }
+  }
+
+  /**
+   * Parse the SSH config text. One line that cannot be read (an unclosed quote) must not
+   * hide every other host: only its block is left out, and the user is told which one.
+   */
+  private parseSSHConfig(content: string, configPath: string): SSHConfig {
+    let parsed: SSHConfig;
+    try {
+      parsed = SSHConfig.parse(content);
+    } catch {
+      const readable: string[] = [];
+      const unreadable: string[] = [];
+      for (const block of content.split(/^(?=[ \t]*(?:Host|Match)[ \t=])/im)) {
+        try {
+          SSHConfig.parse(block);
+          readable.push(block);
+        } catch {
+          unreadable.push(block.trim().split(/[\r\n]/)[0]);
+        }
+      }
+      parsed = SSHConfig.parse(readable.join(''));
+      infoLog('host-service', 'ssh-config-partly-unreadable', { blocks: unreadable.length });
+      void vscode.window.showWarningMessage(
+        `SSH Lite could not read part of ${configPath}: ${unreadable.join(', ')}. ` +
+          'The hosts in that part are not listed. Look for a missing closing quote, save the file, then click Refresh Hosts.'
+      );
+    }
+
+    for (const section of parsed) {
+      for (const line of [section, ...((section as { config?: Array<typeof section> }).config ?? [])]) {
+        if (line.type === SSHConfig.DIRECTIVE) {
+          line.param = SSH_CONFIG_KEYWORDS.get(line.param.toLowerCase()) ?? line.param;
+        }
+      }
+    }
+    return parsed;
   }
 
   /**
@@ -197,6 +282,27 @@ export class HostService {
     this.sshConfigHostsCache = null;
     this.sshConfigMtime = 0;
     this.notifyHostsChanged('ssh-config-cache-invalidated');
+  }
+
+  /** True when the SSH config file has this account, apart from its entry named `exceptName`. */
+  isInSSHConfig(hostId: string, exceptName?: string): boolean {
+    return this.loadSSHConfigHosts().some((h) => h.id === hostId && h.name !== exceptName);
+  }
+
+  /**
+   * Saved hosts from the user settings, the only place SSH Lite writes them. Hosts from
+   * workspace settings are listed too, but must never be copied into the user settings.
+   */
+  private readUserHosts(config: vscode.WorkspaceConfiguration): SavedHostRecord[] {
+    const setting = config.inspect?.<SavedHostRecord[]>('hosts');
+    const hosts = setting ? setting.globalValue ?? [] : config.get<SavedHostRecord[]>('hosts', []);
+    return hosts.map((savedHost) => ({ ...savedHost }));
+  }
+
+  /** True when a saved record is the one with this id. */
+  private hasId(h: SavedHostRecord, hostId: string): boolean {
+    const { host, port, username } = parseHostId(hostId);
+    return h.host === host && effectiveHostPort(h) === port && (h.username ?? '') === username;
   }
 
   /**
@@ -256,18 +362,7 @@ export class HostService {
    */
   async saveHost(host: Omit<IHostConfig, 'id' | 'source'>): Promise<void> {
     const config = vscode.workspace.getConfiguration('sshLite');
-    const savedHosts = config.get<Array<{
-      name: string;
-      host: string;
-      port?: number;
-      username?: string;
-      isEndpoint?: boolean;
-      privateKeyPath?: string;
-      tabLabel?: string;
-      connectionType?: 'ssh' | 'ftp';
-      secure?: boolean;
-      anonymous?: boolean;
-    }>>('hosts', []).map((savedHost) => ({ ...savedHost }));
+    const savedHosts = this.readUserHosts(config);
 
     // Check for duplicate. Normalise username to '' so an endpoint (no username)
     // dedups against another endpoint on the same host:port instead of stacking.
@@ -314,6 +409,7 @@ export class HostService {
     host: string;
     port: number;
     username: string;
+    isEndpoint?: boolean;
     privateKeyPath?: string;
     tabLabel?: string;
     connectionType?: 'ssh' | 'ftp';
@@ -326,6 +422,7 @@ export class HostService {
       host?: string;
       port?: number;
       username?: string;
+      isEndpoint?: boolean;
       privateKeyPath?: string;
       tabLabel?: string;
       connectionType?: 'ssh' | 'ftp';
@@ -335,7 +432,7 @@ export class HostService {
 
     const out = [];
     for (const h of saved) {
-      if (!h || !h.name || !h.host || !h.username) {
+      if (!h || !h.name || !h.host || (!h.username && !h.isEndpoint)) {
         continue;
       }
       const isFtp = h.connectionType === 'ftp';
@@ -344,6 +441,7 @@ export class HostService {
         host: string;
         port: number;
         username: string;
+        isEndpoint?: boolean;
         privateKeyPath?: string;
         tabLabel?: string;
         connectionType?: 'ssh' | 'ftp';
@@ -353,8 +451,11 @@ export class HostService {
         name: h.name,
         host: h.host,
         port: effectiveHostPort(h),
-        username: h.username,
+        username: h.username ?? '',
       };
+      if (h.isEndpoint) {
+        entry.isEndpoint = true;
+      }
       if (h.privateKeyPath) {
         entry.privateKeyPath = h.privateKeyPath;
       }
@@ -390,6 +491,7 @@ export class HostService {
     host: string;
     port: number;
     username: string;
+    isEndpoint?: boolean;
     privateKeyPath?: string;
     tabLabel?: string;
     connectionType?: 'ssh' | 'ftp';
@@ -401,6 +503,7 @@ export class HostService {
       host: string;
       port: number;
       username: string;
+      isEndpoint?: boolean;
       privateKeyPath?: string;
       tabLabel?: string;
       connectionType?: 'ssh' | 'ftp';
@@ -417,7 +520,7 @@ export class HostService {
         return '~';
       }
       if (p.startsWith(home + path.sep) || p.startsWith(home + '/')) {
-        return '~' + p.slice(home.length);
+        return '~' + p.slice(home.length).split(path.sep).join('/');
       }
       return p;
     };
@@ -470,7 +573,8 @@ export class HostService {
    *   host that is not overwritten.
    *
    * Only the whitelisted host fields are persisted (no secrets, no stray keys),
-   * and entries missing required fields (name/host/username) are skipped.
+   * and entries missing required fields (name/host, and a username or the
+   * endpoint flag) are skipped.
    * Returns how many entries were added vs updated.
    */
   async importSavedHosts(
@@ -479,6 +583,7 @@ export class HostService {
       host: string;
       port?: number;
       username: string;
+      isEndpoint?: boolean;
       privateKeyPath?: string;
       tabLabel?: string;
       connectionType?: 'ssh' | 'ftp';
@@ -492,6 +597,7 @@ export class HostService {
       host: string;
       port: number;
       username: string;
+      isEndpoint?: boolean;
       privateKeyPath?: string;
       tabLabel?: string;
       connectionType?: 'ssh' | 'ftp';
@@ -502,15 +608,18 @@ export class HostService {
     // Whitelist + validate incoming entries (mirror loadSavedHosts' guard).
     const sanitized: SavedHostEntry[] = [];
     for (const h of hosts || []) {
-      if (!h || !h.name || !h.host || !h.username) {
+      if (!h || !h.name || !h.host || (!h.username && !h.isEndpoint)) {
         continue;
       }
       const entry: SavedHostEntry = {
         name: h.name,
         host: h.host,
         port: effectiveHostPort(h),
-        username: h.username,
+        username: h.username ?? '',
       };
+      if (h.isEndpoint) {
+        entry.isEndpoint = true;
+      }
       if (h.privateKeyPath) {
         entry.privateKeyPath = h.privateKeyPath;
       }
@@ -537,15 +646,14 @@ export class HostService {
     }
 
     // merge: upsert by host:port:username, preserve everything else.
-    const merged = config.get<Array<Record<string, unknown>>>('hosts', [])
-      .map((savedHost) => ({ ...savedHost }));
-    const keyOf = (h: { host: unknown; port?: unknown; username: unknown; connectionType?: unknown }): string =>
+    const merged = this.readUserHosts(config);
+    const keyOf = (h: { host: unknown; port?: unknown; username?: unknown; connectionType?: unknown }): string =>
       `${h.host}:${effectiveHostPort({
         port: h.port as number | undefined,
         connectionType: h.connectionType as 'ssh' | 'ftp' | undefined,
-      })}:${h.username}`;
+      })}:${h.username ?? ''}`;
     const indexByKey = new Map<string, number>();
-    merged.forEach((h, i) => indexByKey.set(keyOf(h as any), i));
+    merged.forEach((h, i) => indexByKey.set(keyOf(h), i));
 
     let added = 0;
     let updated = 0;
@@ -571,92 +679,82 @@ export class HostService {
    */
   async removeHost(hostId: string): Promise<void> {
     const config = vscode.workspace.getConfiguration('sshLite');
-    const savedHosts = config.get<Array<{
-      name: string;
-      host: string;
-      port?: number;
-      username: string;
-      privateKeyPath?: string;
-      connectionType?: 'ssh' | 'ftp';
-    }>>('hosts', []).map((savedHost) => ({ ...savedHost }));
-
-    const { host: hostAddr, port, username } = parseHostId(hostId);
-
-    const filtered = savedHosts.filter(
-      (h) => !(h.host === hostAddr && effectiveHostPort(h) === port && (h.username ?? '') === username)
-    );
+    const filtered = this.readUserHosts(config).filter((h) => !this.hasId(h, hostId));
 
     await this.updateSavedHosts(config, filtered, 'saved-host-removed');
   }
 
   /**
-   * Remove a Host block from ~/.ssh/config file
+   * Remove a host from the ~/.ssh/config file. When its `Host` line lists several names,
+   * only this name goes. Everything else in the file stays as it was typed.
    */
   async removeHostFromSSHConfig(hostName: string): Promise<void> {
     const configPath = this.getSSHConfigPath();
-    const content = fs.readFileSync(configPath, 'utf-8');
-    const parsed = SSHConfig.parse(content);
-    parsed.remove({ Host: hostName });
-    fs.writeFileSync(configPath, parsed.toString(), 'utf-8');
+    const lines = fs.readFileSync(configPath, 'utf-8').split(/(?<=\n)/);
+    const namesOn = (line: string): string[] => {
+      try {
+        return /^[ \t]*Host[ \t=]/i.test(line) ? hostNames((SSHConfig.parse(line)[0] as { value?: unknown }).value) : [];
+      } catch {
+        return []; // unreadable line, not listed in the panel either
+      }
+    };
+
+    const start = lines.findIndex((line) => namesOn(line).includes(hostName));
+    if (start < 0) {
+      throw new Error(`"${hostName}" was not found in ${configPath}. Click Refresh Hosts and try again.`);
+    }
+    if (namesOn(lines[start]).length > 1) {
+      const [, keyword, names] = /^([ \t]*Host[ \t]*=?)([\s\S]*)$/i.exec(lines[start])!;
+      const name = hostName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      lines[start] = keyword + names.replace(new RegExp(`(^|[ \\t]+)"?${name}"?(?=\\s|$)`), '');
+    } else {
+      let end = lines.findIndex((line, i) => i > start && SSH_CONFIG_BLOCK_START.test(line));
+      if (end < 0) {
+        end = lines.length;
+      }
+      // A comment at the start of a line after the last option describes the next block.
+      let last = end - 1;
+      while (last > start && /^(?:#|\s*$)/.test(lines[last])) {
+        last--;
+      }
+      const comment = lines.findIndex((line, i) => i > last && i < end && line.startsWith('#'));
+      lines.splice(start, (comment < 0 ? end : comment) - start);
+    }
+    fs.writeFileSync(configPath, lines.join(''), 'utf-8');
     this.invalidateCache();
   }
 
   /**
-   * Rename a saved host's display name
+   * Rename the display name of one saved host, or of several (all records of one server)
    */
-  async renameHost(hostId: string, newName: string): Promise<void> {
-    const config = vscode.workspace.getConfiguration('sshLite');
-    const savedHosts = config.get<Array<{
-      name: string;
-      host: string;
-      port?: number;
-      username: string;
-      privateKeyPath?: string;
-      tabLabel?: string;
-      connectionType?: 'ssh' | 'ftp';
-    }>>('hosts', []).map((savedHost) => ({ ...savedHost }));
-
-    const { host: hostAddr, port, username } = parseHostId(hostId);
-
-    const host = savedHosts.find(
-      (h) => h.host === hostAddr && effectiveHostPort(h) === port && (h.username ?? '') === username
-    );
-
-    if (host) {
+  async renameHost(hostIds: string | readonly string[], newName: string): Promise<void> {
+    await this.changeSavedHosts(hostIds, 'saved-host-renamed', (host) => {
       host.name = newName;
-      await this.updateSavedHosts(config, savedHosts, 'saved-host-renamed');
-    }
+    });
   }
 
   /**
-   * Set or clear the tab label for a saved host
+   * Set or clear the tab label for one saved host, or for several (all records of one server)
    */
-  async setTabLabel(hostId: string, tabLabel: string | undefined): Promise<void> {
-    const config = vscode.workspace.getConfiguration('sshLite');
-    const savedHosts = config.get<Array<{
-      name: string;
-      host: string;
-      port?: number;
-      username: string;
-      privateKeyPath?: string;
-      tabLabel?: string;
-      connectionType?: 'ssh' | 'ftp';
-    }>>('hosts', []).map((savedHost) => ({ ...savedHost }));
-
-    const { host: hostAddr, port, username } = parseHostId(hostId);
-
-    const host = savedHosts.find(
-      (h) => h.host === hostAddr && effectiveHostPort(h) === port && (h.username ?? '') === username
-    );
-
-    if (host) {
+  async setTabLabel(hostIds: string | readonly string[], tabLabel: string | undefined): Promise<void> {
+    await this.changeSavedHosts(hostIds, 'saved-host-tab-label-changed', (host) => {
       if (tabLabel) {
         host.tabLabel = tabLabel;
       } else {
         delete host.tabLabel;
       }
-      await this.updateSavedHosts(config, savedHosts, 'saved-host-tab-label-changed');
-    }
+    });
+  }
+
+  private async changeSavedHosts(
+    hostIds: string | readonly string[],
+    reason: string,
+    change: (host: SavedHostRecord) => void
+  ): Promise<void> {
+    const config = vscode.workspace.getConfiguration('sshLite');
+    const savedHosts = this.readUserHosts(config);
+    savedHosts.filter((h) => [hostIds].flat().some((id) => this.hasId(h, id))).forEach(change);
+    await this.updateSavedHosts(config, savedHosts, reason);
   }
 
   private notifyHostsChanged(reason: string): void {
@@ -691,21 +789,21 @@ export class HostService {
     const connectionType = typePick.value;
     const isFtp = connectionType === 'ftp';
 
-    const name = await vscode.window.showInputBox({
+    const name = (await vscode.window.showInputBox({
       prompt: 'Enter a display name for this host',
       placeHolder: 'My Server',
       ignoreFocusOut: true,
-    });
+    }))?.trim();
 
     if (!name) {
       return undefined;
     }
 
-    const host = await vscode.window.showInputBox({
+    const host = (await vscode.window.showInputBox({
       prompt: 'Enter hostname or IP address',
       placeHolder: 'example.com or 192.168.1.1',
       ignoreFocusOut: true,
-    });
+    }))?.trim();
 
     if (!host) {
       return undefined;
@@ -770,7 +868,7 @@ export class HostService {
    * user cancels. For anonymous login the username is forced to 'anonymous'.
    */
   private async promptFtpOptions(
-    current?: { secure?: boolean; anonymous?: boolean; username?: string }
+    current?: { secure?: boolean; anonymous?: boolean; username?: string; isEndpoint?: boolean }
   ): Promise<{ secure: boolean; anonymous: boolean; username: string } | undefined> {
     const securePick = await vscode.window.showQuickPick(
       [
@@ -801,12 +899,13 @@ export class HostService {
 
     let username = 'anonymous';
     if (!anonymous) {
-      const entered = await vscode.window.showInputBox({
-        prompt: 'Enter username',
-        value: current?.username && current.username !== 'anonymous' ? current.username : os.userInfo().username,
-        ignoreFocusOut: true,
-      });
-      if (!entered) {
+      const entered = await this.promptUsername(
+        current?.isEndpoint || (current?.username && current.username !== 'anonymous')
+          ? current.username
+          : os.userInfo().username,
+        current?.isEndpoint
+      );
+      if (entered === undefined) {
         return undefined;
       }
       username = entered;
@@ -816,9 +915,29 @@ export class HostService {
   }
 
   /**
-   * Prompt user to edit a host
+   * Ask for the user name. A server without accounts may keep it empty; for an account an
+   * empty answer cancels.
    */
-  async promptEditHost(hostConfig: IHostConfig): Promise<IHostConfig | undefined> {
+  private async promptUsername(value: string | undefined, isEndpoint?: boolean): Promise<string | undefined> {
+    const entered = await vscode.window.showInputBox({
+      prompt: isEndpoint ? 'Enter username, or leave empty and use Add User later' : 'Enter username',
+      value,
+      ignoreFocusOut: true,
+    });
+    return entered?.trim() || (isEndpoint && entered !== undefined ? '' : undefined);
+  }
+
+  /**
+   * Prompt user to edit a host. Nothing is written: pass the result to {@link applyHostEdit}.
+   *
+   * `serverHosts` are the saved records of the same server. Name, address, port and
+   * protocol belong to the server, so they change for all of them; user, key and FTP login
+   * change only for `hostConfig`.
+   */
+  async promptEditHost(
+    hostConfig: IHostConfig,
+    serverHosts: readonly IHostConfig[] = [hostConfig]
+  ): Promise<IHostEdit | undefined> {
     const currentType = hostConfig.connectionType ?? 'ssh';
     const typePick = await vscode.window.showQuickPick(
       [
@@ -833,21 +952,21 @@ export class HostService {
     const connectionType = typePick.value;
     const isFtp = connectionType === 'ftp';
 
-    const name = await vscode.window.showInputBox({
+    const name = (await vscode.window.showInputBox({
       prompt: 'Enter a display name for this host',
       value: hostConfig.name,
       ignoreFocusOut: true,
-    });
+    }))?.trim();
 
     if (!name) {
       return undefined;
     }
 
-    const host = await vscode.window.showInputBox({
+    const host = (await vscode.window.showInputBox({
       prompt: 'Enter hostname or IP address',
       value: hostConfig.host,
       ignoreFocusOut: true,
-    });
+    }))?.trim();
 
     if (!host) {
       return undefined;
@@ -876,6 +995,7 @@ export class HostService {
         secure: hostConfig.secure,
         anonymous: hostConfig.anonymous,
         username: hostConfig.username,
+        isEndpoint: hostConfig.isEndpoint,
       });
       if (!ftp) {
         return undefined;
@@ -884,47 +1004,87 @@ export class HostService {
       secure = ftp.secure;
       anonymous = ftp.anonymous;
     } else {
-      username = await vscode.window.showInputBox({
-        prompt: 'Enter username',
-        value: hostConfig.username,
-        ignoreFocusOut: true,
-      });
-      if (!username) {
+      username = await this.promptUsername(hostConfig.username, hostConfig.isEndpoint);
+      if (username === undefined) {
         return undefined;
       }
-      // Edit flow: never silently drop the existing key. The picker offers
-      // "Keep current key" as the first choice, and cancelling (undefined) also
-      // keeps it; only the explicit "No key" choice ('') removes it.
-      const pickedKey = await pickPrivateKeyPath({
-        title: 'Private key (Keep / Browse / Type, or No key for password auth)',
-        initialPath: hostConfig.privateKeyPath || '',
-        current: hostConfig.privateKeyPath || undefined,
-        optional: true,
-      });
-      privateKeyPath = pickedKey === undefined ? hostConfig.privateKeyPath : (pickedKey || undefined);
+      if (username) {
+        // Edit flow: never silently drop the existing key. The picker offers
+        // "Keep current key" as the first choice, and cancelling (undefined) also
+        // keeps it; only the explicit "No key" choice ('') removes it.
+        const pickedKey = await pickPrivateKeyPath({
+          title: 'Private key (Keep / Browse / Type, or No key for password auth)',
+          initialPath: hostConfig.privateKeyPath || '',
+          current: hostConfig.privateKeyPath || undefined,
+          optional: true,
+        });
+        privateKeyPath = pickedKey === undefined ? hostConfig.privateKeyPath : (pickedKey || undefined);
+      }
     }
 
-    // Remove old host
-    await this.removeHost(hostConfig.id);
+    const changes = serverHosts.map((from) => {
+      const to: IHostConfig = { ...from, name, host, port, connectionType, secure: isFtp ? secure : undefined };
+      if (from.id === hostConfig.id) {
+        to.username = username;
+        to.isEndpoint = username ? undefined : true;
+        to.privateKeyPath = privateKeyPath;
+        to.anonymous = isFtp ? anonymous : undefined;
+      }
+      to.id = buildHostId(to);
+      return { from, to };
+    });
 
-    // Save new host
-    const newConfig: Omit<IHostConfig, 'id' | 'source'> = {
-      name,
-      host,
-      port,
-      username,
-      privateKeyPath,
-      connectionType,
-      secure: isFtp ? secure : undefined,
-      anonymous: isFtp ? anonymous : undefined,
-    };
+    const others = this.getAllHosts().filter((h) => !serverHosts.some((s) => s.id === h.id));
+    const taken = changes.find(
+      ({ to }) =>
+        !isEndpointHost(to) &&
+        (others.some((h) => h.id === to.id) || changes.some((other) => other.to !== to && other.to.id === to.id))
+    );
+    if (taken) {
+      vscode.window.showErrorMessage(
+        `"${hostConfig.name}" was not changed: ${taken.to.username}@${host}:${port} is already in the Hosts panel. ` +
+          'Use another user, host or port, or remove that account first.'
+      );
+      return undefined;
+    }
 
-    await this.saveHost(newConfig);
-
+    const edited = changes.find(({ from }) => from.id === hostConfig.id)!.to;
     return {
-      ...newConfig,
-      id: `${host}:${port}:${username}`,
-      source: 'saved',
+      changes,
+      host: edited,
+      privateKeyPath: edited.privateKeyPath === hostConfig.privateKeyPath ? undefined : edited.privateKeyPath ?? '',
     };
+  }
+
+  /**
+   * Write an edit from {@link promptEditHost}. All records change in one settings write, so
+   * a failed write leaves every account as it was.
+   */
+  async applyHostEdit(edit: IHostEdit): Promise<void> {
+    const config = vscode.workspace.getConfiguration('sshLite');
+    const savedHosts = this.readUserHosts(config);
+    const changeOf = (h: SavedHostRecord) => edit.changes.find(({ from }) => this.hasId(h, from.id));
+    const untouched = savedHosts.filter((h) => !changeOf(h));
+
+    const updated: SavedHostRecord[] = [];
+    for (const record of savedHosts) {
+      const to = changeOf(record)?.to;
+      if (!to) {
+        updated.push(record);
+        continue;
+      }
+      if (isEndpointHost(to) && untouched.some((h) => this.hasId(h, to.id))) {
+        continue; // the server at the new address already has its own endpoint record
+      }
+      const { name, host, port, username, isEndpoint, connectionType, secure, anonymous } = to;
+      const next: SavedHostRecord = {
+        ...record, name, host, port, username, isEndpoint, connectionType, secure, anonymous,
+      };
+      if (edit.host === to && edit.privateKeyPath !== undefined) {
+        next.privateKeyPath = edit.privateKeyPath || undefined;
+      }
+      updated.push(next);
+    }
+    await this.updateSavedHosts(config, updated, 'saved-host-edited');
   }
 }

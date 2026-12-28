@@ -34,7 +34,8 @@ import { setMockConfig } from '../__mocks__/vscode';
 const SERVER = { id: 'save-backup', host: '127.0.0.1', port: 2201, username: 'testuser', password: 'testpass' };
 const CONTAINER = 'hybr8-prod-web-01';
 const ROOT = '/home/testuser/sshlite-it-save';
-const BACKUP_DIR = '/tmp/.ssh-lite-backups';
+const OLD_BACKUP_DIR = '/tmp/.ssh-lite-backups'; // shared by all accounts up to version 1.0.7
+let BACKUP_DIR: string; // private folder of the account, set after connecting
 
 const _knownHosts: Record<string, unknown> = {};
 
@@ -159,6 +160,7 @@ describe('FileService save-back / server backup / delete-with-backup over real S
     await conn.connect();
     (ConnectionManager.getInstance() as any)._connections.set(conn.id, conn);
     service = FileService.getInstance();
+    BACKUP_DIR = `${OLD_BACKUP_DIR}-${(await sh(conn, 'id -u')).trim()}`;
     await sh(conn, `rm -rf ${sq(ROOT)}; mkdir -p ${sq(ROOT)}`);
   }, 60000);
 
@@ -171,7 +173,7 @@ describe('FileService save-back / server backup / delete-with-backup over real S
       s.stopGlobalRefreshTimer?.();
     } catch { /* ignore */ }
     try {
-      await sh(conn, `rm -rf ${sq(ROOT)}; rm -rf ${BACKUP_DIR}/slsave* ${BACKUP_DIR}/it\\'s_* 2>/dev/null; sed -i '/slsave\\|sshlite-it-save/d' ${BACKUP_DIR}/.ssh-lite-index 2>/dev/null; true`);
+      await sh(conn, `rm -rf ${sq(ROOT)}; rm -rf ${BACKUP_DIR}/slsave* ${BACKUP_DIR}/-slsave* ${BACKUP_DIR}/it\\'s_* ${OLD_BACKUP_DIR}/slsave* 2>/dev/null; sed -i '/slsave\\|sshlite-it-save/d' ${BACKUP_DIR}/.ssh-lite-index 2>/dev/null; true`);
     } catch { /* ignore */ }
     (ConnectionManager.getInstance() as any)._connections.delete(conn.id);
     try { await conn.disconnect(); } catch { /* ignore */ }
@@ -271,7 +273,7 @@ describe('FileService save-back / server backup / delete-with-backup over real S
       expect((await conn.readFile(remote)).equals(original)).toBe(true);
     }, 60000);
 
-    it('issue regression: picker restore to the default ~/name target restores the real home file and backs it up first', async () => {
+    it('issue regression: picker restore to a ~/name target restores the real home file and backs it up first', async () => {
       // Fixed bug: "~/name" was single-quoted, so the existence check, the
       // pre-restore backup and the copy all pointed at a folder literally named "~".
       const home = (await conn.resolveHomePath()).replace(/\/+$/, '');
@@ -284,7 +286,7 @@ describe('FileService save-back / server backup / delete-with-backup over real S
         await conn.writeFile(remote, Buffer.from('current'));
         const before = await backupsOf(remote);
 
-        (vscode.window.showInputBox as jest.Mock).mockResolvedValueOnce('');
+        (vscode.window.showInputBox as jest.Mock).mockResolvedValueOnce(`~/${name}`);
         (vscode.window.showWarningMessage as jest.Mock).mockResolvedValueOnce('Restore');
         const backupName = backupPath!.split('/').pop()!;
         await (service as any).restoreBackupWithConfirmation(conn, { name: backupName, path: backupPath!, timestamp: new Date(), isDirectory: false });
@@ -352,10 +354,10 @@ describe('FileService save-back / server backup / delete-with-backup over real S
     }, 30000);
 
     it('cleanupServerBackups removes only OLD files inside the backup folder', async () => {
-      const oldBackup = `${BACKUP_DIR}/slsave-old_2020-01-01T00-00-00-000Z.txt`;
-      const freshBackup = `${BACKUP_DIR}/slsave-fresh_2099-01-01T00-00-00-000Z.txt`;
+      const oldBackup = `${OLD_BACKUP_DIR}/slsave-old_2020-01-01T00-00-00-000Z.txt`;
+      const freshBackup = `${OLD_BACKUP_DIR}/slsave-fresh_2099-01-01T00-00-00-000Z.txt`;
       const outsideOld = `${ROOT}/slsave-outside-old.txt`;
-      await sh(conn, `mkdir -p ${BACKUP_DIR}; echo old > ${sq(oldBackup)}; echo fresh > ${sq(freshBackup)}; echo outside > ${sq(outsideOld)}; touch -d '60 days ago' ${sq(oldBackup)} ${sq(outsideOld)}`);
+      await sh(conn, `mkdir -p ${OLD_BACKUP_DIR}; echo old > ${sq(oldBackup)}; echo fresh > ${sq(freshBackup)}; echo outside > ${sq(outsideOld)}; touch -d '60 days ago' ${sq(oldBackup)} ${sq(outsideOld)}`);
 
       const removed = await service.cleanupServerBackups(conn);
       expect(removed).toBeGreaterThanOrEqual(1);

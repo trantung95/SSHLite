@@ -76,6 +76,27 @@ describe('SnippetService', () => {
     expect(ok).toBe(false);
   });
 
+  it('keeps snippets added in another VS Code window', async () => {
+    const shared = mockContext();
+    service.initialize(shared);
+    const other = resetService(); // the other window has its own instance on the same storage
+    other.initialize(shared);
+
+    const mine = await service.add('mine', 'echo 1');
+    const theirs = await other.add('theirs', 'echo 2');
+    await service.rename(mine.id, 'mine too');
+    expect(service.getUserSnippets().map((s) => s.name)).toEqual(['mine too', 'theirs']);
+    expect(await service.remove(theirs.id)).toBe(true);
+    expect(other.getUserSnippets().map((s) => s.name)).toEqual(['mine too']);
+  });
+
+  it('rejects a blank new name or command', async () => {
+    const s = await service.add('df', 'df -h');
+    await expect(service.rename(s.id, '  ')).rejects.toThrow('name');
+    await expect(service.update(s.id, '  ')).rejects.toThrow('command');
+    expect(service.findById(s.id)).toMatchObject({ name: 'df', command: 'df -h' });
+  });
+
   it('does not expose built-ins as user snippets', () => {
     expect(service.getUserSnippets()).toHaveLength(0);
   });

@@ -123,14 +123,15 @@ describe.each(CI_SERVERS)('CommandGuard on $os', (server: OSServerConfig) => {
   describe('activity tracking', () => {
     it('should track exec as activity', async () => {
       const activityService = ActivityService.getInstance();
-      const beforeCount = activityService.getAllActivities().length;
 
       await guard.exec(conn, 'echo "tracked"', {
         description: 'Test tracked command',
       });
 
-      const afterCount = activityService.getAllActivities().length;
-      expect(afterCount).toBeGreaterThan(beforeCount);
+      // Not a count of all of them: earlier ones remove themselves after 3 seconds
+      const tracked = activityService.getActivitiesForConnection(conn.id)
+        .filter((activity) => activity.description === 'Test tracked command');
+      expect(tracked.map((activity) => activity.status)).toEqual(['completed']);
     });
   });
 });

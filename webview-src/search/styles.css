@@ -920,6 +920,14 @@
       background: var(--vscode-button-secondaryHoverBackground, #45494e);
     }
 
+    .search-notices {
+      padding: 6px 8px;
+      font-size: 11px;
+      color: var(--vscode-editorWarning-foreground, #cca700);
+      border-bottom: 1px solid var(--vscode-panel-border);
+      overflow-wrap: anywhere;
+    }
+
     .limit-warning {
       color: var(--vscode-editorWarning-foreground, #cca700);
       font-size: 11px;

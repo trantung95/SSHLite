@@ -69,6 +69,17 @@ services:
     volumes:
       - ./logs/sshlite-test-sudo:/var/log/sshd
 
+  # The same server once more, port 2209, for docker-hosts-tools.test.ts: that suite and
+  # docker-ssh-root-cron-service.test.ts both change root's crontab and look for leftover files.
+  ssh-tools-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.sshd-sudo
+    container_name: sshlite-test-tools
+    ports:
+      - "2209:22"
+    hostname: sudo-server
+
   # Server 5: "Manual smoke" - port 2215 — 4 distinct user configurations
   # (root / default-sudo / NOPASSWD-sudo / no-sudo) for hand-testing the
   # v0.8.15 save-as-root commands from the extension UI. Not used by any

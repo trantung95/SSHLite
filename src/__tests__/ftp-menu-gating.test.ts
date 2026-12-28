@@ -156,3 +156,40 @@ describe('FTP menu gating (issue #9)', () => {
     expect(hasCanonicalInlineEntries(moved)).toBe(false);
   });
 });
+
+describe('Hosts panel rows in every state (C23, R9)', () => {
+  /** Commands of the Hosts panel menu on a row, by their `viewItem` test. */
+  const commandsOn = (row: string): string[] =>
+    menus
+      .filter((m) => m.when?.includes('view == sshLite.hosts'))
+      .filter((m) => {
+        const regex = /viewItem =~ \/(.+?)\/(?: |$)/.exec(m.when!);
+        const exact = /viewItem == (\S+)/.exec(m.when!);
+        return regex ? new RegExp(regex[1]).test(row) : exact?.[1] === row;
+      })
+      .map((m) => m.command);
+  const onSaved = ['sshLite.editHost', 'sshLite.removeHost', 'sshLite.renameHost', 'sshLite.setTabLabel'];
+
+  it.each([
+    'savedServer', 'connectedServer.saved', 'connectedServer.saved.sudo', 'connectedServer.ftp.saved', 'reconnectingServer.saved',
+  ])('a saved server can be edited, renamed, labelled and removed as %s', (row) => {
+    expect(commandsOn(row)).toEqual(expect.arrayContaining([...onSaved, 'sshLite.clearCredentials', 'sshLite.copyHost']));
+  });
+
+  it.each(['server', 'connectedServer', 'connectedServer.sudo', 'connectedServer.ftp', 'reconnectingServer'])(
+    'a server from the SSH config cannot, as %s',
+    (row) => {
+      expect(commandsOn(row).filter((c) => onSaved.includes(c))).toEqual([]);
+      expect(commandsOn(row)).toContain('sshLite.copyHost');
+    }
+  );
+
+  it.each(['pinnedFolder', 'pinnedFolderConnected'])('%s can be renamed and deleted', (row) => {
+    expect(commandsOn(row)).toEqual(expect.arrayContaining(['sshLite.renamePinnedFolder', 'sshLite.deletePinnedFolder']));
+  });
+
+  it('connects by keyboard only while the Hosts panel has the focus (R11)', () => {
+    const keys = (pkg as any).contributes.keybindings.filter((k: any) => k.command === 'sshLite.connect');
+    expect(keys.map((k: any) => k.when)).toEqual(['focusedView == sshLite.hosts']);
+  });
+});

@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { TextDecoder } from 'util';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { SSHConnection } from '../connection/SSHConnection';
 import { IRemoteFile } from '../types';
@@ -18,11 +19,18 @@ import { isLikelyBinary, isImageFile, DEFAULT_PROGRESSIVE_CONFIG } from '../type
 import { registerTabLabel, buildLocalTempPath, buildAuxTempFileName } from '../utils/connectionPrefix';
 import { infoLog, diagLog } from '../utils/diagnosticLog';
 import { assertCapability, hasCapability } from '../utils/capabilityGuard';
+import { quoteForAnyShell } from '../utils/remoteShell';
 
 /**
  * Large file size threshold (100MB default)
  */
 const LARGE_FILE_THRESHOLD = 100 * 1024 * 1024;
+
+/** A file only root may read is checked less often: the server logs every use of sudo. */
+const SUDO_REFRESH_INTERVAL_MS = 10_000;
+
+/** A read of the server during a refresh, and how to do it through sudo when it is refused. */
+type RefreshRead = <T>(plain: () => Promise<T>, sudo: (password: string) => Promise<T>) => Promise<T>;
 
 /**
  * Images at or above this size show a progress notification while
@@ -46,6 +54,7 @@ export interface FileMapping {
   lastSyncTime: number;
   lastRemoteModTime?: number;
   lastRemoteSize?: number; // Track file size for smart refresh optimization
+  lastStatSize?: number; // Size the server reported for that content: another one for an FTP link, or a file in /sys
   originalContent?: string; // For diff tracking
   serverBackupPath?: string; // Path to backup on remote server
   remoteFile?: IRemoteFile; // Full remote file info for display (optional for preload)
@@ -53,9 +62,37 @@ export interface FileMapping {
 }
 
 /**
- * Server-side backup folder name
+ * Server-side backup folder. Each server account has its own, "<this>-<user id>", because
+ * /tmp is shared. Versions up to 1.0.7 kept the backups of all accounts in the folder
+ * without a user id: what the account has there is still listed, restored and cleared.
  */
 const SERVER_BACKUP_FOLDER = '/tmp/.ssh-lite-backups';
+const SERVER_BACKUP_INDEX = '.ssh-lite-index';
+const BACKUP_TIME = '_(\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z)';
+const BACKUP_TIME_GLOB = '_????-??-??T??-??-??-???Z';
+
+/**
+ * Start of every script that writes a backup: $d is the account's private folder. Another
+ * account may have made something of that name first, so only a real folder (not a link)
+ * that belongs to this account is used. Owner and type come from one `ls`.
+ */
+const PRIVATE_BACKUP_FOLDER_SH =
+  `umask 077; u=$(id -u) || exit 1; d=${SERVER_BACKUP_FOLDER}-$u; mkdir "$d" 2>/dev/null; ` +
+  'mine() { l=$(ls -ldn "$1" 2>/dev/null) || return 1; case $l in d*) ;; *) return 1;; esac; set -- $l; [ "$3" = "$u" ]; }; ' +
+  'if ! mine "$d" || ! chmod 700 "$d"; then echo "$d is not a private folder of this account" >&2; exit 1; fi; ';
+
+/** A backup in one of the server folders of an account. */
+interface ServerBackup {
+  name: string;
+  path: string;
+  timestamp: Date;
+  size: number;
+  isDirectory: boolean;
+  /** Where the file or folder was; unknown when no record was kept. */
+  originalPath?: string;
+  /** Permissions of the original file, for example "755": the backup itself is private. */
+  mode?: string;
+}
 
 /**
  * Backup entry for file revert
@@ -66,6 +103,64 @@ interface BackupEntry {
   content: string;
   timestamp: number;
   hostName: string;
+}
+
+/** What is known about a temp file, in a file next to it: shared by all windows and later sessions. */
+interface TempFileRecord {
+  remotePath: string;
+  connectionId: string;
+  lastAccess: number;
+  /** Hash of the local file when it last had the same text as the server. Missing for files of version 1.0.7 and before. */
+  synced?: string;
+}
+
+/** What openRemoteFile() puts in a file until its text arrives; left behind when VS Code stops then. */
+const LOADING_PLACEHOLDER = /^\/\/ Loading [^\r\n]*\.\.\.\r?\n\/\/ Size: [^\r\n]*\r?\n\/\/ Please wait\.\.\.$/;
+/** What early versions put there when the download failed. */
+const FAILED_PLACEHOLDER = /^\/\/ Failed to download [^\r\n]*\r?\n\/\/ Error: [\s\S]*\n\/\/ ?\r?\n\/\/ Close this tab and try again\.$/;
+
+/** The image format that is text: it opens in the image viewer, and can be edited in the text editor. */
+const isSvgFile = (fileName: string): boolean => /\.svg$/i.test(fileName);
+
+/** Encodings an editor may have saved a file in ("files.encoding"), UTF-8 first. */
+const FILE_ENCODINGS = [
+  'utf-8', 'utf-16le', 'utf-16be', 'windows-1252', 'windows-1250', 'windows-1251', 'windows-1253', 'windows-1254',
+  'windows-1255', 'windows-1256', 'windows-1257', 'windows-1258', 'windows-874', 'iso-8859-2', 'iso-8859-3',
+  'iso-8859-4', 'iso-8859-5', 'iso-8859-6', 'iso-8859-7', 'iso-8859-8', 'iso-8859-10', 'iso-8859-13', 'iso-8859-14',
+  'iso-8859-15', 'iso-8859-16', 'koi8-r', 'koi8-u', 'macintosh', 'ibm866', 'shift_jis', 'euc-jp', 'euc-kr', 'gb18030', 'big5',
+];
+
+/** True when these bytes are the text in some encoding. A byte order mark and the kind of line endings do not count. */
+function isTextOf(bytes: Buffer, text: string): boolean {
+  const plain = (t: string): string => t.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const wanted = plain(text);
+  if (!bytes.includes(0)) {
+    try {
+      // Text that is valid UTF-8 is nothing else, and trying the others takes seconds for a large log
+      return plain(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) === wanted;
+    } catch {
+      // Not UTF-8
+    }
+  }
+  return FILE_ENCODINGS.some((encoding) => {
+    try {
+      return plain(new TextDecoder(encoding, { fatal: true }).decode(bytes)) === wanted;
+    } catch {
+      return false; // not this encoding, or not known to this version of VS Code
+    }
+  });
+}
+
+/** Repeat a file operation that fails while another window or a virus scanner has the file open. */
+function retryBriefly<T>(operation: () => T, attempts: number): T {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return operation();
+    } catch (error) {
+      if (attempt >= attempts) { throw error; }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); // 10 ms
+    }
+  }
 }
 
 /** `mv` failed after it started: source and destination may both exist now. */
@@ -148,7 +243,11 @@ export class FileService {
 
   // Track upload state for tab decorations (uploading badge, failed badge)
   private uploadingFiles: Set<string> = new Set(); // localPath values currently uploading
+  private sudoRefreshes: WeakMap<FileMapping, number> = new WeakMap(); // when a refresh last needed sudo
   private failedUploadFiles: Set<string> = new Set(); // localPath values that failed last upload
+  private rootSaves: Map<string, { running: number; earlierUpload?: () => Promise<void> }> = new Map(); // see saveAsRootCommand()
+  private keptEditNotices: Set<string> = new Set(); // localPath values the user was told about, see offerServerVersion()
+  private deniedSaves: Map<string, { text: string }> = new Map(); // localPath -> latest text refused by permission, see offerSudoSave()
   private readonly _onUploadStateChanged = new vscode.EventEmitter<void>();
   public readonly onUploadStateChanged = this._onUploadStateChanged.event;
 
@@ -201,7 +300,7 @@ export class FileService {
         // Flush any pending upload immediately so edits aren't lost
         // (fire-and-forget: the promise is tracked in pendingUploadPromises
         // and awaited by openRemoteFile if the file is reopened)
-        this.flushPendingUpload(localPath);
+        this.flushPendingUpload(localPath).catch(() => undefined); // reported where it was started
 
         // Re-scan to update the set
         this.updateOpenFilesSet();
@@ -703,6 +802,7 @@ export class FileService {
 
     const now = Date.now();
     const maxAge = retentionHours * 60 * 60 * 1000; // Convert hours to milliseconds
+    const open = this.openLocalPaths();
     let cleanedCount = 0;
 
     // Clean files in our mappings
@@ -716,6 +816,10 @@ export class FileService {
 
       const fileAge = now - mapping.lastSyncTime;
       if (fileAge > maxAge) {
+        if (open.has(localPath) || this.keepsUnsavedEdit(localPath)) {
+          continue;
+        }
+
         // Clear any pending upload timer
         const pending = this.pendingUploads.get(localPath);
         if (pending) {
@@ -747,7 +851,7 @@ export class FileService {
           // Connection subdirectory. It now contains per-remote-folder
           // subdirectories (connHash/dirHash/file), so recurse to clean stale
           // files at any depth and prune directories that become empty.
-          cleanedCount += this.cleanupOrphansRecursive(entryPath, now, maxAge);
+          cleanedCount += this.cleanupOrphansRecursive(entryPath, now, maxAge, open);
           try {
             if (fs.readdirSync(entryPath).length === 0) {
               fs.rmdirSync(entryPath);
@@ -785,7 +889,7 @@ export class FileService {
    * than maxAge and prune directories that become empty. Best-effort: every
    * filesystem call is guarded so cleanup never throws. Returns files deleted.
    */
-  private cleanupOrphansRecursive(dir: string, now: number, maxAge: number): number {
+  private cleanupOrphansRecursive(dir: string, now: number, maxAge: number, open: Set<string>): number {
     let removed = 0;
     let entries: fs.Dirent[];
     try {
@@ -794,11 +898,13 @@ export class FileService {
       return removed;
     }
 
+    const metadataPath = this.getMetadataFilePath(dir);
+    const metadata = this.readMetadata(metadataPath);
     for (const entry of entries) {
       const entryPath = path.join(dir, entry.name);
 
       if (entry.isDirectory()) {
-        removed += this.cleanupOrphansRecursive(entryPath, now, maxAge);
+        removed += this.cleanupOrphansRecursive(entryPath, now, maxAge, open);
         // Prune the subdirectory if recursion emptied it
         try {
           if (fs.readdirSync(entryPath).length === 0) {
@@ -808,13 +914,16 @@ export class FileService {
           // Ignore errors
         }
       } else if (entry.isFile()) {
-        // Never touch files we are actively tracking
-        if (this.fileMappings.has(entryPath)) {
+        // Never touch files we are actively tracking or that are open. The metadata goes last, see below.
+        if (this.fileMappings.has(entryPath) || open.has(normalizeLocalPath(entryPath)) || entryPath === metadataPath) {
           continue;
         }
         try {
           const fileAge = now - fs.statSync(entryPath).mtimeMs;
-          if (fileAge > maxAge) {
+          // Files of version 1.0.7 have a record that does not say whether they are in sync, and go
+          // by age as before. Without any record it was lost, and the file may hold an edit.
+          const state = fileAge > maxAge ? this.syncState(entryPath, metadata[entry.name]) : undefined;
+          if (state === 'synced' || (state === 'unknown' && metadata[entry.name])) {
             fs.unlinkSync(entryPath);
             removed++;
           }
@@ -824,84 +933,262 @@ export class FileService {
       }
     }
 
+    // Without its metadata, an edit kept above would not be recognized the next time
+    try {
+      if (fs.readdirSync(dir).length === 1 && now - fs.statSync(metadataPath).mtimeMs > maxAge) {
+        fs.unlinkSync(metadataPath);
+        removed++;
+      }
+    } catch {
+      // No metadata here
+    }
+
     return removed;
   }
 
   /**
-   * Clear all temp files for all servers
+   * Clear the temp files of one server account, or of every server when none is given.
+   * Uploads that are waiting or running finish first.
    */
-  clearAllTempFiles(): number {
-    let cleanedCount = 0;
-
-    // Clear all mappings
-    // Create snapshot to avoid concurrent modification during iteration
-    const localPaths = Array.from(this.fileMappings.keys());
-    for (const localPath of localPaths) {
-      const pending = this.pendingUploads.get(localPath);
-      if (pending) {
-        clearTimeout(pending.timer);
-        this.pendingUploads.delete(localPath);
-      }
-
-      try {
-        if (fs.existsSync(localPath)) {
-          fs.unlinkSync(localPath);
-          cleanedCount++;
-        }
-      } catch {
-        // Ignore errors
-      }
+  async clearTempFilesForConnection(connectionId?: string): Promise<{ cleared: number; kept: string[] }> {
+    const uploading = () => [...this.fileMappings].filter(([localPath, mapping]) =>
+      (!connectionId || mapping.connectionId === connectionId) &&
+      (this.pendingUploads.has(localPath) || this.pendingUploadPromises.has(localPath)));
+    for (let open = uploading(); open.length > 0; open = uploading()) {
+      await Promise.all(open.map(([localPath]) => this.flushPendingUpload(localPath).catch(() => undefined)));
     }
-    this.fileMappings.clear();
-
-    // Also clean any orphan files in temp directory
-    try {
-      const files = fs.readdirSync(this.tempDir);
-      for (const file of files) {
-        const filePath = path.join(this.tempDir, file);
-        try {
-          fs.unlinkSync(filePath);
-          cleanedCount++;
-        } catch {
-          // Ignore errors
-        }
-      }
-    } catch {
-      // Ignore errors
-    }
-
-    return cleanedCount;
+    return this.removeTempFiles(connectionId);
   }
 
   /**
-   * Clear all temp files for a specific server
+   * Delete temp files, also those of other windows and earlier sessions. A file that is open
+   * in this window, or that may hold an edit the server does not have, stays: it may be the
+   * only copy.
    */
-  clearTempFilesForConnection(connectionId: string): number {
-    let cleanedCount = 0;
+  private removeTempFiles(connectionId?: string): { cleared: number; kept: string[] } {
+    const open = this.openLocalPaths();
+    const kept: string[] = [];
+    let cleared = 0;
 
-    // Create snapshot to avoid concurrent modification during iteration
-    const mappingsSnapshot = Array.from(this.fileMappings.entries());
-    for (const [localPath, mapping] of mappingsSnapshot) {
-      if (mapping.connectionId === connectionId) {
-        const pending = this.pendingUploads.get(localPath);
-        if (pending) {
-          clearTimeout(pending.timer);
-          this.pendingUploads.delete(localPath);
-        }
-
-        try {
-          if (fs.existsSync(localPath)) {
-            fs.unlinkSync(localPath);
-            cleanedCount++;
+    const clearFolder = (dir: string, folderOwner?: string): void => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      const metadataPath = this.getMetadataFilePath(dir);
+      const metadata = this.readMetadata(metadataPath);
+      let left = 0;
+      const removed: string[] = [];
+      for (const entry of entries) {
+        const localPath = normalizeLocalPath(path.join(dir, entry.name));
+        if (entry.isDirectory()) {
+          if (localPath !== this.backupDir) {
+            // <tempDir>/<hash of the connection id>/<remote folder>/<file>
+            clearFolder(localPath, dir === this.tempDir ? entry.name : folderOwner);
           }
-        } catch {
-          // Ignore errors
+          left++;
+          continue;
         }
-        this.fileMappings.delete(localPath);
+        if (localPath === normalizeLocalPath(metadataPath)) {
+          continue;
+        }
+        const mapping = this.fileMappings.get(localPath);
+        if (connectionId) {
+          const owner = mapping?.connectionId ?? metadata[entry.name]?.connectionId;
+          const mine = owner
+            ? owner === connectionId
+            : folderOwner === this.connectionFolderName(connectionId) || this.isOldBackupView(entry.name, connectionId);
+          if (!mine) {
+            left++;
+            continue;
+          }
+        }
+        if (open.has(localPath) || this.hasUnsavedEdit(localPath, metadata[entry.name])) {
+          kept.push(path.posix.basename(mapping?.remotePath || metadata[entry.name]?.remotePath || entry.name));
+          left++;
+          continue;
+        }
+        try {
+          fs.unlinkSync(localPath);
+          cleared++;
+          this.fileMappings.delete(localPath);
+          removed.push(entry.name);
+        } catch {
+          left++; // in use by another program: stays
+        }
+      }
+      try {
+        if (left === 0 && dir !== this.tempDir) {
+          fs.rmSync(metadataPath, { force: true });
+        } else if (removed.length > 0) {
+          this.updateMetadata(metadataPath, (current) => {
+            for (const name of removed) { delete current[name]; }
+          });
+        }
+        if (dir !== this.tempDir && fs.readdirSync(dir).length === 0) {
+          fs.rmdirSync(dir);
+        }
+      } catch {
+        // An empty folder left behind does no harm
+      }
+    };
+    clearFolder(this.tempDir);
+
+    this._onFileMappingsChanged.fire();
+    infoLog('file-service', 'temp-files-cleared', { connectionId: connectionId ?? 'all', cleared, kept: kept.length });
+    return { cleared, kept };
+  }
+
+  /** Tell what a Clear Temp Files command did, and which files it left and why. */
+  showTempFilesCleared({ cleared, kept }: { cleared: number; kept: string[] }): void {
+    vscode.window.setStatusBarMessage(`$(check) Cleared ${cleared} temporary file(s)`, 3000);
+    if (kept.length > 0) {
+      const names = kept.slice(0, 5).join(', ') + (kept.length > 5 ? ` and ${kept.length - 5} more` : '');
+      vscode.window.showInformationMessage(
+        `Kept ${kept.length} temporary file(s) that are open or may have changes that are not on the server: ${names}. ` +
+        'Save and close open files, then clear again. To check or delete the others yourself, use "Open Temp Files Folder".'
+      );
+    }
+  }
+
+  /** Local paths shown in any editor tab, also restored tabs that are not loaded yet. */
+  private openLocalPaths(): Set<string> {
+    const paths = new Set(vscode.workspace.textDocuments.map((d) => normalizeLocalPath(d.uri.fsPath)));
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        const input = tab.input as { uri?: vscode.Uri; original?: vscode.Uri; modified?: vscode.Uri } | undefined;
+        for (const uri of [input?.uri, input?.original, input?.modified]) {
+          if (uri) { paths.add(normalizeLocalPath(uri.fsPath)); }
+        }
       }
     }
+    return paths;
+  }
 
-    return cleanedCount;
+  /** True while a save of this file waits for its upload, or is being uploaded. */
+  private isUploadUnderWay(localPath: string): boolean {
+    return this.pendingUploads.has(localPath) || this.pendingUploadPromises.has(localPath);
+  }
+
+  /** True when this local copy holds, or may hold, text that is not on the server. */
+  private hasUnsavedEdit(
+    localPath: string,
+    record = this.readMetadata(this.getMetadataFilePath(path.dirname(localPath)))[path.basename(localPath)]
+  ): boolean {
+    return this.pendingUploads.has(localPath) || this.pendingUploadPromises.has(localPath) ||
+      this.failedUploadFiles.has(localPath) || this.activeDownloads.has(localPath) ||
+      this.syncState(localPath, record) !== 'synced';
+  }
+
+  /** True, with a log entry, when the file exists and must stay as it is because of an edit. */
+  private keepsUnsavedEdit(localPath: string): boolean {
+    if (!fs.existsSync(localPath) || !this.hasUnsavedEdit(localPath)) {
+      return false;
+    }
+    infoLog('file-service', 'temp-file-kept', { localPath, reason: 'edit-not-on-server' });
+    return true;
+  }
+
+  /**
+   * For a download that is about to replace the local copy: true when that would lose text
+   * the server does not have. `content` is what the server has now.
+   */
+  private wouldLoseEdit(localPath: string, content: Buffer): boolean {
+    if (!this.keepsUnsavedEdit(localPath)) {
+      return false;
+    }
+    const local = fs.readFileSync(localPath);
+    // Of a failed upload also the line endings count: they may be what was changed
+    return !local.equals(content) && (this.failedUploadFiles.has(localPath) || !isTextOf(local, content.toString('utf-8')));
+  }
+
+  /**
+   * Make an editor show what is on disk now, dropping its unsaved changes if it has any.
+   * "Revert File" always acts on the active editor, whatever argument it is given, so it must
+   * not run while another one is active: that would delete what the user typed there. VS Code
+   * itself reloads an unchanged editor as soon as it is visible.
+   */
+  private async showDiskVersion(document: vscode.TextDocument): Promise<void> {
+    if (vscode.window.activeTextEditor?.document !== document) {
+      if (!document.isDirty) { return; }
+      await vscode.window.showTextDocument(document, { preview: false });
+    }
+    await vscode.commands.executeCommand('workbench.action.files.revert');
+  }
+
+  /** Tell that an editor shows a kept edit instead of the server version, and offer that version. */
+  private offerServerVersion(localPath: string, mapping: FileMapping, connection: SSHConnection): void {
+    this.keptEditNotices.add(localPath);
+    const load = 'Load Server Version (lose changes)';
+    vscode.window.showWarningMessage(
+      `${path.posix.basename(mapping.remotePath)} shows your earlier text, which may not be on ${connection.host.name}. ` +
+      'Save the file to upload it, or load the version of the server.',
+      load
+    ).then(async (action) => {
+      if (action === load) {
+        await this.reloadRemoteFile(localPath, mapping, connection);
+      }
+    });
+  }
+
+  /**
+   * Open the local copy as it is when it holds an edit that may not be on the server, instead
+   * of downloading over it. Returns false when there is no such edit.
+   */
+  private async openKeptEdit(
+    connection: SSHConnection, remoteFile: IRemoteFile, localPath: string, showOpts: vscode.TextDocumentShowOptions
+  ): Promise<boolean> {
+    if (!this.keepsUnsavedEdit(localPath)) {
+      // No local copy any more (deleted by hand): what was known about its edit is over
+      this.failedUploadFiles.delete(localPath);
+      this.keptEditNotices.delete(localPath);
+      return false;
+    }
+    const known = this.fileMappings.get(localPath);
+    const isOpen = vscode.workspace.textDocuments.some((d) => normalizeLocalPath(d.uri.fsPath) === localPath);
+    if (known && (this.isUploadUnderWay(localPath) || (isOpen && this.keptEditNotices.has(localPath)))) {
+      // On its way to the server, or the user knows already
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(localPath), showOpts);
+      return true;
+    }
+    if (known) {
+      await this.startFileWatch(localPath, known);
+    }
+    const mapping = known ?? await this.mapExistingFile(localPath, connection, remoteFile);
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(localPath), showOpts);
+
+    // The server may have this text after all, for example when only the record of it was lost
+    if (remoteFile.size < LARGE_FILE_THRESHOLD) {
+      try {
+        const content = await this.readRemoteFile(connection, remoteFile.path);
+        if (!this.hasUnsavedEdit(localPath)) {
+          return true; // uploaded meanwhile
+        }
+        mapping.originalContent = content.toString('utf-8');
+        if (!this.wouldLoseEdit(localPath, content)) {
+          this.markSynced(mapping, fs.readFileSync(localPath));
+          return true;
+        }
+      } catch (error) {
+        infoLog('file-service', 'kept-edit/compare-failed', { connectionId: connection.id, remotePath: remoteFile.path, errorMessage: (error as Error).message });
+      }
+    }
+    this.offerServerVersion(localPath, mapping, connection);
+    return true;
+  }
+
+  /** Name of the folder in the temp directory that holds the files of a connection. */
+  private connectionFolderName(connectionId: string): string {
+    return path.basename(path.dirname(buildLocalTempPath(this.tempDir, connectionId, '/').dir));
+  }
+
+  /** A backup viewed in version 1.0.7 or before, when no owner was recorded for such copies. */
+  private isOldBackupView(fileName: string, connectionId: string): boolean {
+    const backupName = /^backup-view-[0-9a-f]+-(.*)$/s.exec(fileName)?.[1];
+    return !!backupName &&
+      fileName === buildAuxTempFileName('backup-view', connectionId, `${SERVER_BACKUP_FOLDER}/${backupName}`);
   }
 
   /**
@@ -989,18 +1276,45 @@ export class FileService {
   }
 
   /**
-   * Register an existing local file as an SSH file mapping.
-   * Used to reconnect orphaned files from previous sessions.
+   * Register an existing local file as an SSH file mapping, and show what the server has now.
+   * Used to reconnect the tabs of a lost connection or of an earlier session. A text that is
+   * not on the server stays, and the user is told. The temp file itself may be gone.
    */
   async registerExistingFile(
     localPath: string,
     connection: SSHConnection,
     remoteFile: IRemoteFile
   ): Promise<void> {
-    // Read the current content from local file
-    const content = fs.readFileSync(localPath, 'utf-8');
+    const mapping = await this.mapExistingFile(localPath, connection, remoteFile);
+    this.keptEditNotices.delete(localPath);
 
-    // Create mapping
+    const document = vscode.workspace.textDocuments.find((d) => normalizeLocalPath(d.uri.fsPath) === localPath);
+    if (!document?.isDirty) {
+      await this.refreshSingleFile(localPath, mapping, true);
+      return;
+    }
+    // Refresh leaves typed text alone. Tell when the server no longer has the text it is based on.
+    try {
+      const { lastSyncTime } = mapping;
+      const content = await this.readRemoteFile(connection, mapping.remotePath);
+      if (mapping.lastSyncTime !== lastSyncTime) {
+        return; // saved meanwhile
+      }
+      const text = content.toString('utf-8');
+      mapping.originalContent = text;
+      const { synced } = this.readMetadata(this.getMetadataFilePath(path.dirname(localPath)))[path.basename(localPath)] ?? {};
+      // The editor may have saved a file that is not UTF-8 as UTF-8
+      if (synced !== this.contentHash(content) && synced !== this.contentHash(Buffer.from(text, 'utf-8'))) {
+        this.offerReload(localPath, mapping, connection);
+      }
+    } catch (error) {
+      infoLog('file-service', 'reconnect/compare-failed', { connectionId: connection.id, remotePath: mapping.remotePath, errorMessage: (error as Error).message });
+    }
+  }
+
+  /** The file mapping of a tab that is open, or of a temp file that is there, without reading the server. */
+  private async mapExistingFile(localPath: string, connection: SSHConnection, remoteFile: IRemoteFile): Promise<FileMapping> {
+    // What the server has is not known yet, so size, time and text stay open: the next refresh reads it
     const mapping: FileMapping = {
       connectionId: connection.id,
       remotePath: remoteFile.path,
@@ -1008,8 +1322,6 @@ export class FileService {
       lastSyncTime: Date.now(),
       remoteFile,
       connection,
-      originalContent: content,
-      lastRemoteSize: remoteFile.size,
     };
 
     this.fileMappings.set(localPath, mapping);
@@ -1031,6 +1343,7 @@ export class FileService {
       fileSize: remoteFile.size,
       success: true,
     });
+    return mapping;
   }
 
   /**
@@ -1084,17 +1397,50 @@ export class FileService {
       fs.mkdirSync(altDir, { recursive: true });
       localPath = normalizeLocalPath(path.join(altDir, path.basename(filePath)));
     }
-    return localPath;
+    return this.findEditUnderOtherName(dir, localPath, connectionId, remotePath) ?? localPath;
   }
 
-  /** True when an open editor uses this local copy for a different remote file. */
-  private isLocalPathTaken(localPath: string, connectionId: string, remotePath: string): boolean {
-    if (!vscode.workspace.textDocuments?.some((d) => normalizeLocalPath(d.uri.fsPath) === localPath)) {
+  /**
+   * An edit of this remote file that never reached the server may be in a local copy with
+   * another name: from before a rename or a new tab label, or because the name was taken.
+   */
+  private findEditUnderOtherName(dir: string, localPath: string, connectionId: string, remotePath: string): string | undefined {
+    const folders = [dir, ...fs.readdirSync(dir).filter((name) => /^moved-\d+$/.test(name)).map((name) => path.join(dir, name))];
+    for (const folder of folders) {
+      for (const [name, record] of Object.entries(this.readMetadata(this.getMetadataFilePath(folder)))) {
+        const other = normalizeLocalPath(path.join(folder, name));
+        if (record.remotePath === remotePath && record.connectionId === connectionId && other !== localPath &&
+            fs.existsSync(other) && this.syncState(other, record) === 'edited' && !this.keepsUnsavedEdit(localPath)) {
+          return other;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** True when Windows or macOS would open the copy of another file here: "README" for "readme". */
+  private isOtherFileOnDisk(localPath: string): boolean {
+    if (!fs.existsSync(localPath)) {
       return false;
+    }
+    const name = path.basename(localPath);
+    const names = fs.readdirSync(path.dirname(localPath));
+    return !names.includes(name) &&
+      names.some((n) => n.toLowerCase() === name.toLowerCase() && n.normalize() !== name.normalize());
+  }
+
+  /** True when this local copy is open in an editor, or holds an unsaved edit, for a different remote file. */
+  private isLocalPathTaken(localPath: string, connectionId: string, remotePath: string): boolean {
+    if (this.isOtherFileOnDisk(localPath)) {
+      return true;
     }
     // After a restart there is no mapping yet, only the metadata on disk.
     const owner = this.fileMappings.get(localPath) ?? this.getRemotePathFromMetadata(localPath);
-    return !!owner && (owner.remotePath !== remotePath || owner.connectionId !== connectionId);
+    if (!owner || (owner.remotePath === remotePath && owner.connectionId === connectionId)) {
+      return false;
+    }
+    return !!vscode.workspace.textDocuments?.some((d) => normalizeLocalPath(d.uri.fsPath) === localPath) ||
+      this.keepsUnsavedEdit(localPath);
   }
 
   /**
@@ -1106,37 +1452,124 @@ export class FileService {
     return path.join(dir, '.sshLite-metadata.json');
   }
 
+  /** Metadata of the files in one temp folder; empty when there is none, or it cannot be read. */
+  private readMetadata(metadataPath: string): Record<string, TempFileRecord> {
+    if (fs.existsSync(metadataPath)) {
+      try {
+        // Version 1.0.7 writes the file in place: another window may be halfway
+        return retryBriefly(() => JSON.parse(fs.readFileSync(metadataPath, 'utf-8')) ?? {}, 3);
+      } catch {
+        // Ignore parse errors, start fresh
+      }
+    }
+    return {};
+  }
+
+  /**
+   * Change the metadata of one temp folder. It is read again right before, to keep what other
+   * windows added, and replaced as a whole: they never see a half-written file.
+   */
+  private updateMetadata(metadataPath: string, change: (metadata: Record<string, TempFileRecord>) => void): void {
+    const metadata = this.readMetadata(metadataPath);
+    change(metadata);
+    const newPath = `${metadataPath}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(newPath, JSON.stringify(metadata, null, 2));
+      retryBriefly(() => fs.renameSync(newPath, metadataPath), 10);
+    } catch (error) {
+      fs.rmSync(newPath, { force: true });
+      throw error;
+    }
+  }
+
+  /**
+   * Temp file for a read-only copy (viewed backup, one side of a diff). The owner is
+   * recorded without a remote path, so the copy can be cleared with its server but is
+   * never taken for an editable remote file.
+   */
+  private auxTempPath(kind: string, connectionId: string, remotePath: string): string {
+    const localPath = path.join(this.tempDir, buildAuxTempFileName(kind, connectionId, remotePath));
+    this.saveFileMetadata(localPath, '', connectionId);
+    return localPath;
+  }
+
   /**
    * Save file metadata to disk (remote path mapping)
    * This allows recovering the remote path after VS Code restart
+   * @param synced What the server has right now, as text or as bytes. Leave it out when that is not known.
    */
-  private saveFileMetadata(localPath: string, remotePath: string, connectionId: string): void {
+  private saveFileMetadata(localPath: string, remotePath: string, connectionId: string, synced?: string | Buffer): void {
     try {
-      const metadataPath = this.getMetadataFilePath(path.dirname(localPath));
-      let metadata: Record<string, { remotePath: string; connectionId: string; lastAccess: number }> = {};
-
-      // Load existing metadata
-      if (fs.existsSync(metadataPath)) {
-        try {
-          const content = fs.readFileSync(metadataPath, 'utf-8');
-          metadata = JSON.parse(content);
-        } catch {
-          // Ignore parse errors, start fresh
-        }
-      }
-
-      // Add/update this file's metadata
+      const hash = typeof synced === 'string' ? this.syncedTextHash(localPath, synced) : synced && this.contentHash(synced);
       const fileName = path.basename(localPath);
-      metadata[fileName] = {
-        remotePath,
-        connectionId,
-        lastAccess: Date.now(),
-      };
+      this.updateMetadata(this.getMetadataFilePath(path.dirname(localPath)), (metadata) => {
+        metadata[fileName] = {
+          remotePath,
+          connectionId,
+          lastAccess: Date.now(),
+          synced: hash ?? metadata[fileName]?.synced,
+        };
+      });
+    } catch (error) {
+      // The file then counts as one that may hold an edit: it is kept
+      infoLog('file-service', 'metadata-save-failed', { localPath, errorMessage: (error as Error).message });
+    }
+  }
 
-      // Save metadata
-      fs.writeFileSync(metadataPath, JSON.stringify(metadata, null, 2));
+  /** Record that the server has mapping.originalContent, after an upload or a refresh (then with the bytes read). */
+  private markSynced(mapping: FileMapping, content?: Buffer): void {
+    this.saveFileMetadata(mapping.localPath, mapping.remotePath, mapping.connectionId, content ?? mapping.originalContent);
+    this.keptEditNotices.delete(mapping.localPath);
+    this.deniedSaves.delete(mapping.localPath);
+    if (this.failedUploadFiles.delete(mapping.localPath)) {
+      this._onUploadStateChanged.fire();
+    }
+  }
+
+  /** The editor may write the same text with other line endings: they do not count. */
+  private contentHash(content: Buffer): string {
+    const plain = content.includes('\r') ? Buffer.from(content.toString('latin1').replace(/\r\n?/g, '\n'), 'latin1') : content;
+    return crypto.createHash('sha256').update(plain).digest('hex');
+  }
+
+  /**
+   * Hash of the local file when it holds this text, in whatever encoding the editor saved it.
+   * When it holds something else (a newer save) the hash of the text, which it does not match.
+   */
+  private syncedTextHash(localPath: string, text: string): string {
+    try {
+      const content = fs.readFileSync(localPath);
+      if (isTextOf(content, text)) {
+        return this.contentHash(content);
+      }
     } catch {
-      // Silently ignore metadata save errors
+      // No local file
+    }
+    return this.contentHash(Buffer.from(text, 'utf-8'));
+  }
+
+  /**
+   * Compare a temp file with what the server had last, from what is on disk only: the edit
+   * may come from another window or an earlier session. 'unknown' when nothing was recorded.
+   */
+  private syncState(localPath: string, record: TempFileRecord | undefined): 'synced' | 'edited' | 'unknown' {
+    // Images, and the copies in the temp folder itself (viewed backups, diffs), are never uploaded.
+    // Only an SVG can be edited, and it has a record once this version downloaded it.
+    // A crash may leave the new metadata file of updateMetadata().
+    if (path.dirname(localPath) === this.tempDir || (isImageFile(localPath) && !(isSvgFile(localPath) && record?.synced)) || path.basename(localPath).startsWith('.sshLite-metadata.json')) {
+      return 'synced';
+    }
+    try {
+      const content = fs.readFileSync(localPath);
+      if (content.length < 2000 && LOADING_PLACEHOLDER.test(content.toString('utf-8'))) {
+        return 'synced';
+      }
+      if (!record?.synced) {
+        return 'unknown';
+      }
+      return this.contentHash(content) === record.synced ? 'synced' : 'edited';
+    } catch {
+      return 'edited';
     }
   }
 
@@ -1181,10 +1614,9 @@ export class FileService {
    * Returns a release function that must be called when done
    */
   private async acquireFileLock(localPath: string): Promise<() => void> {
-    // Wait for any existing operation to complete
-    const existingLock = this.fileOperationLocks.get(localPath);
-    if (existingLock) {
-      await existingLock;
+    // Wait for any existing operation to complete. Another waiter may have been faster: look again.
+    for (let lock = this.fileOperationLocks.get(localPath); lock; lock = this.fileOperationLocks.get(localPath)) {
+      await lock;
     }
 
     // Create a new lock
@@ -1275,26 +1707,7 @@ export class FileService {
       const content = Buffer.from(backup.content, 'utf-8');
       await connection.writeFile(remotePath, content);
 
-      // Update local file if open
-      const localPath = this.findLocalPath(connection.id, remotePath);
-      if (localPath) {
-        const mapping = this.fileMappings.get(localPath);
-        if (mapping) {
-          // Write to disk first
-          this.ensureTempDir();
-          fs.writeFileSync(localPath, content);
-
-          // Update editor content if open
-          const document = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === localPath);
-          if (document) {
-            // Revert document to reload from disk
-            // Note: revert does NOT trigger onDidSaveTextDocument, so no skipNextSave needed
-            await vscode.commands.executeCommand('workbench.action.files.revert', document.uri);
-          }
-          mapping.originalContent = backup.content;
-          mapping.lastSyncTime = Date.now();
-        }
-      }
+      await this.showRestoredFiles(connection, remotePath);
 
       vscode.window.setStatusBarMessage(
         `$(check) Reverted ${path.basename(remotePath)}`, 3000
@@ -1330,34 +1743,15 @@ export class FileService {
       return undefined;
     }
     try {
-      // Generate backup filename with timestamp
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const ext = path.extname(remotePath);
-      const baseName = path.basename(remotePath, ext);
-      const backupFileName = `${baseName}_${timestamp}${ext}`;
-      const backupPath = `${SERVER_BACKUP_FOLDER}/${backupFileName}`;
-
-      // Ensure backup folder exists and copy file in one command (more reliable)
-      // Use single-quote escaping to prevent command injection via paths containing $() or backticks
-      const escRemote = remotePath.replace(/'/g, "'\\''");
-      const escBackup = backupPath.replace(/'/g, "'\\''");
-      await connection.exec(
-        `mkdir -p ${SERVER_BACKUP_FOLDER} 2>/dev/null; cp '${escRemote}' '${escBackup}' 2>/dev/null || true`
-      );
-
-      // Verify backup was created
-      const verifyResult = await connection.exec(`test -f '${escBackup}' && echo "ok" || echo "fail"`).catch(() => 'fail');
-      if (verifyResult.trim() === 'ok') {
-        // Append to index file for cross-session change tracking
-        await connection.exec(
-          `echo '${escRemote}|${escBackup}' >> ${SERVER_BACKUP_FOLDER}/.ssh-lite-index 2>/dev/null || true`
-        );
-        vscode.window.setStatusBarMessage(`$(archive) Server backup: ${backupFileName}`, 2000);
-        return backupPath;
+      const ext = path.posix.extname(remotePath);
+      const baseName = path.posix.basename(remotePath, ext);
+      const backupPath = await this.runBackupScript(
+        connection, remotePath, `${baseName}_${timestamp}${ext}`, 'cp -- "$1" "$b"');
+      if (backupPath) {
+        vscode.window.setStatusBarMessage(`$(archive) Server backup: ${path.posix.basename(backupPath)}`, 2000);
       }
-
-      // Backup failed silently - no error shown to user
-      return undefined;
+      return backupPath;
     } catch {
       // Silently fail - backup is optional and shouldn't interrupt workflow
       return undefined;
@@ -1365,50 +1759,124 @@ export class FileService {
   }
 
   /**
+   * Make a backup in the account's private folder and note where it came from. `copy` is
+   * shell text that writes "$b" from "$1" (also given: folder "$3" and name "$4" of "$1").
+   * Returns the path of the backup, or undefined when there is no complete one.
+   */
+  private async runBackupScript(
+    connection: SSHConnection, remotePath: string, backupName: string, copy: string
+  ): Promise<string | undefined> {
+    // A line of the index ends at a line break, so a path with one in it is not recorded
+    const record = /[\r\n]/.test(remotePath) ? '' :
+      `printf "%s|%s|%s\\n" "$1" "$b" "$(ls -ldnL -- "$1" | cut -c1-10)" >> "$d/${SERVER_BACKUP_INDEX}"; `;
+    const script = PRIVATE_BACKUP_FOLDER_SH +
+      'b=$d/$2; if [ -e "$b" ] || [ -L "$b" ]; then echo "$b already exists" >&2; exit 1; fi; ' +
+      `${copy} && chmod 600 "$b" || { rm -f -- "$b"; exit 1; }; ` +
+      record + 'echo "SSHLITE_BACKUP:$b"';
+    const result = await this.runScript(
+      connection, script, [remotePath, backupName, path.posix.dirname(remotePath), path.posix.basename(remotePath)]);
+    const backupPath = /^SSHLITE_BACKUP:(.*)$/m.exec(result)?.[1];
+    if (!backupPath) {
+      infoLog('file-service', 'server-backup-failed', { connectionId: connection.id, remotePath });
+    }
+    return backupPath;
+  }
+
+  /** Run a script with arguments through sh, whatever the login shell of the account is. With a password: as root. */
+  private runScript(connection: SSHConnection, script: string, args: string[], sudoPassword?: string): Promise<string> {
+    const command = ['sh -c', ...[script, 'sh', ...args].map((word) => quoteForAnyShell(word))].join(' ');
+    return sudoPassword === undefined ? connection.exec(command) : connection.sudoExec(command, sudoPassword);
+  }
+
+  /**
    * List ALL server backups (for backup viewer UI)
    */
-  async listAllServerBackups(connection: SSHConnection): Promise<{name: string, path: string, timestamp: Date, size: number, isDirectory: boolean}[]> {
+  async listAllServerBackups(connection: SSHConnection): Promise<ServerBackup[]> {
     assertCapability(connection, 'supportsServerBackup');
     try {
-      // List all files in backup folder with size
-      const result = await connection.exec(
-        `ls -lh ${SERVER_BACKUP_FOLDER} 2>/dev/null | tail -n +2 || true`
-      );
-      const lines = result.trim().split('\n').filter((f) => f.length > 0);
-
-      return lines.map((line) => {
-        // Parse ls -lh output: -rw-r--r-- 1 user group 1.5K Jan 21 12:30 filename
-        const parts = line.split(/\s+/);
-        const sizeStr = parts[4] || '0';
-        const fileName = parts.slice(8).join(' ');
-        const filePath = `${SERVER_BACKUP_FOLDER}/${fileName}`;
-        const isDirectory = fileName.endsWith('.tar.gz');
-
-        // Parse size (1.5K, 2M, etc.)
-        let size = 0;
-        const sizeMatch = sizeStr.match(/^([\d.]+)([KMGT]?)$/i);
-        if (sizeMatch) {
-          const num = parseFloat(sizeMatch[1]);
-          const unit = (sizeMatch[2] || '').toUpperCase();
-          const multipliers: Record<string, number> = { '': 1, 'K': 1024, 'M': 1024 * 1024, 'G': 1024 * 1024 * 1024, 'T': 1024 * 1024 * 1024 * 1024 };
-          size = num * (multipliers[unit] || 1);
-        }
-
-        // Extract timestamp from filename
-        const match = fileName.match(/_(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)/);
-        const timestamp = match ? new Date(match[1].replace(/-/g, (m, i) => i > 9 ? (i === 13 || i === 16 ? ':' : '.') : '-')) : new Date();
-
-        return {
-          name: fileName,
-          path: filePath,
-          timestamp,
-          size,
-          isDirectory,
-        };
-      }).sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime()); // Newest first
+      return await this.readServerBackups(connection, `*${BACKUP_TIME_GLOB}*`);
     } catch {
       return [];
     }
+  }
+
+  /**
+   * The account's own backups whose file name matches a `find -name` pattern, newest first,
+   * from its private folder and from the shared folder of earlier versions.
+   */
+  private async readServerBackups(connection: SSHConnection, namePattern: string): Promise<ServerBackup[]> {
+    // Only files of this account: it can do nothing with those of others in the shared folder.
+    const own = 'find . ! -name . -prune -type f -user "$u"';
+    const script = 'u=$(id -u) || exit 1; ' +
+      'list() { [ -d "$1" ] && [ ! -L "$1" ] && cd "$1" || return 0; echo "SSHLITE_FOLDER $1"; ' +
+      `${own} -name "$2" -exec ls -ln {} + 2>/dev/null; echo SSHLITE_INDEX; ` +
+      `${own} -name ${SERVER_BACKUP_INDEX} -exec cat {} ";" 2>/dev/null; }; ` +
+      `list "${SERVER_BACKUP_FOLDER}-$u" "$1"; list "${SERVER_BACKUP_FOLDER}" "$1"; exit 0`;
+    const output = await this.runScript(connection, script, [namePattern]);
+
+    const backups: ServerBackup[] = [];
+    for (const part of output.split(/^SSHLITE_FOLDER /m).slice(1)) {
+      const [listing, indexText = ''] = part.split(/^SSHLITE_INDEX$/m);
+      const [folder, ...lines] = listing.split('\n');
+
+      // "source|backup" and, in a private folder, "|permissions"
+      const isPrivate = folder !== SERVER_BACKUP_FOLDER;
+      const recorded = new Map<string, { originalPath: string; mode?: string }>();
+      for (const line of indexText.split('\n')) {
+        const permissions = isPrivate ? line.slice(line.lastIndexOf('|') + 1) : '';
+        const entry = isPrivate ? line.slice(0, Math.max(0, line.lastIndexOf('|'))) : line;
+        const at = entry.lastIndexOf(`|${folder}/`);
+        if (at > 0) {
+          recorded.set(entry.slice(at + 1).trim(), { originalPath: entry.slice(0, at), mode: this.octalMode(permissions) });
+        }
+      }
+
+      for (const line of lines) {
+        // ls -ln: permissions, links, user id, group id, size, date, "./name"
+        const parsed = /^-\S*\s+\d+\s+\d+\s+\d+\s+(\d+)\s.*?\s\.\/(.*)$/.exec(line);
+        const time = parsed && new RegExp(BACKUP_TIME).exec(parsed[2]);
+        if (!parsed || !time) { continue; }
+        const name = parsed[2];
+        const backupPath = `${folder}/${name}`;
+        backups.push({
+          name,
+          path: backupPath,
+          timestamp: new Date(time[1].replace(/T(\d\d)-(\d\d)-(\d\d)-/, 'T$1:$2:$3.')),
+          size: parseInt(parsed[1], 10),
+          isDirectory: name.endsWith('.tar.gz'),
+          ...recorded.get(backupPath),
+        });
+      }
+    }
+    return backups.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+  }
+
+  /** "-rwxr-x---" as "750"; undefined for anything else. */
+  private octalMode(permissions: string): string | undefined {
+    if (!/^[-\w]{10}$/.test(permissions)) { return undefined; }
+    return [1, 4, 7].map((at) => {
+      const [r, w, x] = permissions.slice(at, at + 3);
+      return (r === 'r' ? 4 : 0) + (w === 'w' ? 2 : 0) + (/[xst]/.test(x) ? 1 : 0);
+    }).join('');
+  }
+
+  /**
+   * The connected account of a server whose backups to show; asks when there are several,
+   * because each account has its own.
+   */
+  async pickBackupAccount(hosts: readonly { id: string }[]): Promise<SSHConnection | undefined> {
+    const connected = hosts
+      .map((h) => ConnectionManager.getInstance().getConnection(h.id))
+      .filter((c): c is SSHConnection => c !== undefined);
+    const usable = connected.filter((c) => hasCapability(c, 'supportsServerBackup'));
+    if (usable.length < 2) {
+      return usable[0] ?? connected[0];
+    }
+    const selected = await vscode.window.showQuickPick(
+      usable.map((connection) => ({ label: connection.host.username, description: connection.host.name, connection })),
+      { placeHolder: 'Show the backups of which user?', ignoreFocusOut: true }
+    );
+    return selected?.connection;
   }
 
   /**
@@ -1477,7 +1945,7 @@ export class FileService {
   private async viewBackupContent(connection: SSHConnection, backupPath: string): Promise<void> {
     try {
       const content = await connection.readFile(backupPath);
-      const tempPath = path.join(this.tempDir, buildAuxTempFileName('backup-view', connection.id, backupPath));
+      const tempPath = this.auxTempPath('backup-view', connection.id, backupPath);
       fs.writeFileSync(tempPath, content);
 
       const document = await vscode.workspace.openTextDocument(tempPath);
@@ -1492,17 +1960,20 @@ export class FileService {
    */
   private async restoreBackupWithConfirmation(
     connection: SSHConnection,
-    backup: { name: string; path: string; timestamp: Date; isDirectory: boolean }
+    backup: ServerBackup
   ): Promise<void> {
     assertCapability(connection, 'supportsServerBackup');
-    // Extract original path from backup name
     const originalName = backup.name.replace(/_\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(\.tar\.gz)?/, '');
+    const { originalPath } = backup;
 
     // Ask where to restore
     const restorePath = await vscode.window.showInputBox({
-      prompt: 'Restore to path (leave empty to restore to original location)',
-      placeHolder: backup.isDirectory ? `/path/to/restore/${originalName}` : `/path/to/restore/${originalName}`,
+      prompt: originalPath
+        ? `Restore to path (leave empty to restore to the original location: ${originalPath})`
+        : `The original location of "${originalName}" was not recorded. Enter the full path to restore it to`,
+      placeHolder: originalPath ?? `/path/to/restore/${originalName}`,
       value: '',
+      validateInput: (value) => (value.trim() || originalPath ? null : 'Enter the full path to restore to'),
     });
 
     if (restorePath === undefined) return; // Cancelled
@@ -1510,7 +1981,9 @@ export class FileService {
     // Resolve "~" to the real home folder once: the backup helpers below
     // single-quote the path, and no shell expands "~" inside quotes, so a
     // "~/name" target would skip the pre-restore backup and then overwrite.
-    let targetPath = restorePath || `~/${originalName}`;
+    let targetPath = restorePath.trim() ? restorePath : originalPath;
+    if (!targetPath) return;
+    if (backup.isDirectory) { targetPath = targetPath.replace(/(?<=.)\/+$/, ''); }
     if (targetPath === '~' || targetPath.startsWith('~/')) {
       try {
         const home = (await connection.resolveHomePath()).replace(/\/+$/, '');
@@ -1531,7 +2004,8 @@ export class FileService {
     try {
       // Check if target exists and backup if so
       const existsResult = await connection.exec(`test -e ${this.shellPath(targetPath)} && echo "exists" || echo "not_exists"`);
-      if (existsResult.trim() === 'exists') {
+      const exists = existsResult.trim() === 'exists';
+      if (exists) {
         // Create backup of current version before restore. The dialog promised
         // one, so never overwrite when it failed.
         const preRestoreBackup = backup.isDirectory
@@ -1553,15 +2027,82 @@ export class FileService {
       // as "$(cmd)" or "`cmd`" (folder names come from the server) would run.
       const q = (p: string) => this.shellPath(p);
       const parent = path.posix.dirname(targetPath);
-      if (backup.isDirectory) {
+      if (!backup.isDirectory) {
+        // A backup is private; a file that is gone gets the permissions it had
+        const chmod = !exists && backup.mode ? ` && chmod ${backup.mode} ${q(targetPath)}` : '';
+        await connection.exec(`mkdir -p -- ${q(parent)} && cp -- ${q(backup.path)} ${q(targetPath)}${chmod}`);
+      } else if (path.posix.basename(targetPath) === originalName) {
         await connection.exec(`mkdir -p -- ${q(parent)} && tar -xzf ${q(backup.path)} -C ${q(parent)}`);
       } else {
-        await connection.exec(`mkdir -p -- ${q(parent)} && cp -- ${q(backup.path)} ${q(targetPath)}`);
+        await this.restoreFolderAs(connection, backup.path, originalName, targetPath);
       }
+      await this.showRestoredFiles(connection, targetPath);
 
       vscode.window.setStatusBarMessage(`$(check) Restored "${originalName}" to ${targetPath}`, 3000);
     } catch (error) {
       vscode.window.showErrorMessage(`Failed to restore: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * Restore a folder backup under another name. The archive holds the original name, so it
+   * is unpacked in a temporary folder next to the target and moved into place from there.
+   */
+  private async restoreFolderAs(
+    connection: SSHConnection, backupPath: string, originalName: string, targetPath: string
+  ): Promise<void> {
+    const script =
+      'mkdir -p -- "$3" && t=$(mktemp -d "$3/.ssh-lite-restore-XXXXXX") || exit 1; ' +
+      // Read-only folders in the backup would otherwise stay behind in the temporary folder
+      'finish() { find "$t" -type d ! -perm -700 -exec chmod u+rwx {} ";" 2>/dev/null; rm -rf "$t"; exit "$1"; }; ' +
+      'tar -xzf "$1" -C "$t" && mv -- "$t/$5" "$t/$4" || finish 1; ' +
+      'if [ ! -e "$2" ] && [ ! -L "$2" ] && mv -- "$t/$4" "$2" 2>/dev/null; then echo SSHLITE_RESTORED; finish 0; fi; ' +
+      // The target exists: write the files of the backup over it, as for the original name
+      '{ cd "$t" && tar -cf - "./$4" || : > "$t/$4.failed"; } | (cd "$3" && tar -xf -) && ' +
+      '[ ! -e "$t/$4.failed" ] || finish 1; echo SSHLITE_RESTORED; finish 0';
+    const result = await this.runScript(connection, script,
+      [backupPath, targetPath, path.posix.dirname(targetPath), path.posix.basename(targetPath), originalName]);
+    if (!result.includes('SSHLITE_RESTORED')) {
+      throw new Error(`the folder was not completely restored to ${targetPath}`);
+    }
+  }
+
+  /**
+   * Show what a restore wrote in the editors that have it open: a file, or every file below
+   * a folder. A file with changes that are not on the server is left alone, and the user is told.
+   */
+  private async showRestoredFiles(connection: SSHConnection, restoredPath: string): Promise<void> {
+    const unsaved: string[] = [];
+    for (const [localPath, mapping] of [...this.fileMappings]) {
+      if (!this.isMappingUnder(mapping, connection.id, restoredPath)) { continue; }
+      const document = vscode.workspace.textDocuments.find((d) => normalizeLocalPath(d.uri.fsPath) === localPath);
+      if (document?.isDirty) {
+        unsaved.push(path.posix.basename(mapping.remotePath));
+        continue;
+      }
+      try {
+        const content = await this.readRemoteFile(connection, mapping.remotePath);
+        if (document?.isDirty || this.wouldLoseEdit(localPath, content)) { // typed while the file was read, or never uploaded
+          unsaved.push(path.posix.basename(mapping.remotePath));
+          continue;
+        }
+        fs.mkdirSync(path.dirname(localPath), { recursive: true });
+        fs.writeFileSync(localPath, content);
+        if (document) { await this.showDiskVersion(document); }
+        mapping.originalContent = content.toString('utf-8');
+        mapping.lastRemoteSize = content.length;
+        mapping.lastStatSize = undefined;
+        mapping.lastSyncTime = Date.now();
+        this.markSynced(mapping, content);
+      } catch (error) {
+        infoLog('file-service', 'restore/refresh-failed', { connectionId: connection.id, remotePath: mapping.remotePath, errorMessage: (error as Error).message });
+      }
+    }
+    if (unsaved.length > 0) {
+      vscode.window.showWarningMessage(
+        `Restored on ${connection.host.name}, but ${unsaved.join(', ')} still shows your unsaved changes. ` +
+        'Saving it overwrites the restored version; to see that version, revert the file and refresh it.'
+      );
     }
   }
 
@@ -1595,52 +2136,17 @@ export class FileService {
   async listServerBackups(connection: SSHConnection, remotePath: string): Promise<{name: string, path: string, timestamp: Date}[]> {
     assertCapability(connection, 'supportsServerBackup');
     try {
-      const baseName = path.basename(remotePath, path.extname(remotePath));
-      const ext = path.extname(remotePath);
-      const sq = (s: string) => s.replace(/'/g, "'\\''");
+      const ext = path.posix.extname(remotePath);
+      const baseName = path.posix.basename(remotePath, ext);
+      const glob = (text: string) => text.replace(/[*?[\]\\]/g, '\\$&');
+      const backups = await this.readServerBackups(connection, `${glob(baseName)}${BACKUP_TIME_GLOB}${glob(ext)}`);
 
-      // One round trip: the candidate backups (quoted, so names with spaces or
-      // quotes list at all) and the index that records which file each backup is of.
-      const marker = '__SSHLITE_INDEX__';
-      const result = await connection.exec(
-        `ls -1t -- '${sq(`${SERVER_BACKUP_FOLDER}/${baseName}_`)}'*'${sq(ext)}' 2>/dev/null || true; ` +
-        `echo '${marker}'; cat '${SERVER_BACKUP_FOLDER}/.ssh-lite-index' 2>/dev/null || true`
-      );
-      const [listing, indexText = ''] = result.split(marker);
-
-      // The glob "a_*.txt" also matches backups of "a_b.txt": keep only exact
-      // "<baseName>_<timestamp><ext>" names.
-      const reEsc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const exact = new RegExp(`^${reEsc(baseName)}_\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z${reEsc(ext)}$`);
-
-      // Backup names carry no directory, so /d1/x.txt and /d2/x.txt share names.
-      // The index line "source|backup" says whose backup it is; drop backups the
-      // index assigns to a different file. Backups missing from the index (older
-      // versions, failed append) stay listed, as before.
-      const owner = new Map<string, string>();
-      const sep = `|${SERVER_BACKUP_FOLDER}/`;
-      for (const line of indexText.split('\n')) {
-        const at = line.lastIndexOf(sep);
-        if (at > 0) { owner.set(line.slice(at + 1).trim(), line.slice(0, at)); }
-      }
-
-      const files = listing.split('\n').map((f) => f.trim()).filter((f) =>
-        f.length > 0 && exact.test(path.posix.basename(f)) && (owner.get(f) ?? remotePath) === remotePath
-      );
-      diagLog('file-service', 'list-server-backups', { connectionId: connection.id, remotePath, found: files.length, indexed: owner.size });
-
-      return files.map((filePath) => {
-        const fileName = path.basename(filePath);
-        // Extract timestamp from filename: baseName_2026-01-19T12-30-45-123Z.ext
-        const match = fileName.match(/_(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)/);
-        const timestamp = match ? new Date(match[1].replace(/-/g, (m, i) => i > 9 ? (i === 13 || i === 16 ? ':' : '.') : '-')) : new Date();
-
-        return {
-          name: fileName,
-          path: filePath,
-          timestamp,
-        };
-      });
+      // Backup names carry no directory, so /d1/x.txt and /d2/x.txt share names: drop
+      // backups recorded for a different file. Backups without a record (older versions,
+      // failed append) stay listed, as before.
+      const files = backups.filter((b) => (b.originalPath ?? remotePath) === remotePath);
+      diagLog('file-service', 'list-server-backups', { connectionId: connection.id, remotePath, found: files.length, sameName: backups.length });
+      return files;
     } catch {
       return [];
     }
@@ -1652,11 +2158,11 @@ export class FileService {
   async showServerBackupDiff(connection: SSHConnection, remotePath: string, backupPath: string): Promise<void> {
     try {
       // Download both files to temp for diff
-      const currentContent = await connection.readFile(remotePath);
+      const currentContent = await this.readRemoteFile(connection, remotePath);
       const backupContent = await connection.readFile(backupPath);
 
-      const currentTempPath = path.join(this.tempDir, buildAuxTempFileName('current', connection.id, remotePath));
-      const backupTempPath = path.join(this.tempDir, buildAuxTempFileName('backup', connection.id, backupPath));
+      const currentTempPath = this.auxTempPath('current', connection.id, remotePath);
+      const backupTempPath = this.auxTempPath('backup', connection.id, backupPath);
 
       fs.writeFileSync(currentTempPath, currentContent);
       fs.writeFileSync(backupTempPath, backupContent);
@@ -1711,28 +2217,7 @@ export class FileService {
       const escRemoteRestore = remotePath.replace(/'/g, "'\\''");
       await connection.exec(`cp '${escBackupRestore}' '${escRemoteRestore}'`);
 
-      // Update local file if open
-      const localPath = this.findLocalPath(connection.id, remotePath);
-      if (localPath) {
-        const mapping = this.fileMappings.get(localPath);
-        if (mapping) {
-          const content = await connection.readFile(remotePath);
-          const contentStr = content.toString('utf-8');
-
-          // Write to disk first
-          this.ensureTempDir();
-          fs.writeFileSync(localPath, content);
-
-          const document = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === localPath);
-          if (document) {
-            // Revert document to reload from disk
-            // Note: revert does NOT trigger onDidSaveTextDocument, so no skipNextSave needed
-            await vscode.commands.executeCommand('workbench.action.files.revert', document.uri);
-          }
-          mapping.originalContent = contentStr;
-          mapping.lastSyncTime = Date.now();
-        }
-      }
+      await this.showRestoredFiles(connection, remotePath);
 
       vscode.window.setStatusBarMessage(`$(check) Restored ${path.basename(remotePath)}`, 3000);
       return true;
@@ -1902,10 +2387,10 @@ export class FileService {
   private async showLocalBackupDiff(connection: SSHConnection, remotePath: string, backup: BackupEntry): Promise<void> {
     try {
       // Get current content from server
-      const currentContent = await connection.readFile(remotePath);
+      const currentContent = await this.readRemoteFile(connection, remotePath);
 
-      const currentTempPath = path.join(this.tempDir, buildAuxTempFileName('current', connection.id, remotePath));
-      const backupTempPath = path.join(this.tempDir, buildAuxTempFileName('local-backup', connection.id, remotePath));
+      const currentTempPath = this.auxTempPath('current', connection.id, remotePath);
+      const backupTempPath = this.auxTempPath('local-backup', connection.id, remotePath);
 
       fs.writeFileSync(currentTempPath, currentContent);
       fs.writeFileSync(backupTempPath, backup.content);
@@ -1930,21 +2415,23 @@ export class FileService {
   async openServerBackupFolder(connection: SSHConnection): Promise<void> {
     assertCapability(connection, 'supportsServerBackup');
     try {
-      // List all files in the backup folder
-      const result = await connection.exec(`ls -lh ${SERVER_BACKUP_FOLDER} 2>/dev/null || echo "No backups found"`);
+      const backups = await this.listAllServerBackups(connection);
 
-      if (result.includes('No backups found') || result.trim() === '') {
+      if (backups.length === 0) {
         vscode.window.setStatusBarMessage(`$(info) No server backups found on ${connection.host.name}`, 3000);
         return;
       }
+      const folder = path.posix.dirname(backups[0].path);
 
       // Show in output panel
       const outputChannel = vscode.window.createOutputChannel(`SSH Lite - Server Backups (${connection.host.name})`);
       outputChannel.clear();
-      outputChannel.appendLine(`=== Server Backup Folder: ${SERVER_BACKUP_FOLDER} ===`);
+      outputChannel.appendLine(`=== Server Backup Folder: ${folder} ===`);
       outputChannel.appendLine(`=== Host: ${connection.host.name} (${connection.host.username}@${connection.host.host}) ===`);
       outputChannel.appendLine('');
-      outputChannel.appendLine(result);
+      for (const backup of backups) {
+        outputChannel.appendLine(`${backup.timestamp.toLocaleString()}  ${formatFileSize(backup.size)}  ${backup.path}`);
+      }
       outputChannel.show();
 
       // Also offer to open terminal at that location
@@ -1960,11 +2447,11 @@ export class FileService {
         const terminalService = TerminalService.getInstance();
         const terminal = await terminalService.createTerminal(connection);
         if (terminal) {
-          terminal.sendText(`cd ${SERVER_BACKUP_FOLDER}`);
+          terminal.sendText(`cd ${folder}`);
         }
       } else if (action === 'Clear All Backups') {
         const confirm = await vscode.window.showWarningMessage(
-          `Clear all server backups on ${connection.host.name}?`,
+          `Clear all server backups of ${connection.host.username} on ${connection.host.name}?`,
           { modal: true },
           'Clear'
         );
@@ -1995,9 +2482,9 @@ export class FileService {
     try {
       // Count while deleting in a single pipeline (find -print -delete outputs each deleted file)
       const retentionMinutes = retentionHours * 60;
-      const result = await connection.exec(
-        `find ${SERVER_BACKUP_FOLDER} -type f -mmin +${retentionMinutes} -print -delete 2>/dev/null | wc -l || echo 0`
-      );
+      const result = await this.runScript(connection,
+        `u=$(id -u) && find "${SERVER_BACKUP_FOLDER}-$u" ${SERVER_BACKUP_FOLDER} -type f -user "$u" ` +
+        `-name "*${BACKUP_TIME_GLOB}*" -mmin +${retentionMinutes} -print -delete 2>/dev/null | wc -l || echo 0`, []);
 
       const deletedCount = parseInt(result.trim(), 10) || 0;
       return deletedCount;
@@ -2007,19 +2494,28 @@ export class FileService {
   }
 
   /**
-   * Delete all server backups for a connection
+   * Delete all server backups of the connection's account, also those of earlier versions.
+   * Throws when some are still there afterwards.
    */
   async clearServerBackups(connection: SSHConnection): Promise<number> {
     assertCapability(connection, 'supportsServerBackup');
-    try {
-      const result = await connection.exec(
-        `ls -1 ${SERVER_BACKUP_FOLDER} 2>/dev/null | wc -l; rm -rf ${SERVER_BACKUP_FOLDER}/* 2>/dev/null || true`
-      );
-      const count = parseInt(result.split('\n')[0].trim(), 10) || 0;
-      return count;
-    } catch {
-      return 0;
+    const own = 'find . ! -name . -prune -type f -user "$u"';
+    const script = 'u=$(id -u) || exit 1; n=0; left=0; ' +
+      `count() { ${own} -name "$1" -print 2>/dev/null | grep -c "^\\./"; }; ` +
+      'clear() { [ -d "$1" ] && [ ! -L "$1" ] && cd "$1" || return 0; ' +
+      `n=$((n + $(count "$2"))); ${own} -name "$2" -exec rm -f {} + 2>/dev/null; ` +
+      'l=$(count "$2"); left=$((left + l)); ' +
+      `[ "$l" != 0 ] || ${own} -name ${SERVER_BACKUP_INDEX} -exec rm -f {} + 2>/dev/null; }; ` +
+      `clear "${SERVER_BACKUP_FOLDER}-$u" "$1"; clear "${SERVER_BACKUP_FOLDER}" "$1"; echo "SSHLITE_CLEARED $n $left"`;
+    const result = /SSHLITE_CLEARED (\d+) (\d+)/.exec(await this.runScript(connection, script, [`*${BACKUP_TIME_GLOB}*`]));
+    infoLog('file-service', 'server-backups-cleared', { connectionId: connection.id, found: result?.[1], left: result?.[2] });
+    if (!result) {
+      throw new Error('the server did not confirm that the backups are deleted');
     }
+    if (result[2] !== '0') {
+      throw new Error(`${result[2]} of ${result[1]} backup(s) could not be deleted`);
+    }
+    return parseInt(result[1], 10);
   }
 
   /**
@@ -2065,6 +2561,7 @@ export class FileService {
         mapping = this.fileMappings.get(matchIgnoreCase)!;
         // Re-register with normalized key so future lookups work
         this.fileMappings.set(localPath, mapping);
+        this._onFileMappingsChanged.fire();
       } else {
         console.log(`[SSH Lite Save] SKIPPED: no file mapping for ${localPath} (${mapKeys.length} mappings registered)`);
         return;
@@ -2105,43 +2602,56 @@ export class FileService {
     const uploadFn = async () => {
       console.log(`[SSH Lite Save] Debounce fired, starting upload for ${fileName}`);
       this.pendingUploads.delete(localPath);
-      const previous = this.pendingUploadPromises.get(localPath);
-      const upload = async () => {
-        // Ask first, wait after: a newer question replaces an older one, so saving
-        // five times leaves one question, not five in a row.
-        const confirmed = await this.confirmUpload(mapping, textContent);
-        // One upload per file at a time, in the order saved: two writes to the same
-        // file at once could leave the older text, or a mix, on the server. Also wait
-        // when declined: moves look at the latest entry only, and `previous` may still run.
-        await previous?.catch(() => undefined);
-        if (!confirmed) {
-          return;
-        }
-        // Saved while the file is being moved: upload once it has arrived, to its new
-        // place. The old path is about to disappear, and the edit with it (issue #18).
-        // Look again each time: a folder can be on its way with the file it just received.
-        const moving = () => [...this.activeMoves].find((m) => this.isMappingUnder(mapping, m.connectionId, m.path));
-        for (let move = moving(); move; move = moving()) {
-          await move.done;
-        }
-        await this.uploadFileWithAudit(mapping, textContent);
-      };
-      const uploadPromise = upload();
-      this.pendingUploadPromises.set(localPath, uploadPromise);
       try {
-        await uploadPromise;
+        await this.queueUpload(
+          localPath, mapping,
+          () => this.uploadFileWithAudit(mapping, textContent),
+          () => this.confirmUpload(mapping, textContent)
+        );
         console.log(`[SSH Lite Save] Upload completed for ${fileName}`);
       } catch (err) {
         console.log(`[SSH Lite Save] Upload FAILED for ${fileName}: ${(err as Error).message}`);
-      } finally {
-        if (this.pendingUploadPromises.get(localPath) === uploadPromise) {
-          this.pendingUploadPromises.delete(localPath); // a later save may have queued behind this one
-        }
       }
     };
 
     const timer = setTimeout(uploadFn, debounceMs);
     this.pendingUploads.set(localPath, { timer, uploadFn });
+  }
+
+  /** Write a file to the server when it is its turn. Moves, cleanups and later uploads of the file wait for it. */
+  private async queueUpload(
+    localPath: string, mapping: FileMapping, upload: () => Promise<void>, confirm?: () => Promise<boolean>
+  ): Promise<void> {
+    const previous = this.pendingUploadPromises.get(localPath);
+    const run = async () => {
+      // Ask first, wait after: a newer question replaces an older one, so saving
+      // five times leaves one question, not five in a row.
+      const confirmed = !confirm || await confirm();
+      // One upload per file at a time, in the order saved: two writes to the same
+      // file at once could leave the older text, or a mix, on the server. Also wait
+      // when declined: moves look at the latest entry only, and `previous` may still run.
+      await previous?.catch(() => undefined);
+      if (!confirmed) {
+        return;
+      }
+      // Saved while the file is being moved: upload once it has arrived, to its new
+      // place. The old path is about to disappear, and the edit with it (issue #18).
+      // Look again each time: a folder can be on its way with the file it just received.
+      const moving = () => [...this.activeMoves].find((m) => this.isMappingUnder(mapping, m.connectionId, m.path));
+      for (let move = moving(); move; move = moving()) {
+        await move.done;
+      }
+      await upload();
+    };
+    const promise = run();
+    this.pendingUploadPromises.set(localPath, promise);
+    try {
+      await promise;
+    } finally {
+      if (this.pendingUploadPromises.get(localPath) === promise) {
+        this.pendingUploadPromises.delete(localPath); // a later save may have queued behind this one
+      }
+    }
   }
 
   /**
@@ -2294,7 +2804,9 @@ export class FileService {
       // Update original content and size for next diff and smart refresh
       mapping.originalContent = newContent;
       mapping.lastRemoteSize = content.length;
+      mapping.lastStatSize = undefined;
       mapping.lastSyncTime = Date.now();
+      this.markSynced(mapping);
 
       // Clear upload state — upload succeeded, tab badge removed
       this.uploadingFiles.delete(mapping.localPath);
@@ -2326,63 +2838,7 @@ export class FileService {
       }
     } catch (error) {
       const err = error as Error;
-      const fileName = path.basename(mapping.remotePath);
 
-      // Permission denied — offer sudo retry before showing normal error
-      if (this.isPermissionDenied(err) && !connection.sudoMode && connection.capabilities.supportsSudo) {
-        // Clear upload state before showing dialog
-        this.uploadingFiles.delete(mapping.localPath);
-        this.uploadSpinners.get(mapping.localPath)?.dispose();
-        this.uploadSpinners.delete(mapping.localPath);
-
-        const sudoHandled = await this.handlePermissionDenied(
-          connection,
-          fileName,
-          async (password: string) => {
-            const content = Buffer.from(newContent, 'utf-8');
-            if (connection.sudoMode) {
-              // "Sudo All" was chosen — CommandGuard now routes through sudo
-              await this.commandGuard.writeFile(connection, mapping.remotePath, content);
-            } else {
-              // "Sudo Once" — use explicit sudo write
-              await this.commandGuard.sudoWriteFile(connection, mapping.remotePath, content, password);
-            }
-
-            // Success — update state
-            this.auditService.logEdit(
-              connection.id, connection.host.name, connection.host.username,
-              mapping.remotePath, mapping.localPath,
-              oldContent, newContent, true
-            );
-            mapping.originalContent = newContent;
-            mapping.lastRemoteSize = content.length;
-            mapping.lastSyncTime = Date.now();
-            this.failedUploadFiles.delete(mapping.localPath);
-            this._onUploadStateChanged.fire();
-
-            const sudoLabel = connection.sudoMode ? ' (sudo)' : ' (sudo)';
-            vscode.window.setStatusBarMessage(
-              `$(cloud-upload) Saved ${fileName} to ${connection.host.name}${sudoLabel}`, 5000
-            );
-          }
-        );
-
-        if (sudoHandled) { return; }
-        // Fall through to normal error if user cancelled
-      }
-
-      // Log failed upload
-      this.auditService.logEdit(
-        connection.id,
-        connection.host.name,
-        connection.host.username,
-        mapping.remotePath,
-        mapping.localPath,
-        oldContent,
-        newContent,
-        false,
-        err.message
-      );
       // Mark upload failed — tab shows ✗ badge via FileDecorationProvider
       this.uploadingFiles.delete(mapping.localPath);
       this.failedUploadFiles.add(mapping.localPath);
@@ -2390,8 +2846,101 @@ export class FileService {
       // Dismiss spinner before showing error message
       this.uploadSpinners.get(mapping.localPath)?.dispose();
       this.uploadSpinners.delete(mapping.localPath);
-      vscode.window.showErrorMessage(`Failed to save ${fileName}: ${err.message}`);
-      vscode.window.setStatusBarMessage(`$(error) Save failed: ${fileName}`, 5000);
+
+      const asked = this.deniedSaves.get(mapping.localPath);
+      if (asked) {
+        asked.text = newContent; // the question that is open is now about this text
+      }
+      // Permission denied — offer sudo retry before showing normal error. Nobody waits for
+      // the answer: later saves are uploaded meanwhile.
+      if (this.isPermissionDenied(err) && !connection.sudoMode && connection.capabilities.supportsSudo) {
+        if (!asked) {
+          void this.offerSudoSave(connection, mapping, newContent, err);
+        }
+        return;
+      }
+      this.reportFailedSave(connection, mapping, newContent, err);
+    }
+  }
+
+  private reportFailedSave(connection: SSHConnection, mapping: FileMapping, newContent: string, err: Error): void {
+    const fileName = path.basename(mapping.remotePath);
+    // Log failed upload
+    this.auditService.logEdit(
+      connection.id,
+      connection.host.name,
+      connection.host.username,
+      mapping.remotePath,
+      mapping.localPath,
+      mapping.originalContent || '',
+      newContent,
+      false,
+      err.message
+    );
+    vscode.window.showErrorMessage(`Failed to save ${fileName}: ${err.message}`);
+    vscode.window.setStatusBarMessage(`$(error) Save failed: ${fileName}`, 5000);
+  }
+
+  /**
+   * Ask whether to save with sudo what was refused by permission, once per file: a newer
+   * refused save replaces the text (`deniedSaves`). When the file reaches the server in
+   * another way first, the answer no longer matters.
+   */
+  private async offerSudoSave(connection: SSHConnection, mapping: FileMapping, newContent: string, error: Error): Promise<void> {
+    const { localPath } = mapping;
+    const denied = { text: newContent };
+    this.deniedSaves.set(localPath, denied);
+    const isCurrent = () => this.deniedSaves.get(localPath) === denied;
+
+    const saveWithSudo = async (password: string): Promise<void> => {
+      if (!isCurrent()) { return; }
+      this.assertNotMovedAway(connection, mapping);
+      const current = this.currentConnection(connection);
+      const { text } = denied;
+      const oldContent = mapping.originalContent || '';
+      const content = Buffer.from(text, 'utf-8');
+      if (current.sudoMode) {
+        // "Sudo All" was chosen — CommandGuard now routes through sudo
+        await this.commandGuard.writeFile(current, mapping.remotePath, content);
+      } else {
+        // "Sudo Once" — use explicit sudo write
+        await this.commandGuard.sudoWriteFile(current, mapping.remotePath, content, password);
+      }
+
+      // Success — update state
+      this.auditService.logEdit(
+        connection.id, connection.host.name, connection.host.username,
+        mapping.remotePath, localPath,
+        oldContent, text, true
+      );
+      mapping.originalContent = text;
+      mapping.lastRemoteSize = content.length;
+      mapping.lastStatSize = undefined;
+      mapping.lastSyncTime = Date.now();
+      this.markSynced(mapping);
+
+      vscode.window.setStatusBarMessage(
+        `$(cloud-upload) Saved ${path.basename(mapping.remotePath)} to ${connection.host.name} (sudo)`, 5000
+      );
+    };
+
+    try {
+      const handled = await this.handlePermissionDenied(connection, path.basename(mapping.remotePath),
+        (password) => this.queueUpload(localPath, mapping, () => saveWithSudo(password)));
+      if (!handled && isCurrent()) {
+        this.reportFailedSave(connection, mapping, denied.text, error);
+      }
+    } catch (err) {
+      infoLog('file-service', 'sudo-save-failed', { connectionId: connection.id, remotePath: mapping.remotePath, errorMessage: (err as Error).message });
+    } finally {
+      if (isCurrent()) { this.deniedSaves.delete(localPath); }
+    }
+  }
+
+  /** A write that waited for a move must not go to the old server when the file went to another one. */
+  private assertNotMovedAway(connection: SSHConnection, mapping: FileMapping): void {
+    if (mapping.connectionId !== connection.id) {
+      throw new Error('the file was moved to another server meanwhile. Save it again.');
     }
   }
 
@@ -2403,8 +2952,8 @@ export class FileService {
       const oldContent = mapping.originalContent || '';
 
       // Create temp files for diff
-      const oldTempPath = path.join(this.tempDir, buildAuxTempFileName('diff-old', mapping.connectionId, mapping.remotePath));
-      const newTempPath = path.join(this.tempDir, buildAuxTempFileName('diff-new', mapping.connectionId, mapping.remotePath));
+      const oldTempPath = this.auxTempPath('diff-old', mapping.connectionId, mapping.remotePath);
+      const newTempPath = this.auxTempPath('diff-new', mapping.connectionId, mapping.remotePath);
 
       fs.writeFileSync(oldTempPath, oldContent);
       fs.writeFileSync(newTempPath, newContent);
@@ -2591,6 +3140,11 @@ export class FileService {
       return;
     }
 
+    // An SVG that is only shown in the image viewer is read again when it is opened, as other images
+    if (!openDoc && isSvgFile(localPath)) {
+      return;
+    }
+
     // Check if local file still exists - if not, clean up the mapping
     if (!fs.existsSync(localPath)) {
       // Check if the document is still open in VS Code
@@ -2601,7 +3155,7 @@ export class FileService {
         return;
       }
       // Document is open but file deleted - recreate temp directory and file
-      this.ensureTempDir();
+      fs.mkdirSync(path.dirname(localPath), { recursive: true });
     }
 
     // Try to acquire lock - if already locked, skip this refresh cycle
@@ -2617,13 +3171,26 @@ export class FileService {
     this.filesLoading.add(mapping.remotePath);
     this._onFileLoadingChanged.fire({ remotePath: mapping.remotePath, isLoading: true });
 
+    // With Sudo Mode on, also a file that only root may read
+    const sudoAllowed = Date.now() - (this.sudoRefreshes.get(mapping) ?? 0) >= SUDO_REFRESH_INTERVAL_MS;
+    const read: RefreshRead = (plain, sudo) => this.withSudoMode(connection, plain, (password) => {
+      if (!sudoAllowed) {
+        throw new Error('Checked a moment ago');
+      }
+      this.sudoRefreshes.set(mapping, Date.now());
+      return sudo(password);
+    });
+
     try {
       // Step 1: Get current remote file stats
-      const stats = await connection.stat(mapping.remotePath);
+      const stats = await read(
+        () => connection.stat(mapping.remotePath),
+        (password) => connection.sudoStat(mapping.remotePath, password));
       const currentSize = stats.size;
       const currentMTime = stats.modifiedTime;
       const previousSize = mapping.lastRemoteSize ?? 0;
       const previousMTime = mapping.lastRemoteModTime ?? 0;
+      const { lastSyncTime } = mapping;
 
       // FAST PATH: if size AND mtime are unchanged since the last sync, the
       // file is identical — skip the full re-download. Without this, the
@@ -2634,43 +3201,34 @@ export class FileService {
       // poll on the extension host — when combined with an active wide
       // search, it crashes the host within a minute.
       if (previousSize > 0 && previousMTime > 0 &&
-          currentSize === previousSize && currentMTime === previousMTime) {
+          (currentSize === previousSize || currentSize === mapping.lastStatSize) && currentMTime === previousMTime) {
         return;
       }
 
       const smartThreshold = this.getSmartRefreshThreshold();
 
-      let content: Buffer;
-      let usedSmartRefresh = false;
-
       // Step 2: Smart refresh decision tree
-      // Use tail optimization if: threshold > 0, file is large, file grew (not shrunk or replaced)
-      if (smartThreshold > 0 && previousSize > 0 && currentSize > smartThreshold && currentSize > previousSize) {
-        // File is large and grew - use tail optimization to fetch only new bytes
-        try {
-          const newBytes = await connection.readFileTail(mapping.remotePath, previousSize);
+      // Use tail optimization if: threshold > 0, file is large, file did not shrink
+      const grown = smartThreshold > 0 && previousSize > 0 && currentSize > smartThreshold && currentSize >= previousSize
+        ? await this.readGrownFile(connection, mapping.remotePath, localPath, previousSize, read)
+        : undefined;
+      const usedSmartRefresh = grown !== undefined;
+      if (grown && isFocused) {
+        vscode.window.setStatusBarMessage(
+          `$(zap) Smart refresh: ${path.basename(mapping.remotePath)} (+${formatFileSize(grown.length - previousSize)}, saved ${formatFileSize(previousSize)})`,
+          2000
+        );
+      }
+      // Otherwise (small, shrunk, first refresh, or changed elsewhere than at the end) - full download
+      const content = grown ?? await read(
+        () => connection.readFile(mapping.remotePath),
+        (password) => connection.sudoReadFile(mapping.remotePath, password));
+      // The file may have grown since its size was read: what counts next time is what was read
+      const readSize = content.length;
 
-          // Read existing local content
-          const existingContent = fs.readFileSync(localPath);
-
-          // Append new bytes to existing content
-          content = Buffer.concat([existingContent, newBytes]);
-          usedSmartRefresh = true;
-
-          if (isFocused) {
-            const savedBytes = formatFileSize(previousSize);
-            vscode.window.setStatusBarMessage(
-              `$(zap) Smart refresh: ${path.basename(mapping.remotePath)} (+${formatFileSize(newBytes.length)}, saved ${savedBytes})`,
-              2000
-            );
-          }
-        } catch {
-          // Fallback to full download if tail fails (e.g., tail not available, encoding issues)
-          content = await connection.readFile(mapping.remotePath);
-        }
-      } else {
-        // File is small, shrunk, same size, or first refresh - full download
-        content = await connection.readFile(mapping.remotePath);
+      // Saved while the file was read: this is the text from before
+      if (mapping.lastSyncTime !== lastSyncTime || this.isUploadUnderWay(localPath)) {
+        return;
       }
 
       const newContent = content.toString('utf-8');
@@ -2680,50 +3238,61 @@ export class FileService {
         // Find if document is open in VS Code
         const document = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === localPath);
 
-        if (document && !document.isDirty) {
+        if (!document?.isDirty && this.wouldLoseEdit(localPath, content)) {
+          // The upload of this text failed. Do not read the same server version again and again.
+          mapping.lastRemoteSize = readSize;
+          mapping.lastStatSize = currentSize;
+          mapping.lastRemoteModTime = currentMTime;
+          if (document && !this.keptEditNotices.has(localPath)) {
+            this.offerServerVersion(localPath, mapping, connection);
+          }
+        } else if (document && !document.isDirty) {
           // Document is open and clean - write to disk first, then revert to pick up changes
-          this.ensureTempDir();
+          fs.mkdirSync(path.dirname(localPath), { recursive: true });
           fs.writeFileSync(localPath, content);
 
           // Revert document to reload from disk (safer than WorkspaceEdit + save)
           // Note: revert does NOT trigger onDidSaveTextDocument, so no skipNextSave needed
-          await vscode.commands.executeCommand('workbench.action.files.revert', document.uri);
+          await this.showDiskVersion(document);
 
           // Update mapping after successful refresh — must track mtime too,
           // otherwise the fast-path skip in subsequent polls never kicks in.
           mapping.originalContent = newContent;
-          mapping.lastRemoteSize = currentSize;
+          mapping.lastRemoteSize = readSize;
+          mapping.lastStatSize = currentSize;
           mapping.lastRemoteModTime = currentMTime;
           mapping.lastSyncTime = Date.now();
+          this.markSynced(mapping, content);
 
           if (isFocused && !usedSmartRefresh) {
             vscode.window.setStatusBarMessage(`$(sync) Auto-refreshed ${path.basename(mapping.remotePath)}`, 2000);
           }
         } else if (document?.isDirty && isFocused) {
           // Only notify for focused file with unsaved changes
-          vscode.window.showWarningMessage(
-            `Remote file "${path.basename(mapping.remotePath)}" changed. You have unsaved local changes.`,
-            'Reload (lose changes)',
-            'Keep local'
-          ).then(async (action) => {
-            if (action === 'Reload (lose changes)') {
-              await this.reloadRemoteFile(localPath, mapping, connection);
-            }
-          });
+          this.offerReload(localPath, mapping, connection);
         } else if (!document) {
           // Document not open in editor - just update the file on disk
-          this.ensureTempDir();
+          fs.mkdirSync(path.dirname(localPath), { recursive: true });
           fs.writeFileSync(localPath, content);
           mapping.originalContent = newContent;
-          mapping.lastRemoteSize = currentSize;
+          mapping.lastRemoteSize = readSize;
+          mapping.lastStatSize = currentSize;
           mapping.lastRemoteModTime = currentMTime;
           mapping.lastSyncTime = Date.now();
+          this.markSynced(mapping, content);
         }
       } else {
         // Content unchanged but update size/mtime tracking so the fast-path
         // skip kicks in on the next poll.
-        mapping.lastRemoteSize = currentSize;
+        mapping.lastRemoteSize = readSize;
+        mapping.lastStatSize = currentSize;
         mapping.lastRemoteModTime = currentMTime;
+        // A tab of version 1.0.7 has no record yet: now it is known to be in sync
+        const record = this.readMetadata(this.getMetadataFilePath(path.dirname(localPath)))[path.basename(localPath)];
+        if (!record?.synced) {
+          const same = fs.existsSync(localPath) && fs.readFileSync(localPath).equals(content); // then in whatever encoding
+          this.saveFileMetadata(localPath, mapping.remotePath, mapping.connectionId, same ? content : newContent);
+        }
       }
     } catch {
       // Ignore errors during refresh (connection might be temporarily down)
@@ -2733,6 +3302,55 @@ export class FileService {
       this._onFileLoadingChanged.fire({ remotePath: mapping.remotePath, isLoading: false });
       releaseLock();
     }
+  }
+
+  /**
+   * A file that did not shrink, made of the local copy and only the new end of the file on the
+   * server, so that a growing log is not read again and again. The hash of the old part shows
+   * that it is still the same there. Undefined when it is not, or when that cannot be told.
+   */
+  private async readGrownFile(
+    connection: SSHConnection, remotePath: string, localPath: string, oldSize: number, read: RefreshRead
+  ): Promise<Buffer | undefined> {
+    if (!connection.capabilities.supportsExec) {
+      return undefined;
+    }
+    try {
+      const old = fs.readFileSync(localPath);
+      if (old.length !== oldSize) {
+        return undefined; // saved by the editor in another form
+      }
+      // The end first: a file that is replaced in between is then noticed by the hash
+      let password: string | undefined;
+      const newBytes = await read(
+        () => connection.readFileTail(remotePath, oldSize),
+        (given) => {
+          password = given;
+          return connection.sudoReadFile(remotePath, given, undefined, oldSize);
+        });
+      const hash = crypto.createHash('sha256').update(old).digest('hex');
+      const output = await this.runScript(connection,
+        'head -c "$2" < "$1" | { sha256sum 2>/dev/null || shasum -a 256; }', [remotePath, String(oldSize)], password);
+      const unchanged = output.includes(hash);
+      diagLog('file-service', 'smart-refresh', { connectionId: connection.id, remotePath, oldSize, newBytes: newBytes.length, unchanged });
+      return unchanged ? Buffer.concat([old, newBytes]) : undefined;
+    } catch (error) {
+      diagLog('file-service', 'smart-refresh/failed', { connectionId: connection.id, remotePath, errorMessage: (error as Error).message });
+      return undefined;
+    }
+  }
+
+  /** Tell that the server has another text than the one the unsaved changes are based on. */
+  private offerReload(localPath: string, mapping: FileMapping, connection: SSHConnection): void {
+    vscode.window.showWarningMessage(
+      `Remote file "${path.basename(mapping.remotePath)}" changed. You have unsaved local changes.`,
+      'Reload (lose changes)',
+      'Keep local'
+    ).then(async (action) => {
+      if (action === 'Reload (lose changes)') {
+        await this.reloadRemoteFile(localPath, mapping, connection);
+      }
+    });
   }
 
   /**
@@ -2754,39 +3372,37 @@ export class FileService {
 
     // Acquire lock to prevent concurrent operations
     const releaseLock = await this.acquireFileLock(localPath);
+    let hasLocalChanges = false;
 
     try {
       vscode.window.setStatusBarMessage(`$(sync~spin) Refreshing ${path.basename(remotePath)}...`, 5000);
 
       // Ensure temp directory exists
-      this.ensureTempDir();
+      fs.mkdirSync(path.dirname(localPath), { recursive: true });
 
-      const content = await connection.readFile(remotePath);
+      const { lastSyncTime } = mapping;
+      const content = await this.readRemoteFile(connection, remotePath);
+      if (mapping.lastSyncTime !== lastSyncTime) {
+        return; // saved meanwhile: this is the text from before
+      }
       const newContent = content.toString('utf-8');
 
       // Find if document is open in VS Code
       const document = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === localPath);
 
+      if (document?.isDirty || this.wouldLoseEdit(localPath, content)) {
+        // Unsaved changes, or saved ones that never reached the server - ask user, see below
+        hasLocalChanges = true;
+        return;
+      }
+
       if (document) {
-        if (document.isDirty) {
-          // Document has unsaved changes - ask user
-          const action = await vscode.window.showWarningMessage(
-            `File "${path.basename(remotePath)}" has unsaved local changes. Reload from server?`,
-            'Reload (lose changes)',
-            'Cancel'
-          );
-
-          if (action !== 'Reload (lose changes)') {
-            return;
-          }
-        }
-
         // Write to disk first as Buffer
         fs.writeFileSync(localPath, content);
 
         // Revert document to reload from disk (safer than WorkspaceEdit + save)
         // Note: revert does NOT trigger onDidSaveTextDocument, so no skipNextSave needed
-        await vscode.commands.executeCommand('workbench.action.files.revert', document.uri);
+        await this.showDiskVersion(document);
       } else {
         // Document not open in editor - just update the file on disk
         fs.writeFileSync(localPath, content);
@@ -2795,33 +3411,60 @@ export class FileService {
       // Update mapping including size for smart refresh
       mapping.originalContent = newContent;
       mapping.lastRemoteSize = content.length;
+      mapping.lastStatSize = undefined;
       mapping.lastSyncTime = Date.now();
+      this.markSynced(mapping, content);
 
       vscode.window.setStatusBarMessage(`$(check) Refreshed ${path.basename(remotePath)}`, 3000);
     } catch (error) {
       vscode.window.showErrorMessage(`Failed to refresh file: ${(error as Error).message}`);
     } finally {
       releaseLock();
+      // Asked without the lock, which would block opening the file, and "Reload" reads the file again
+      if (hasLocalChanges) {
+        const action = await vscode.window.showWarningMessage(
+          `File "${path.basename(remotePath)}" has unsaved local changes. Reload from server?`,
+          'Reload (lose changes)',
+          'Cancel'
+        );
+        if (action === 'Reload (lose changes)') {
+          await this.reloadRemoteFile(localPath, mapping, connection);
+        }
+      }
     }
   }
 
   /**
-   * Reload a file from remote
+   * Reload a file from remote, dropping what the editor shows now. A save that is on its way
+   * goes first, and text that is typed or saved while the file is read stays.
    */
   private async reloadRemoteFile(
     localPath: string,
     mapping: FileMapping,
     connection: SSHConnection
   ): Promise<void> {
+    // A question may have been answered after a reconnect
+    connection = this.currentConnection(connection);
+    mapping = this.fileMappings.get(localPath) ?? mapping;
+    const shownText = () => vscode.workspace.textDocuments.find((d) => d.uri.fsPath === localPath)?.getText();
+    const droppedText = shownText();
+    await this.flushPendingUpload(localPath).catch(() => undefined);
+
     // Acquire lock to prevent concurrent operations
     const releaseLock = await this.acquireFileLock(localPath);
 
     try {
-      const content = await connection.readFile(mapping.remotePath);
+      const { lastSyncTime } = mapping;
+      const content = await this.readRemoteFile(connection, mapping.remotePath);
+      if (shownText() !== droppedText || mapping.lastSyncTime !== lastSyncTime || this.isUploadUnderWay(localPath)) {
+        vscode.window.showWarningMessage(
+          `${path.posix.basename(mapping.remotePath)} was not reloaded: it was changed here while the server version was read.`);
+        return;
+      }
       const contentStr = content.toString('utf-8');
 
       // Ensure temp directory exists
-      this.ensureTempDir();
+      fs.mkdirSync(path.dirname(localPath), { recursive: true });
 
       // Write to disk first as Buffer
       fs.writeFileSync(localPath, content);
@@ -2831,12 +3474,14 @@ export class FileService {
       if (document) {
         // Revert document to reload from disk (safer than WorkspaceEdit + save)
         // Note: revert does NOT trigger onDidSaveTextDocument, so no skipNextSave needed
-        await vscode.commands.executeCommand('workbench.action.files.revert', document.uri);
+        await this.showDiskVersion(document);
       }
 
       mapping.originalContent = contentStr;
       mapping.lastRemoteSize = content.length;
+      mapping.lastStatSize = undefined;
       mapping.lastSyncTime = Date.now();
+      this.markSynced(mapping, content);
 
       vscode.window.setStatusBarMessage(`$(sync) Reloaded ${path.basename(mapping.remotePath)}`, 3000);
     } catch (error) {
@@ -2855,11 +3500,8 @@ export class FileService {
     connection: SSHConnection
   ): Promise<void> {
     try {
-      const remoteContent = await connection.readFile(mapping.remotePath);
-      const remoteTempPath = path.join(
-        this.tempDir,
-        buildAuxTempFileName('remote', mapping.connectionId, mapping.remotePath)
-      );
+      const remoteContent = await this.readRemoteFile(connection, mapping.remotePath);
+      const remoteTempPath = this.auxTempPath('remote', mapping.connectionId, mapping.remotePath);
       fs.writeFileSync(remoteTempPath, remoteContent);
 
       const localUri = vscode.Uri.file(localPath);
@@ -2921,6 +3563,8 @@ export class FileService {
    * viewer (issue #12). No placeholder, no progressive download, no text
    * editor: partial or text-rendered image bytes show as garbage. Images are
    * not editable here, so no file mapping / watcher / upload-on-save is set up.
+   * Except for SVG: it opens in the viewer too, but "Reopen Editor With... Text
+   * Editor" can edit it, and that save must reach the server.
    */
   private async openImageFile(
     connection: SSHConnection,
@@ -2928,8 +3572,18 @@ export class FileService {
     localPath: string
   ): Promise<void> {
     const download = async (): Promise<void> => {
-      const content = await connection.readFile(remoteFile.path);
-      fs.writeFileSync(localPath, content);
+      if (isSvgFile(localPath)) {
+        await this.flushPendingUpload(localPath).catch(() => undefined);
+      }
+      const lastSyncTime = this.fileMappings.get(localPath)?.lastSyncTime;
+      const content = await this.readRemoteFile(connection, remoteFile.path);
+      if (isSvgFile(localPath)) {
+        if (this.fileMappings.get(localPath)?.lastSyncTime === lastSyncTime && !this.isUploadUnderWay(localPath)) {
+          this.storeSvg(connection, remoteFile, localPath, content);
+        } // otherwise it was saved meanwhile: this is the text from before
+      } else {
+        fs.writeFileSync(localPath, content);
+      }
     };
 
     if (remoteFile.size >= IMAGE_PROGRESS_THRESHOLD) {
@@ -2973,6 +3627,31 @@ export class FileService {
         7000
       );
     }
+  }
+
+  /** Store an SVG and map it, so that a save in the text editor is uploaded. An edit that is not on the server stays. */
+  private storeSvg(connection: SSHConnection, remoteFile: IRemoteFile, localPath: string, content: Buffer): void {
+    const mapping: FileMapping = this.fileMappings.get(localPath) ??
+      { connectionId: connection.id, remotePath: remoteFile.path, localPath, lastSyncTime: Date.now(), remoteFile, connection };
+    mapping.originalContent = content.toString('utf-8');
+    mapping.lastRemoteSize = content.length;
+    mapping.lastStatSize = undefined;
+    mapping.lastRemoteModTime = remoteFile.modifiedTime;
+    this.fileMappings.set(localPath, mapping);
+    this._onFileMappingsChanged.fire();
+
+    const isDirty = vscode.workspace.textDocuments.some((d) => d.isDirty && normalizeLocalPath(d.uri.fsPath) === localPath);
+    const record = this.readMetadata(this.getMetadataFilePath(path.dirname(localPath)))[path.basename(localPath)];
+    const isEdited = isDirty || (fs.existsSync(localPath) && this.syncState(localPath, record) === 'edited');
+    if (isEdited && (isDirty || !fs.readFileSync(localPath).equals(content))) {
+      if (!this.keptEditNotices.has(localPath) && !this.isUploadUnderWay(localPath)) {
+        this.offerServerVersion(localPath, mapping, connection);
+      }
+      return;
+    }
+    fs.writeFileSync(localPath, content);
+    mapping.lastSyncTime = Date.now();
+    this.markSynced(mapping, content);
   }
 
   async openRemoteFile(
@@ -3088,7 +3767,9 @@ export class FileService {
         { detail: `Progressive (${formatFileSize(remoteFile.size)})` }
       );
       try {
-        await this.openFileWithProgressiveDownload(connection, remoteFile);
+        if (!await this.openKeptEdit(connection, remoteFile, localPath, showOpts)) {
+          await this.openFileWithProgressiveDownload(connection, remoteFile);
+        }
         activityService.completeActivity(activityId, 'Opened');
       } catch (error) {
         activityService.failActivity(activityId, (error as Error).message);
@@ -3122,40 +3803,35 @@ export class FileService {
       // Document open but no mapping and not downloading - might be stale placeholder
       // Check if content looks like a placeholder
       const content = existingDoc.getText();
-      if (content.startsWith('// Loading ') || content.startsWith('// Failed to download')) {
+      if (LOADING_PLACEHOLDER.test(content) || FAILED_PLACEHOLDER.test(content)) {
         // Stale placeholder - trigger high-priority refresh with progress
         await this.refreshFileContentWithProgress(connection, remoteFile, existingDoc, localPath);
         return;
       }
 
       // Document has real content but no mapping (e.g., mapping was deleted by cleanupConnection
-      // after disconnect+reconnect, or by auto-cleanup). Recreate the mapping so saves work.
-      const existingContent = existingDoc.getText();
-      const mapping: FileMapping = {
-        connectionId: connection.id,
-        remotePath: remoteFile.path,
-        localPath,
-        lastSyncTime: Date.now(),
-        lastRemoteModTime: remoteFile.modifiedTime,
-        lastRemoteSize: remoteFile.size,
-        originalContent: existingContent,
-        remoteFile,
-        connection,
-      };
-      this.fileMappings.set(localPath, mapping);
-      this.saveFileMetadata(localPath, remoteFile.path, connection.id);
+      // after disconnect+reconnect). Recreate the mapping so saves work, unless a preload that
+      // is running does it.
       await vscode.window.showTextDocument(existingDoc, { preview: false });
+      (await this.acquireFileLock(localPath))();
+      if (!this.fileMappings.has(localPath)) {
+        await this.registerExistingFile(localPath, connection, remoteFile);
+      }
       return;
     }
 
     // Wait for any pending upload to complete before re-downloading
     // This prevents a race where: save → debounce → close → reopen → download old content
-    await this.flushPendingUpload(localPath);
+    await this.flushPendingUpload(localPath).catch(() => undefined); // reported where it was started
 
     // Acquire lock to prevent concurrent operations on the same file
     const releaseLock = await this.acquireFileLock(localPath);
 
     try {
+      if (await this.openKeptEdit(connection, remoteFile, localPath, showOpts)) {
+        return;
+      }
+
       // Re-check after acquiring lock (another operation might have completed)
       const existingMapping = this.fileMappings.get(localPath);
       if (existingMapping && fs.existsSync(localPath)) {
@@ -3197,7 +3873,7 @@ export class FileService {
       );
 
       try {
-        const content = await connection.readFile(remoteFile.path);
+        const content = await this.readRemoteFile(connection, remoteFile.path);
         const contentStr = content.toString('utf-8');
 
         // Skip the save listener for this update (we're writing downloaded content, not user changes)
@@ -3232,15 +3908,17 @@ export class FileService {
           localPath,
           lastSyncTime: Date.now(),
           lastRemoteModTime: remoteFile.modifiedTime,
-          lastRemoteSize: remoteFile.size,
+          lastRemoteSize: content.length,
           originalContent: contentStr,
           remoteFile,
           connection,
         };
         this.fileMappings.set(localPath, mapping);
+        this._onFileMappingsChanged.fire();
 
-        // Save metadata to disk for recovery after VS Code restart
-        this.saveFileMetadata(localPath, remoteFile.path, connection.id);
+        // Save metadata to disk for recovery after VS Code restart, with the text as it was
+        // saved: "trim trailing whitespace" or "format on save" may have changed it
+        this.saveFileMetadata(localPath, remoteFile.path, connection.id, document.getText());
 
         // Create server-side backup in background (non-blocking, silent failure)
         this.createServerBackup(connection, remoteFile.path)
@@ -3286,15 +3964,11 @@ export class FileService {
         // Close the editor tab by reverting to prevent save dialog
         // First revert to match saved content (the placeholder), then close
         try {
-          // Find and close the editor tab for this document
-          const editors = vscode.window.visibleTextEditors;
-          const editor = editors.find(e => e.document.uri.fsPath === localPath);
-          if (editor) {
-            // Revert the document to match the saved placeholder content
-            await vscode.commands.executeCommand('workbench.action.files.revert', document.uri);
-            // Close the tab
-            await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
-          }
+          await this.showDiskVersion(document);
+          // The tab of this document, which need not be the active one
+          const tabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) =>
+            (tab.input as { uri?: vscode.Uri } | undefined)?.uri?.fsPath === document.uri.fsPath);
+          await vscode.window.tabGroups.close(tabs);
         } catch {
           // Ignore close errors
         }
@@ -3314,7 +3988,7 @@ export class FileService {
       vscode.window.showErrorMessage(`Failed to load file: ${(error as Error).message}`);
 
       // Clean up any partial file
-      if (fs.existsSync(localPath)) {
+      if (fs.existsSync(localPath) && !this.keepsUnsavedEdit(localPath)) {
         try {
           fs.unlinkSync(localPath);
         } catch {
@@ -3359,7 +4033,7 @@ export class FileService {
         this.activeDownloads.set(localPath, { connectionId: connection.id, remotePath: remoteFile.path });
 
         try {
-          const content = await connection.readFile(remoteFile.path);
+          const content = await this.readRemoteFile(connection, remoteFile.path);
           const contentStr = content.toString('utf-8');
 
           // Skip the save listener for this update
@@ -3389,15 +4063,16 @@ export class FileService {
             localPath,
             lastSyncTime: Date.now(),
             lastRemoteModTime: remoteFile.modifiedTime,
-            lastRemoteSize: remoteFile.size,
+            lastRemoteSize: content.length,
             originalContent: contentStr,
             remoteFile,
             connection,
           };
           this.fileMappings.set(localPath, mapping);
+          this._onFileMappingsChanged.fire();
 
           // Save metadata to disk for recovery after VS Code restart
-          this.saveFileMetadata(localPath, remoteFile.path, connection.id);
+          this.saveFileMetadata(localPath, remoteFile.path, connection.id, document.getText());
 
           // Create server-side backup in background
           this.createServerBackup(connection, remoteFile.path)
@@ -3526,10 +4201,13 @@ export class FileService {
       errorDisposable?.dispose();
     };
 
+    // The version of the server, when an edit that another window saved meanwhile was kept instead
+    let notWritten: Buffer | undefined;
+
     completionDisposable = downloadManager.onDownloadComplete(async ({ state, localPath }) => {
       if (state.connectionId === connection.id && state.remotePath === remoteFile.path) {
         // Create file mapping for the downloaded file
-        const content = fs.readFileSync(localPath);
+        const content = notWritten ?? fs.readFileSync(localPath);
         const contentStr = content.toString('utf-8');
 
         const mapping: FileMapping = {
@@ -3538,15 +4216,19 @@ export class FileService {
           localPath,
           lastSyncTime: Date.now(),
           lastRemoteModTime: remoteFile.modifiedTime,
-          lastRemoteSize: remoteFile.size,
+          lastRemoteSize: content.length,
           originalContent: contentStr,
           remoteFile,
           connection,
         };
         this.fileMappings.set(localPath, mapping);
+        this._onFileMappingsChanged.fire();
 
         // Save metadata to disk for recovery after VS Code restart
-        this.saveFileMetadata(localPath, remoteFile.path, connection.id);
+        this.saveFileMetadata(localPath, remoteFile.path, connection.id, content);
+        if (notWritten) {
+          this.offerServerVersion(localPath, mapping, connection);
+        }
 
         // Create server-side backup in background
         this.createServerBackup(connection, remoteFile.path)
@@ -3591,7 +4273,11 @@ export class FileService {
 
     // Start the progressive download (use try-catch to cleanup on immediate failure)
     try {
-      await downloadManager.startProgressiveDownload(connection, remoteFile, this.getLocalFilePath(connection.id, remoteFile.path));
+      const localPath = this.getLocalFilePath(connection.id, remoteFile.path);
+      await downloadManager.startProgressiveDownload(connection, remoteFile, localPath, (content) => {
+        notWritten = this.wouldLoseEdit(localPath, content) ? content : undefined;
+        return !notWritten;
+      });
     } catch (error) {
       cleanup();
       throw error;
@@ -3607,6 +4293,9 @@ export class FileService {
   ): Promise<void> {
     // Get local file path (uses connection subdirectory with original filename)
     const localPath = this.getLocalFilePath(connection.id, remoteFile.path);
+    if (await this.openKeptEdit(connection, remoteFile, localPath, { preview: false })) {
+      return;
+    }
 
     const fileSizeStr = formatFileSize(remoteFile.size);
     await vscode.window.withProgress(
@@ -3641,6 +4330,11 @@ export class FileService {
             return;
           }
 
+          // Another window may have saved an edit meanwhile
+          if (this.wouldLoseEdit(localPath, content) && await this.openKeptEdit(connection, remoteFile, localPath, { preview: false })) {
+            return;
+          }
+
           progress.report({ increment: 80 - currentProgress, message: 'Writing to disk...' });
           fs.writeFileSync(localPath, content);
 
@@ -3651,15 +4345,16 @@ export class FileService {
             localPath,
             lastSyncTime: Date.now(),
             lastRemoteModTime: remoteFile.modifiedTime,
-            lastRemoteSize: remoteFile.size, // Initialize size for smart refresh
+            lastRemoteSize: content.length, // Initialize size for smart refresh
             originalContent: contentStr,
             remoteFile,
             connection,
           };
           this.fileMappings.set(localPath, mapping);
+          this._onFileMappingsChanged.fire();
 
           // Save metadata to disk for recovery after VS Code restart
-          this.saveFileMetadata(localPath, remoteFile.path, connection.id);
+          this.saveFileMetadata(localPath, remoteFile.path, connection.id, content);
 
           progress.report({ increment: 10, message: 'Opening editor...' });
 
@@ -3703,10 +4398,7 @@ export class FileService {
       const result = await connection.exec(`head -n 1000 -- ${this.shellPath(remoteFile.path)}`);
 
       // Create a preview document
-      const previewPath = path.join(
-        this.tempDir,
-        buildAuxTempFileName('preview', connection.id, remoteFile.path)
-      );
+      const previewPath = this.auxTempPath('preview', connection.id, remoteFile.path);
 
       const previewContent =
         `=== PREVIEW: First 1000 lines of ${remoteFile.name} ===\n` +
@@ -3778,7 +4470,7 @@ export class FileService {
     try {
       const result = await connection.exec(cmd);
 
-      const viewPath = path.join(this.tempDir, buildAuxTempFileName('view', connection.id, remoteFile.path));
+      const viewPath = this.auxTempPath('view', connection.id, remoteFile.path);
       fs.writeFileSync(viewPath, result);
 
       const document = await vscode.workspace.openTextDocument(viewPath);
@@ -4152,7 +4844,7 @@ export class FileService {
       // Show warning with backup option
       const confirm = await vscode.window.showWarningMessage(
         `Delete "${remoteFile.name}"?\n\nA backup will be created before deletion.`,
-        { modal: true, detail: `This ${typeLabel} will be backed up to ${SERVER_BACKUP_FOLDER} before deletion.` },
+        { modal: true, detail: `This ${typeLabel} will be backed up to a private folder on the server (${SERVER_BACKUP_FOLDER}-<user id>) before deletion.` },
         'Delete with Backup',
         'Delete Permanently'
       );
@@ -4179,7 +4871,7 @@ export class FileService {
         if (!backupPath && connection.capabilities.supportsServerBackup) {
           infoLog('file-service', 'delete/backup-failed', { connectionId: connection.id, remotePath: remoteFile.path });
           const choice = await vscode.window.showWarningMessage(
-            `Could not back up "${remoteFile.name}" to ${SERVER_BACKUP_FOLDER}.`,
+            `Could not back up "${remoteFile.name}" to your private backup folder on the server (${SERVER_BACKUP_FOLDER}-<user id>).`,
             { modal: true, detail: `Delete this ${typeLabel} anyway, with no backup?` },
             'Delete Without Backup'
           );
@@ -4218,7 +4910,7 @@ export class FileService {
       const err = error as Error;
 
       // Permission denied — offer sudo retry (SSH only; FTP has no sudo)
-      if (this.isPermissionDenied(err) && !connection.sudoMode && connection.capabilities.supportsSudo) {
+      if (this.isPermissionDenied(err) && connection.capabilities.supportsSudo) {
         const sudoHandled = await this.handlePermissionDenied(
           connection,
           remoteFile.name,
@@ -4269,28 +4961,14 @@ export class FileService {
     }
     try {
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const dirName = path.basename(remotePath);
-      const backupFileName = `${dirName}_${timestamp}.tar.gz`;
-      const backupPath = `${SERVER_BACKUP_FOLDER}/${backupFileName}`;
-
-      // Create backup folder and tar the directory (single-quote escaping prevents command injection)
-      const escDirParent = path.dirname(remotePath).replace(/'/g, "'\\''");
-      const escDirName = dirName.replace(/'/g, "'\\''");
-      const escDirBackup = backupPath.replace(/'/g, "'\\''");
-      await connection.exec(
-        // "./name": a folder named "-dir" would otherwise be read by tar as an option
-        // (BusyBox: "unrecognized option"), the backup silently fails and the delete
-        // went ahead anyway. The archive still holds the entry as "./-dir".
-        `mkdir -p ${SERVER_BACKUP_FOLDER} 2>/dev/null; cd '${escDirParent}' && tar -czf '${escDirBackup}' './${escDirName}' 2>/dev/null || true`
-      );
-
-      // Verify backup was created
-      const verifyResult = await connection.exec(`test -f '${escDirBackup}' && echo "ok" || echo "fail"`).catch(() => 'fail');
-      if (verifyResult.trim() === 'ok') {
-        return backupPath;
-      }
-
-      return undefined;
+      // "./name": a folder named "-dir" would otherwise be read by tar as an option
+      // (BusyBox: "unrecognized option"). The archive holds the entry as "./-dir".
+      // An archive that misses files is no backup. One of a folder in use is: GNU tar
+      // then answers 1 and only says that a file changed while it was read.
+      const copy = 'e=$(cd "$3" && LC_ALL=C tar -czf "$b" "./$4" 2>&1); r=$?; ' +
+        'if [ "$r" = 1 ] && [ -n "$e" ] && ! printf "%s\\n" "$e" | grep -qv ": file changed as we read it$"; then r=0; fi; ' +
+        '[ "$r" = 0 ]';
+      return await this.runBackupScript(connection, remotePath, `${path.posix.basename(remotePath)}_${timestamp}.tar.gz`, copy);
     } catch {
       return undefined;
     }
@@ -4355,7 +5033,7 @@ export class FileService {
     } catch (error) {
       const err = error as Error;
 
-      if (this.isPermissionDenied(err) && !connection.sudoMode && connection.capabilities.supportsSudo) {
+      if (this.isPermissionDenied(err) && connection.capabilities.supportsSudo) {
         let sudoResult: string | undefined;
         const sudoHandled = await this.handlePermissionDenied(
           connection,
@@ -4430,12 +5108,19 @@ export class FileService {
     } catch (error) {
       const err = error as Error;
 
-      if (this.isPermissionDenied(err) && !connection.sudoMode && connection.capabilities.supportsSudo) {
+      if (this.isPermissionDenied(err) && connection.capabilities.supportsSudo) {
         let sudoResult: string | undefined;
         const sudoHandled = await this.handlePermissionDenied(
           connection,
           fileName,
           async (password: string) => {
+            // In a folder this account cannot look into, the check above found nothing
+            const p = this.shellPath(remotePath);
+            const found = await connection.sudoExec(`if [ -e ${p} ] || [ -L ${p} ]; then echo SSHLITE_EXISTS; fi`, password);
+            if (found.includes('SSHLITE_EXISTS')) {
+              vscode.window.showErrorMessage(`A file or folder already exists at ${remotePath}`);
+              return;
+            }
             if (connection.sudoMode) {
               await connection.sudoWriteFile(remotePath, Buffer.alloc(0), password);
             } else {
@@ -4544,7 +5229,7 @@ export class FileService {
     } catch (error) {
       const err = error as Error;
 
-      if (this.isPermissionDenied(err) && !connection.sudoMode && connection.capabilities.supportsSudo) {
+      if (this.isPermissionDenied(err) && connection.capabilities.supportsSudo) {
         let sudoResult: string | undefined;
         const sudoHandled = await this.handlePermissionDenied(
           connection,
@@ -4631,7 +5316,7 @@ export class FileService {
     } catch (error) {
       const err = error as Error;
 
-      if (this.isPermissionDenied(err) && !connection.sudoMode && connection.capabilities.supportsSudo) {
+      if (this.isPermissionDenied(err) && connection.capabilities.supportsSudo) {
         let sudoResult: string | undefined;
         const sudoHandled = await this.handlePermissionDenied(
           connection,
@@ -4678,14 +5363,6 @@ export class FileService {
   }
 
   /**
-   * One literal shell word in sh, bash, csh and fish alike. fish also treats a
-   * backslash inside single quotes as an escape, so those go outside the quotes.
-   */
-  private quoteForAnyShell(value: string): string {
-    return `'${value.replace(/['\\]/g, (c) => `'\\${c}'`)}'`;
-  }
-
-  /**
    * One shell word for a remote path: single-quoted, so `$(...)`, backticks and
    * spaces stay literal. A leading "~/" (or a bare "~") becomes "$HOME", because
    * no shell expands "~" inside quotes: "~/x" quoted meant a folder named "~".
@@ -4719,17 +5396,20 @@ export class FileService {
    * only works on empty dirs.
    */
   async deleteRemotePath(connection: SSHConnection, remotePath: string, isDirectory: boolean): Promise<void> {
-    if (isDirectory) {
-      if (!connection.capabilities.supportsExec) {
-        // FTP has no shell: delete the tree with IConnection methods instead of `rm -rf`.
-        await this.deleteDirectoryRecursive(connection, remotePath);
-        return;
-      }
-      const esc = this.escapePathForShell(remotePath);
-      await connection.exec(`rm -rf -- '${esc}'`);
-    } else {
-      await connection.deleteFile(remotePath);
+    if (isDirectory && !connection.capabilities.supportsExec) {
+      // FTP has no shell: delete the tree with IConnection methods instead of `rm -rf`.
+      await this.deleteDirectoryRecursive(connection, remotePath);
+      return;
     }
+    await this.withSudoMode(connection,
+      async () => {
+        if (isDirectory) {
+          await connection.exec(`rm -rf -- '${this.escapePathForShell(remotePath)}'`);
+        } else {
+          await connection.deleteFile(remotePath);
+        }
+      },
+      (password) => connection.sudoDeleteFile(remotePath, password, isDirectory));
   }
 
   /**
@@ -4803,12 +5483,16 @@ export class FileService {
       });
     } catch (error) {
       const err = error as Error;
-      if (this.isPermissionDenied(err) && !connection.sudoMode && connection.capabilities.supportsSudo) {
+      if (this.isPermissionDenied(err) && connection.capabilities.supportsSudo) {
         const sudoHandled = await this.handlePermissionDenied(
           connection,
           srcPath.split('/').pop() || srcPath,
           async (password: string) => {
-            await connection.sudoExec(cmd, password);
+            // A refused folder copy has made the destination already: fill it, or cp
+            // would put a second copy inside it.
+            await connection.sudoExec(
+              isDirectory ? `if [ -d '${destEsc}' ]; then cp -r -- '${srcEsc}/.' '${destEsc}'; else ${cmd}; fi` : cmd,
+              password);
             this.auditService.log({
               action: 'copy', connectionId: connection.id, hostName: connection.host.name,
               username: connection.host.username, remotePath: srcPath, localPath: destPath, success: true,
@@ -4905,7 +5589,7 @@ export class FileService {
         'echo "Permission denied: $b" >&2; exit 1; fi; ' +
         'mv -- "$1" "$2" || exit 3; echo SSHLITE_MOVED';
       const args = [srcPath, destPath, path.posix.dirname(srcPath), path.posix.dirname(destPath), blocked]
-        .map((arg) => this.quoteForAnyShell(arg))
+        .map((arg) => quoteForAnyShell(arg))
         .join(' ');
       const result = await connection.execWithExitCode(`sh -c '${script}' sh ${args}`);
       // A lost connection closes the channel without an exit code, which reads as 0:
@@ -4944,7 +5628,7 @@ export class FileService {
       });
     } catch (error) {
       const err = error as Error;
-      if (this.isPermissionDenied(err) && !connection.sudoMode && connection.capabilities.supportsSudo) {
+      if (this.isPermissionDenied(err) && connection.capabilities.supportsSudo) {
         const sudoHandled = await this.handlePermissionDenied(
           connection,
           srcPath.split('/').pop() || srcPath,
@@ -5028,11 +5712,13 @@ export class FileService {
     if (token?.isCancellationRequested) {
       throw new Error('Cancelled');
     }
-    const buffer = await srcConn.readFile(srcPath);
+    const buffer = await this.readRemoteFile(srcConn, srcPath);
     if (token?.isCancellationRequested) {
       throw new Error('Cancelled');
     }
-    await destConn.writeFile(destPath, buffer);
+    await this.withSudoMode(destConn,
+      () => destConn.writeFile(destPath, buffer),
+      (password) => destConn.sudoWriteFile(destPath, buffer, password));
   }
 
   /**
@@ -5049,7 +5735,9 @@ export class FileService {
       throw new Error('Cancelled');
     }
     try {
-      await destConn.mkdir(destPath);
+      await this.withSudoMode(destConn,
+        () => destConn.mkdir(destPath),
+        (password) => destConn.sudoMkdir(destPath, password));
     } catch (err) {
       const msg = (err as Error).message.toLowerCase();
       if (!msg.includes('file exists') && !msg.includes('eexist')) {
@@ -5282,6 +5970,9 @@ export class FileService {
       // Download content
       const content = await connection.readFile(remotePath);
       const contentStr = content.toString('utf-8');
+      if (this.wouldLoseEdit(localPath, content)) {
+        return;
+      }
 
       // Write to disk
       fs.writeFileSync(localPath, content);
@@ -5296,9 +5987,10 @@ export class FileService {
         originalContent: contentStr,
       };
       this.fileMappings.set(localPath, mapping);
+      this._onFileMappingsChanged.fire();
 
       // Save metadata to disk for recovery after VS Code restart
-      this.saveFileMetadata(localPath, remotePath, connection.id);
+      this.saveFileMetadata(localPath, remotePath, connection.id, content);
     } finally {
       releaseLock();
     }
@@ -5319,16 +6011,22 @@ export class FileService {
     const mappingsSnapshot = Array.from(this.fileMappings.entries());
     for (const [localPath, mapping] of mappingsSnapshot) {
       if (mapping.connectionId === connectionId) {
+        const keep = isSvgFile(localPath) || this.keepsUnsavedEdit(localPath); // an image tab stays readable
+
         // Clear any pending upload timer
         const pending = this.pendingUploads.get(localPath);
         if (pending) {
           clearTimeout(pending.timer);
           this.pendingUploads.delete(localPath);
         }
+        // An upload that will not come: refresh would wait for it for ever
+        this.uploadSpinners.get(localPath)?.dispose();
+        this.uploadSpinners.delete(localPath);
+        this.uploadingFiles.delete(localPath);
 
         // Try to delete the temp file
         try {
-          if (fs.existsSync(localPath)) {
+          if (!keep && fs.existsSync(localPath)) {
             fs.unlinkSync(localPath);
           }
         } catch {
@@ -5340,6 +6038,7 @@ export class FileService {
 
     // Notify decoration provider that mappings changed
     this._onFileMappingsChanged.fire();
+    this._onUploadStateChanged.fire();
   }
 
   /**
@@ -5350,7 +6049,7 @@ export class FileService {
     const localPaths = Array.from(this.fileMappings.keys());
     for (const localPath of localPaths) {
       try {
-        if (fs.existsSync(localPath)) {
+        if (!isSvgFile(localPath) && !this.keepsUnsavedEdit(localPath) && fs.existsSync(localPath)) {
           fs.unlinkSync(localPath);
         }
       } catch {
@@ -5412,7 +6111,39 @@ export class FileService {
   }
 
   /**
-   * Handle permission denied errors with 3-choice dialog.
+   * Run an operation, and again through sudo when it is refused by permission and Sudo Mode
+   * is on for the connection. With the mode off the refusal stands.
+   */
+  private async withSudoMode<T>(
+    connection: SSHConnection,
+    run: () => Promise<T>,
+    sudo: (password: string) => Promise<T>
+  ): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      const password = connection.sudoMode ? connection.sudoPassword : null;
+      if (!password || !this.isPermissionDenied(error as Error) || !hasCapability(connection, 'supportsSudo')) {
+        throw error;
+      }
+      return sudo(password);
+    }
+  }
+
+  private readRemoteFile(connection: SSHConnection, remotePath: string): Promise<Buffer> {
+    return this.withSudoMode(connection,
+      () => connection.readFile(remotePath),
+      (password) => connection.sudoReadFile(remotePath, password));
+  }
+
+  /** The server may have been connected again while a question was open. */
+  private currentConnection(connection: SSHConnection): SSHConnection {
+    return ConnectionManager.getInstance().getConnection(connection.id) ?? connection;
+  }
+
+  /**
+   * Handle permission denied errors: with sudo right away when Sudo Mode is on, otherwise
+   * after a 3-choice dialog.
    * If user chooses sudo, calls retryFn with the password.
    * Returns true if the operation was retried successfully, false otherwise.
    */
@@ -5429,12 +6160,15 @@ export class FileService {
     if (!hasCapability(connection, 'supportsSudo')) {
       return false;
     }
-    const action = await this.promptSudoAction(fileName, connection.host.name);
-    if (!action) { return false; }
+    // Sudo Mode is on: the user has agreed already, and the connection holds the password
+    const held = connection.sudoMode ? connection.sudoPassword : null;
+    const action = held ? null : await this.promptSudoAction(fileName, connection.host.name);
+    if (!held && !action) { return false; }
 
-    const password = await this.getSudoPassword(connection);
+    const password = held ?? await this.getSudoPassword(connection);
     if (!password) { return false; }
 
+    connection = this.currentConnection(connection);
     if (action === 'connection') {
       connection.enableSudoMode(password);
       vscode.window.setStatusBarMessage(
@@ -5515,9 +6249,29 @@ export class FileService {
   ): Promise<void> {
     const fileName = path.basename(mapping.remotePath);
     const userLabel = runAsUser ?? 'root';
+    const { localPath } = mapping;
+    const localContent = () => fs.existsSync(localPath) ? fs.readFileSync(localPath) : undefined;
+    const before = localContent();
 
     const password = await this.getSudoPassword(connection);
     if (!password) { return; }
+
+    const now = localContent();
+    if (now && !(before && now.equals(before)) && !isTextOf(now, newContent)) {
+      vscode.window.showWarningMessage(
+        `${fileName} was not saved as ${userLabel}: it was saved again while the password was asked. Run the command again.`);
+      return;
+    }
+    // An earlier save that still waits would replace this text: it is only needed if this one fails
+    const waiting = this.pendingUploads.get(localPath);
+    const rootSave = this.rootSaves.get(localPath) ?? { running: 0 };
+    if (waiting) {
+      clearTimeout(waiting.timer);
+      this.pendingUploads.delete(localPath);
+      rootSave.earlierUpload = waiting.uploadFn;
+    }
+    rootSave.running++;
+    this.rootSaves.set(localPath, rootSave);
 
     const content = Buffer.from(newContent, 'utf-8');
     infoLog('sudo', 'manual-save/begin', {
@@ -5528,19 +6282,59 @@ export class FileService {
     });
 
     try {
-      await connection.sudoWriteFile(mapping.remotePath, content, password, runAsUser);
-      infoLog('sudo', 'manual-save/ok', {
-        host: connection.host.name,
-        remotePath: mapping.remotePath,
-        bytes: content.length,
-        runAsUser: userLabel,
+      let localCopyIsCurrent = false;
+      await this.queueUpload(localPath, mapping, async () => {
+        this.assertNotMovedAway(connection, mapping);
+        await connection.sudoWriteFile(mapping.remotePath, content, password, runAsUser);
+        infoLog('sudo', 'manual-save/ok', {
+          host: connection.host.name,
+          remotePath: mapping.remotePath,
+          bytes: content.length,
+          runAsUser: userLabel,
+        });
+        vscode.window.setStatusBarMessage(
+          `$(shield) Saved ${fileName} as ${userLabel}`,
+          5000,
+        );
+        if (rootSave.earlierUpload && !this.pendingUploads.has(localPath)) {
+          this.uploadSpinners.get(localPath)?.dispose();
+          this.uploadSpinners.delete(localPath);
+          this.uploadingFiles.delete(localPath);
+          this._onUploadStateChanged.fire();
+        }
+        rootSave.earlierUpload = undefined;
+        mapping.originalContent = newContent;
+        mapping.lastRemoteSize = content.length;
+        mapping.lastStatSize = undefined;
+        mapping.lastSyncTime = Date.now();
+        // The server has this text now. The local file gets it too, unless the editor saved it already.
+        try {
+          const local = localContent();
+          if (local && !isTextOf(local, newContent) && !(before && local.equals(before))) {
+            // A newer text was saved meanwhile. It stays, and is not on the server yet.
+            this.saveFileMetadata(localPath, mapping.remotePath, mapping.connectionId, newContent);
+            return;
+          }
+          if (!local || !isTextOf(local, newContent)) {
+            fs.writeFileSync(localPath, content);
+          }
+        } catch (error) {
+          // Saved all the same. The editor keeps the text: a revert would show the old one.
+          infoLog('file-service', 'save-as-root/local-copy-failed', { localPath, errorMessage: (error as Error).message });
+          return;
+        }
+        this.markSynced(mapping);
+        localCopyIsCurrent = true;
       });
-      vscode.window.setStatusBarMessage(
-        `$(shield) Saved ${fileName} as ${userLabel}`,
-        5000,
-      );
-      // Refresh the editor from disk so VS Code's dirty marker clears.
-      await vscode.commands.executeCommand('workbench.action.files.revert');
+      if (!localCopyIsCurrent) {
+        return;
+      }
+      // Refresh the editor from disk so VS Code's dirty marker clears. Not when the user typed
+      // on or went to another file meanwhile: revert would delete that text.
+      const document = vscode.window.activeTextEditor?.document;
+      if (document && normalizeLocalPath(document.uri.fsPath) === localPath && document.getText() === newContent) {
+        await this.showDiskVersion(document);
+      }
     } catch (err) {
       const message = (err as Error).message;
       infoLog('sudo', 'manual-save/fail', {
@@ -5553,6 +6347,14 @@ export class FileService {
         CredentialService.getInstance().clearSudoPassword(connection.host.id);
       }
       vscode.window.showErrorMessage(`Save as ${userLabel} failed: ${message}`);
+    } finally {
+      // Only after the last one: another one that still runs may bring a newer text
+      if (--rootSave.running === 0) {
+        this.rootSaves.delete(localPath);
+        if (rootSave.earlierUpload && !this.pendingUploads.has(localPath)) {
+          void rootSave.earlierUpload();
+        }
+      }
     }
   }
 

@@ -1,13 +1,41 @@
 import * as vscode from 'vscode';
+import { StringDecoder } from 'string_decoder';
 import { SSHConnection } from '../connection/SSHConnection';
 import { assertCapability } from '../utils/capabilityGuard';
 import { ClientChannel } from 'ssh2';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { quoteForAnyShell } from '../utils/remoteShell';
+
+/**
+ * The line to type into an interactive shell to go to a remote folder. The folder
+ * name comes from the server, so no part of it may be interpreted by the shell.
+ */
+export function cdCommand(remotePath: string): string {
+  // Control characters (newline, tab, Ctrl+C...) act on the prompt itself, whatever the
+  // quoting. Send them as octal codes to sh, which then continues as the user's shell.
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(remotePath)) {
+    const octal = Array.from(Buffer.from(remotePath, 'utf8'), (b) =>
+      /[A-Za-z0-9/._-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : `\\${b.toString(8).padStart(3, '0')}`
+    ).join('');
+    // The final "." keeps a trailing newline, which $(...) would strip.
+    return `exec sh -c 'd=$(printf "${octal}."); cd "\${d%.}"; exec "\${SHELL:-sh}"'`;
+  }
+  // "~" is only expanded outside quotes.
+  if (remotePath === '~') {
+    return 'cd ~';
+  }
+  if (remotePath.startsWith('~/')) {
+    return `cd ~/${quoteForAnyShell(remotePath.slice(2))}`;
+  }
+  return `cd ${quoteForAnyShell(remotePath)}`;
+}
 
 /**
  * Terminal info for tracking resources
  */
 interface TerminalInfo {
+  connectionId: string;
   terminal: vscode.Terminal;
   writeEmitter: vscode.EventEmitter<string>;
   closeEmitter: vscode.EventEmitter<number | void>;
@@ -161,8 +189,8 @@ export class TerminalService {
    */
   getTerminalCount(connectionId: string): number {
     let count = 0;
-    for (const terminalId of this.terminals.keys()) {
-      if (terminalId.startsWith(connectionId)) {
+    for (const info of this.terminals.values()) {
+      if (info.connectionId === connectionId) {
         count++;
       }
     }
@@ -182,6 +210,8 @@ export class TerminalService {
     const closeEmitter = new vscode.EventEmitter<number | void>();
 
     let dimensions = { rows: 24, columns: 80 };
+    // A character can be split over two packets.
+    const decoder = new StringDecoder('utf8');
 
     const cleanup = () => {
       const info = this.terminals.get(terminalId);
@@ -207,7 +237,7 @@ export class TerminalService {
         shell.on('data', (data: Buffer | string) => {
           // Coarse activity signal only — never the data itself.
           this._onActivity.fire('output');
-          const str = typeof data === 'string' ? data : data.toString('utf-8');
+          const str = typeof data === 'string' ? data : decoder.write(data);
           writeEmitter.fire(str);
         });
 
@@ -264,7 +294,7 @@ export class TerminalService {
       iconPath: new vscode.ThemeIcon('terminal'),
     });
 
-    return { terminal, writeEmitter, closeEmitter };
+    return { connectionId: connection.id, terminal, writeEmitter, closeEmitter };
   }
 
   /**
@@ -273,7 +303,7 @@ export class TerminalService {
   closeTerminalsForConnection(connectionId: string): void {
     let count = 0;
     for (const [terminalId, info] of this.terminals) {
-      if (terminalId.startsWith(connectionId)) {
+      if (info.connectionId === connectionId) {
         info.terminal.dispose();
         info.writeEmitter.dispose();
         info.closeEmitter.dispose();

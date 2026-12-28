@@ -3,8 +3,8 @@
  *
  * Covers:
  *  - showRemoteEnv: no connections, opens virtual doc, refreshes provider
- *  - editRemoteCron: no connections, opens virtual doc
- *  - saveRemoteCron: no active cron editor → error; active cron editor → writes crontab
+ *  - editRemoteCron: no connections, reads first, opens nothing when that fails, keeps unsaved text
+ *  - saveRemoteCron: no active cron editor → error; active cron editor → saves the document
  */
 
 import * as vscode from 'vscode';
@@ -22,7 +22,7 @@ jest.mock('../connection/ConnectionManager', () => ({
 }));
 
 var mockEnvRefresh = jest.fn();
-var mockCronRefresh = jest.fn();
+var mockCronLoad = jest.fn();
 var mockBuildUri = jest.fn().mockReturnValue({
   scheme: 'sshlite-env', authority: 'c1', path: '/env.txt', toString: () => 'sshlite-env://c1/env.txt',
 });
@@ -44,7 +44,7 @@ function makeCtx(): ToolsContext {
     log: jest.fn(),
     logResult: jest.fn(),
     envProvider: { refresh: mockEnvRefresh, dispose: jest.fn() } as any,
-    cronProvider: { refresh: mockCronRefresh, dispose: jest.fn() } as any,
+    cronProvider: { load: mockCronLoad, dispose: jest.fn() } as any,
     outputChannel: { appendLine: jest.fn(), show: jest.fn() } as any,
   };
 }
@@ -83,15 +83,41 @@ describe('editRemoteCron', () => {
   it('returns early when no connections', async () => {
     mockGetAllConnections.mockReturnValue([]);
     await vscode.commands.executeCommand('sshLite.editRemoteCron');
-    expect(mockCronRefresh).not.toHaveBeenCalled();
+    expect(mockCronLoad).not.toHaveBeenCalled();
   });
 
-  it('refreshes cron provider and opens document', async () => {
+  it('reads the crontab and opens document', async () => {
     const conn = makeConn();
     mockGetAllConnections.mockReturnValue([conn]);
+    mockCronLoad.mockResolvedValueOnce('* * * * * true\n');
     await vscode.commands.executeCommand('sshLite.editRemoteCron', conn as any);
-    expect(mockCronRefresh).toHaveBeenCalled();
+    expect(mockCronLoad).toHaveBeenCalled();
     expect(vscode.workspace.openTextDocument).toHaveBeenCalled();
+  });
+
+  it('shows the error and opens nothing when the crontab cannot be read', async () => {
+    mockCronLoad.mockRejectedValueOnce(new Error('Could not read the crontab of u@box: not allowed'));
+    await vscode.commands.executeCommand('sshLite.editRemoteCron', makeConn() as any);
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('not allowed'));
+    expect(vscode.workspace.openTextDocument).not.toHaveBeenCalled();
+  });
+
+  it('does not reload a tab with unsaved changes', async () => {
+    const uri = mockBuildUri();
+    (vscode.workspace as any).textDocuments = [{ isDirty: true, uri }];
+    try {
+      await vscode.commands.executeCommand('sshLite.editRemoteCron', makeConn() as any);
+      expect(mockCronLoad).not.toHaveBeenCalled();
+      expect(vscode.window.showTextDocument).toHaveBeenCalled();
+    } finally { (vscode.workspace as any).textDocuments = []; }
+  });
+
+  it('saves the document when "Save Remote Crontab" is clicked', async () => {
+    const save = jest.fn().mockResolvedValue(true);
+    (vscode.workspace.openTextDocument as jest.Mock).mockResolvedValueOnce({ isDirty: true, save });
+    (vscode.window.showInformationMessage as jest.Mock).mockResolvedValueOnce('Save Remote Crontab');
+    await vscode.commands.executeCommand('sshLite.editRemoteCron', makeConn() as any);
+    expect(save).toHaveBeenCalled();
   });
 });
 
@@ -116,12 +142,11 @@ describe('saveRemoteCron', () => {
     expect(mockGetConnection).not.toHaveBeenCalled();
   });
 
-  it('shows error when connection is no longer active', async () => {
-    (vscode.window as any).activeTextEditor = {
-      document: { uri: { scheme: 'sshlite-cron', authority: encodeURIComponent('gone-conn') }, getText: jest.fn().mockReturnValue('') },
-    };
-    mockGetConnection.mockReturnValue(undefined);
+  it('saves the active crontab document', async () => {
+    const save = jest.fn().mockResolvedValue(true);
+    (vscode.window as any).activeTextEditor = { document: { uri: { scheme: 'sshlite-cron' }, isDirty: true, save } };
     await vscode.commands.executeCommand('sshLite.saveRemoteCron');
-    expect(vscode.window.showErrorMessage).toHaveBeenCalled();
+    expect(save).toHaveBeenCalled();
+    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
   });
 });

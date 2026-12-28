@@ -1,4 +1,4 @@
-import { Client, ClientChannel, SFTPWrapper } from 'ssh2';
+import { AuthenticationType, AuthHandlerMiddleware, Client, ClientChannel, createAgent, SFTPWrapper, utils as ssh2Utils } from 'ssh2';
 import * as fs from 'fs';
 import * as net from 'net';
 import * as crypto from 'crypto';
@@ -12,12 +12,14 @@ import {
   AuthenticationError,
   ConnectionError,
   SFTPError,
+  SSHError,
 } from '../types';
 import { expandPath } from '../utils/helpers';
 import { buildHostId } from '../utils/hostId';
-import { isPrivateKeyEncrypted } from './keyEncryption';
+import { isPrivateKeyEncrypted, opensPrivateKey } from './keyEncryption';
 import { CredentialService, SavedCredential } from '../services/CredentialService';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { askInTurn, askLoginInput } from '../utils/loginQuestions';
 import {
   RemoteSearchTools,
   LEGACY_TOOLS,
@@ -34,7 +36,16 @@ import {
   shouldFallbackToLegacy,
   describeStrategy,
   validateMaxResults,
+  buildListEntriesCommand,
+  LIST_MARKER,
+  createPathFilter,
+  createNameMatcher,
+  parseSearchStderr,
 } from './searchCommandBuilder';
+import { outputAfterMarker, shCommand, shCommandWithMarker } from '../utils/remoteShell';
+
+/** The marker of shCommandWithMarker() on stderr too, where a login script can complain about its own commands. */
+const MARK_STDERR = 'echo SSHLITE_OUTPUT_START >&2; ';
 
 // Shared output channel for SSH command logging
 let sshOutputChannel: vscode.OutputChannel | null = null;
@@ -152,6 +163,122 @@ async function verifyHostKey(
   return false;
 }
 
+/** How long a closed connection may take to say goodbye before its socket is destroyed. */
+const CLOSE_GRACE_MS = 2000;
+
+const DEFAULT_KEY_PATHS = ['~/.ssh/id_rsa', '~/.ssh/id_ed25519', '~/.ssh/id_ecdsa'];
+const WINDOWS_PIPES = '\\\\.\\pipe\\';
+const WINDOWS_AGENT_PIPE = 'openssh-ssh-agent';
+
+/** Address of the running SSH agent: SSH_AUTH_SOCK, or the pipe of the Windows OpenSSH agent if it is there. */
+function findAgent(): string | undefined {
+  if (process.env.SSH_AUTH_SOCK) {
+    return process.env.SSH_AUTH_SOCK;
+  }
+  if (process.platform === 'win32') {
+    try {
+      // Listing the pipes does not connect to the agent; existsSync() on the pipe would.
+      if (fs.readdirSync(WINDOWS_PIPES).includes(WINDOWS_AGENT_PIPE)) {
+        return WINDOWS_PIPES + WINDOWS_AGENT_PIPE;
+      }
+    } catch (err) {
+      diagLog('ssh-connect', 'agent-lookup-failed', { errorMessage: (err as Error).message });
+    }
+  }
+  return undefined;
+}
+
+/** A key at one of the default locations. */
+interface DefaultKey {
+  path: string;
+  data: Buffer;
+  encrypted: boolean;
+  passphrase?: string;
+}
+
+/** The default keys ssh2 can use. A damaged key or an unknown format must not stop the other login methods. */
+function readDefaultKeys(): DefaultKey[] {
+  const keys: DefaultKey[] = [];
+  for (const path of DEFAULT_KEY_PATHS) {
+    const file = expandPath(path);
+    if (!fs.existsSync(file)) { continue; }
+    try {
+      const data = fs.readFileSync(file);
+      const encrypted = isPrivateKeyEncrypted(data);
+      const parsed = encrypted ? undefined : ssh2Utils.parseKey(data);
+      if (parsed instanceof Error) { throw parsed; }
+      keys.push({ path, data, encrypted });
+    } catch (err) {
+      infoLog('ssh-connect', 'default-key-skipped', { path, errorMessage: (err as Error).message });
+    }
+  }
+  return keys;
+}
+
+/** True when the SSH agent holds the key with this public key file. */
+function agentHolds(agent: string, publicKeyFile: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const wanted = ssh2Utils.parseKey(fs.readFileSync(publicKeyFile));
+      if (wanted instanceof Error) {
+        resolve(false);
+        return;
+      }
+      createAgent(agent).getIdentities((err, keys) => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        resolve(!err && !!keys?.some((k: any) => wanted.getPublicSSH().equals(k.getPublicSSH())));
+      });
+    } catch {
+      resolve(false); // no public key file: we cannot tell
+    }
+  });
+}
+
+/** True when a login can be tried without asking anything: an SSH agent, or a default key without a passphrase. */
+export function hasAgentOrDefaultKey(): boolean {
+  return !!findAgent() || readDefaultKeys().some((k) => !k.encrypted);
+}
+
+/** "Password" in the languages servers use (the translations of Linux-PAM). */
+const PASSWORD_WORDS = new RegExp([
+  'passw', 'passord', 'kennwort', 'parola?\\b', 'parole', 'parool', 'mot de passe', 'contrase', 'senha', 'palavra', 'wachtwoord', 'has[lł]o', 'heslo',
+  'lösenord', 'adgangskode', 'salasana', 'jelsz', 'lozink', 'geslo', 'slapta', 'pasahitza', 'sandi', 'mật khẩu', 'пароль', 'парола',
+  'лозинк', 'κωδικός πρόσβασης', '密码', '密碼', 'パスワード', '암호', '비밀번호', 'รหัสผ่าน', 'كلمة', 'סיסמ', 'पासवर्ड',
+].join('|'), 'i');
+const NOT_THE_PASSWORD = /one.?time|\b(otp|totp|token|passcode|pin|new)\b|\b(code|verif)/i;
+
+/**
+ * True when a question asks for the account password, not for a one-time code or a new password.
+ * User and host names in it say nothing: "Password for vscode@box:".
+ */
+function isPasswordPrompt(prompt: string, names: string[]): boolean {
+  let text = prompt.replace(/\S+@\S+/g, ' ');
+  for (const name of names) {
+    const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${literal}(?![\\p{L}\\p{N}])`, 'giu'), ' ');
+  }
+  return PASSWORD_WORDS.test(text) && !NOT_THE_PASSWORD.test(text);
+}
+
+/** The server ended the login because too many keys or passwords were tried (MaxAuthTries). */
+function isTooManyFailures(error: Error & { code?: unknown }): boolean {
+  return error.code === 14 || /too many authentication failures/i.test(error.message);
+}
+
+/** What happened during a login; decides what to save, to forget or to try again. */
+interface LoginProgress {
+  /** The server was given the saved password, and it takes passwords. */
+  passwordSent: boolean;
+  /** The user was asked for the password of the account. */
+  passwordAsked: boolean;
+  /** The user answered a question of the server: the saved password may be right and the answer wrong. */
+  userAnswered: boolean;
+  /** Password typed for an account without a saved one, kept only if the login succeeds. */
+  typedPassword?: string;
+  /** The server accepted a key and wants more: a password alone would not log in next time. */
+  keyAccepted: boolean;
+}
+
 /**
  * Server capabilities detected on connection
  */
@@ -186,6 +313,9 @@ export class SSHConnection implements ISSHConnection {
    */
   public static chaosReadFileCount = 0;
 
+  /** Search results are shown without size and date when the server does not send those in time. */
+  private static DETAILS_TIME_LIMIT_MS = 5000;
+
   /**
    * Same counter, for this connection only. The `backgroundIdle` invariant must
    * use this one: chaos runs sessions on several servers at once, so the global
@@ -205,6 +335,13 @@ export class SSHConnection implements ISSHConnection {
   private _credential: SavedCredential | undefined;
   private _capabilities: ServerCapabilities | null = null;
   private _activeWatchers: Map<string, ClientChannel> = new Map(); // remotePath -> watcher channel
+
+  /** Set for a background reconnect: a rejected login must not remove the saved password. */
+  public keepSavedPassword = false;
+  /** Ends the login in progress; null when there is none. */
+  private _cancelConnect: (() => void) | null = null;
+  /** Cancelled when the login that asks them has ended. */
+  private _questions: vscode.CancellationTokenSource | null = null;
 
   // Sudo mode state — scoped to this connection only, cleared on disconnect
   private _sudoMode: boolean = false;
@@ -310,7 +447,24 @@ export class SSHConnection implements ISSHConnection {
     }
 
     this.setState(ConnectionState.Connecting);
-    this._client = new Client();
+    const account = this._credential;
+    try {
+      await this.attemptLogin();
+    } finally {
+      this._credential ??= account; // buildAuthConfig may have set it aside
+    }
+  }
+
+  /**
+   * One login to the server.
+   * @param untriedKeys set for the second attempt, after the keys used up the tries the server
+   *   allows: only these keys and the password are tried then
+   */
+  private async attemptLogin(untriedKeys?: DefaultKey[]): Promise<void> {
+    // The handlers below use this constant: once disconnect() or a newer attempt has replaced
+    // this._client, late events of this client must not change anything.
+    const client = new Client();
+    this._client = client;
 
     const config = vscode.workspace.getConfiguration('sshLite');
     const timeout = config.get<number>('connectionTimeout', 10000);
@@ -330,8 +484,43 @@ export class SSHConnection implements ISSHConnection {
       credentialType: this._credential?.type,
     });
 
+    let authConfig: Record<string, unknown> = {};
+    const moreKeys: DefaultKey[] = untriedKeys ?? [];
+    const progress: LoginProgress = { passwordSent: false, passwordAsked: false, userAnswered: false, keyAccepted: false };
+    // Closes the open question once the login has ended, so that its answer is not awaited in vain
+    const questions = new vscode.CancellationTokenSource();
+    this._questions = questions;
+
+    // The time limit is for the server. It stands still while a question to the user is open.
+    let remaining = timeout;
+    let startedAt = 0;
+    let timer: NodeJS.Timeout | undefined;
+    let onTimeout = (): void => undefined;
+    const startTimer = (): void => {
+      startedAt = Date.now();
+      timer = setTimeout(() => onTimeout(), remaining);
+    };
+    const stopTimer = (): void => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+        remaining = Math.max(0, remaining - (Date.now() - startedAt));
+      }
+    };
+    const whileAsking = async <T>(ask: () => Thenable<T>): Promise<T> => {
+      stopTimer();
+      try {
+        return await ask();
+      } finally {
+        if (this._client === client) { startTimer(); }
+      }
+    };
+
     try {
-      const authConfig = await this.buildAuthConfig();
+      authConfig = untriedKeys ? { tryKeyboard: true } : await this.buildAuthConfig(moreKeys);
+      if (this._client !== client) {
+        throw new ConnectionError('Disconnected while connecting');
+      }
       const advertisedAuth = Object.keys(authConfig).filter(k => k !== 'passphrase');
       infoLog('ssh-connect', 'auth-methods', {
         connectionId: this.id,
@@ -342,17 +531,19 @@ export class SSHConnection implements ISSHConnection {
       });
 
       await new Promise<void>((resolve, reject) => {
-        const timeoutId = setTimeout(() => {
+        onTimeout = () => {
           infoLog('ssh-connect', 'ready-timeout', {
             connectionId: this.id,
             timeoutMs: timeout,
             elapsedMs: Date.now() - connectStart,
           });
           reject(new ConnectionError(`Connection timeout after ${timeout}ms`));
-        }, timeout);
+        };
+        startTimer();
+        const cancel = (): void => reject(this.cancelledError());
+        this._cancelConnect = cancel;
 
-        this._client!.on('ready', () => {
-          clearTimeout(timeoutId);
+        client.on('ready', () => {
           infoLog('ssh-connect', 'ready', {
             connectionId: this.id,
             elapsedMs: Date.now() - connectStart,
@@ -362,7 +553,7 @@ export class SSHConnection implements ISSHConnection {
 
         // ssh2 fires 'handshake' with negotiated cipher/kex/server algorithms — gold for diagnosing protocol mismatches
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (this._client as any).on('handshake', (negotiated: Record<string, unknown>) => {
+        (client as any).on('handshake', (negotiated: Record<string, unknown>) => {
           diagLog('ssh-connect', 'handshake', {
             connectionId: this.id,
             elapsedMs: Date.now() - connectStart,
@@ -375,15 +566,14 @@ export class SSHConnection implements ISSHConnection {
 
         // ssh2 emits the SSH server's banner string on the 'banner' event
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (this._client as any).on('banner', (banner: string) => {
+        (client as any).on('banner', (banner: string) => {
           infoLog('ssh-connect', 'server-banner', {
             connectionId: this.id,
             banner: banner?.replace(/\s+/g, ' ').trim(),
           });
         });
 
-        this._client!.on('error', (err) => {
-          clearTimeout(timeoutId);
+        client.on('error', (err) => {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const e = err as Error & { level?: string; code?: string };
           infoLog('ssh-connect', 'error', {
@@ -395,56 +585,96 @@ export class SSHConnection implements ISSHConnection {
             errorMessage: e.message,
           });
           getOutputChannel().appendLine(`[${new Date().toISOString()}] [CONNECT] SSH2 error for ${this.host.host}:${this.host.port}: ${err.message}`);
-          const msg = err.message.toLowerCase();
-          if (msg.includes('authentication') || msg.includes('auth') || msg.includes('permission denied') || msg.includes('publickey') || msg.includes('invalid username')) {
-            // Clear saved credentials on auth failure so user can retry
-            CredentialService.getInstance().deleteAll(this.id);
-            reject(new AuthenticationError(`Authentication failed: ${err.message}. Saved credentials cleared - please try again.`, err));
+          if (e.level === 'agent') {
+            return; // the SSH agent did not answer: ssh2 goes on with the next login method
+          }
+          if (e.level === 'client-authentication' || isTooManyFailures(e)) {
+            reject(new AuthenticationError(`Authentication failed: ${err.message}.`, err));
           } else {
             reject(new ConnectionError(`Connection error: ${err.message}`, err));
           }
         });
 
-        this._client!.on('close', () => {
+        client.on('close', () => {
           infoLog('ssh-connect', 'close', {
             connectionId: this.id,
             connectedFor: Date.now() - connectStart,
+            current: this._client === client,
           });
-          this.handleDisconnect();
+          // No effect after 'ready'. Before it, nothing else reports a server that hangs up.
+          reject(new ConnectionError('The server closed the connection before the login was finished'));
+          if (this._client === client && this.state === ConnectionState.Connected) {
+            this.handleDisconnect();
+          }
         });
 
         // ssh2 'end' fires when remote sends SSH_MSG_DISCONNECT
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (this._client as any).on('end', () => {
+        (client as any).on('end', () => {
           diagLog('ssh-connect', 'end', { connectionId: this.id });
         });
 
+        client.on('change password', () => {
+          reject(new AuthenticationError(
+            `The password of ${this.host.username}@${this.host.host} has expired. Set a new one with another SSH program, then connect again.`));
+        });
+
         // Handle keyboard-interactive authentication
-        this._client!.on('keyboard-interactive', (_name, _instructions, _instructionsLang, prompts, finish) => {
+        let promptRound = 0;
+        client.on('keyboard-interactive', (_name, instructions, _instructionsLang, prompts, finish) => {
           diagLog('ssh-connect', 'keyboard-interactive-prompt', {
             connectionId: this.id,
             promptCount: prompts.length,
             prompts: prompts.map(p => ({ prompt: p.prompt, echo: p.echo })),
           });
-          // Use saved password for keyboard-interactive prompts
-          const responses = prompts.map(() => authConfig.password as string || '');
-          finish(responses);
+          promptRound++;
+          const wantsPassword = promptRound === 1 && prompts.length === 1 && !prompts[0].echo
+            && isPasswordPrompt(prompts[0].prompt, [this.host.username, this.host.host]);
+          if (wantsPassword && authConfig.password) {
+            progress.passwordSent = true;
+            finish([authConfig.password as string]);
+            return;
+          }
+          // Anything else (a one-time code, a second factor, a new password) only the user can answer
+          void whileAsking(async () => {
+            const answers: string[] = [];
+            for (const p of prompts) {
+              const answer = await this.askLoginQuestion([instructions, p.prompt].filter(Boolean).join(' ').trim(), !p.echo);
+              if (answer === undefined) { return undefined; }
+              answers.push(answer);
+            }
+            return answers;
+          }).then((answers) => {
+            if (this._client !== client) { return; }
+            if (!answers) {
+              cancel();
+              return;
+            }
+            progress.userAnswered = true;
+            if (wantsPassword) { progress.typedPassword = answers[0]; }
+            finish(answers);
+          }, reject);
         });
 
-        this._client!.connect({
+        client.connect({
           host: this.host.host,
           port: this.host.port,
           username: this.host.username,
           keepaliveInterval,
-          readyTimeout: timeout,
+          readyTimeout: 0, // our own timer above: ssh2's would also run while the user is asked something
           ...authConfig,
+          authHandler: this.loginOrder(authConfig, moreKeys, progress, {
+            ask: (prompt) => whileAsking(() => this.askLoginQuestion(prompt, true)),
+            isCurrent: () => this._client === client,
+            cancel,
+          }),
           // Host key verification for MITM protection
           hostVerifier: (key: Buffer, verify: (valid: boolean) => void) => {
             diagLog('ssh-connect', 'host-key-verify', {
               connectionId: this.id,
               keyBytes: key.length,
             });
-            verifyHostKey(this.host.host, this.host.port, key)
+            whileAsking(() => verifyHostKey(this.host.host, this.host.port, key))
               .then((accepted) => {
                 infoLog('ssh-connect', 'host-key-decision', {
                   connectionId: this.id,
@@ -467,19 +697,225 @@ export class SSHConnection implements ISSHConnection {
               });
           },
         });
-      });
+      }).finally(stopTimer);
 
+      if (this._client !== client) {
+        throw new ConnectionError('Disconnected while connecting');
+      }
       this.setState(ConnectionState.Connected);
 
       // Detect server capabilities in background (don't block connection)
       this.detectCapabilities().catch(() => {
         // Silently ignore capability detection errors - will fall back to poll
       });
+
+      if (progress.typedPassword && !this._credential && !progress.keyAccepted) {
+        // Same as the password asked for before a login: saved for next time, but only now it is known to work
+        const creds = CredentialService.getInstance();
+        try {
+          await creds.save(this.id, 'password', progress.typedPassword);
+          // As with a password entered before the login: pinned folders are kept with this account
+          this._credential = creds.listCredentials(this.id).find((c) => c.type === 'password' && c.label === 'Default');
+        } catch (err) {
+          infoLog('ssh-connect', 'save-password-failed', { connectionId: this.id, errorMessage: (err as Error).message });
+        }
+      }
     } catch (error) {
-      this.setState(ConnectionState.Error);
-      this._client?.end();
+      if (this._client !== client) {
+        // disconnect() was called meanwhile: it already closed the client and set the state
+        infoLog('ssh-connect', 'cancelled', { connectionId: this.id });
+        throw this.cancelledError();
+      }
+      const cause = (error as SSHError).cause as Error | undefined;
+      if (!untriedKeys && !this._credential && cause && isTooManyFailures(cause)
+        && (authConfig.privateKey || authConfig.agent) && !progress.passwordSent && !progress.passwordAsked) {
+        infoLog('ssh-connect', 'keys-used-up-tries', { connectionId: this.id, untriedKeys: moreKeys.length });
+        this.closeClient(client);
+        await this.attemptLogin(moreKeys);
+        return;
+      }
       this._client = null;
-      throw error;
+      this.setState(ConnectionState.Error);
+      this.closeClient(client);
+      throw await this.forgetRejectedSecret(error as Error, authConfig, progress);
+    } finally {
+      questions.cancel();
+      questions.dispose();
+      this._cancelConnect = null;
+    }
+  }
+
+  private cancelledError(): SSHError {
+    return new SSHError(`Connection to ${this.host.name} cancelled`, 'CANCELLED');
+  }
+
+  /** Ask the user something the login needs. The title says which account it is for. */
+  private askLoginQuestion(prompt: string, hidden: boolean): Thenable<string | undefined> {
+    return askLoginInput({
+      title: `Log in to ${this.host.username}@${this.host.host}`,
+      prompt,
+      password: hidden,
+      ignoreFocusOut: true,
+    }, this._questions?.token);
+  }
+
+  /**
+   * ssh2's normal order of login methods. What the user has to be asked for comes last and only
+   * if the server takes it: the passphrase of a default key, then the password.
+   */
+  private loginOrder(authConfig: Record<string, unknown>, moreKeys: DefaultKey[], progress: LoginProgress, hooks: {
+    ask: (prompt: string) => Promise<string | undefined>;
+    isCurrent: () => boolean;
+    cancel: () => void;
+  }): AuthHandlerMiddleware {
+    const username = this.host.username;
+    const methods: AuthenticationType[] = ['none'];
+    if (authConfig.password !== undefined) { methods.push('password'); }
+    if (authConfig.privateKey) { methods.push('publickey'); }
+    if (authConfig.agent) { methods.push('agent'); }
+    let current: AuthenticationType | undefined;
+    let keyboardTried = false;
+
+    const tryNext = async (methodsLeft: AuthenticationType[], next: Parameters<AuthHandlerMiddleware>[2]): Promise<void> => {
+      current = methods.shift();
+      if (current) {
+        if (current === 'password') { progress.passwordSent = methodsLeft.includes('password'); }
+        next(current);
+        return;
+      }
+      while (moreKeys.length > 0 && methodsLeft.includes('publickey')) {
+        const key = moreKeys.shift() as DefaultKey;
+        // A refused password is reported first; the next login asks for what is needed
+        if (key.encrypted && key.passphrase === undefined && !progress.passwordSent) {
+          key.passphrase = await this.askPassphrase(key, authConfig.agent as string | undefined, hooks.ask);
+          if (!hooks.isCurrent()) { return; }
+        }
+        if (!key.encrypted || key.passphrase !== undefined) {
+          current = 'publickey';
+          next({ type: 'publickey', username, key: key.data, passphrase: key.passphrase });
+          return;
+        }
+      }
+      if (!this._credential && authConfig.password === undefined && !progress.passwordAsked && methodsLeft.includes('password')) {
+        progress.passwordAsked = true;
+        diagLog('ssh-connect', 'ask-password', { connectionId: this.id });
+        const password = await hooks.ask(`Password for ${username}@${this.host.host}`);
+        if (!hooks.isCurrent()) { return; }
+        if (!password) {
+          hooks.cancel();
+          return;
+        }
+        progress.typedPassword = password;
+        current = 'password';
+        next({ type: 'password', username, password });
+      } else if (!keyboardTried) {
+        keyboardTried = true;
+        current = 'keyboard-interactive';
+        next('keyboard-interactive');
+      } else {
+        next(false as unknown as AuthenticationType); // ssh2: no method left
+      }
+    };
+    return (methodsLeft, partialSuccess, next) => {
+      if (partialSuccess) {
+        if (current === 'password') { progress.passwordSent = false; } else { progress.keyAccepted = true; }
+        // A server that wants a key first refused the password without looking at it
+        if (current !== 'password' && authConfig.password !== undefined && !progress.passwordSent
+          && methodsLeft?.includes('password') && !methods.includes('password')) {
+          methods.unshift('password');
+        }
+      }
+      tryNext(methodsLeft ?? [], next).catch((err) => {
+        infoLog('ssh-connect', 'login-question-failed', { connectionId: this.id, errorMessage: (err as Error).message });
+        hooks.cancel();
+      });
+    };
+  }
+
+  /**
+   * The saved passphrase that opens this key. Version 1.0.7 and older kept it in the place of the
+   * password: it is moved, so that it is not sent to the server as a password.
+   */
+  private async savedPassphrase(key: Buffer): Promise<{ value: string; savedAsPassword: boolean } | undefined> {
+    const creds = CredentialService.getInstance();
+    const saved = await creds.get(this.id, 'passphrase');
+    if (saved && opensPrivateKey(key, saved)) { return { value: saved, savedAsPassword: false }; }
+    const old = await creds.get(this.id, 'password');
+    if (!old || !opensPrivateKey(key, old)) { return undefined; }
+    if (!saved) {
+      await creds.save(this.id, 'passphrase', old);
+      await creds.forgetRejectedPassword(this.id, old);
+    }
+    return { value: old, savedAsPassword: true };
+  }
+
+  /**
+   * True for the "Default" account without a saved password when there is a key or an agent to log in
+   * with. It is left like that by savedPassphrase(), by a refused password and by "Clear saved
+   * passwords", and is then no reason to ask for a password first.
+   */
+  private async isEmptyDefaultAccount(): Promise<boolean> {
+    const account = this._credential;
+    return account?.type === 'password' && account.label === 'Default'
+      && (!!this.host.privateKeyPath || !!findAgent() || readDefaultKeys().length > 0)
+      && !await CredentialService.getInstance().getCredentialSecret(this.id, account.id);
+  }
+
+  /** The passphrase of a default key, saved once it opens the key. Undefined: go on without this key. */
+  private async askPassphrase(
+    key: DefaultKey, agent: string | undefined, ask: (prompt: string) => Promise<string | undefined>
+  ): Promise<string | undefined> {
+    if (agent && await agentHolds(agent, `${expandPath(key.path)}.pub`)) {
+      return undefined; // the server has refused this key already
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const passphrase = await ask(`${attempt === 0 ? '' : 'Wrong passphrase. '}Passphrase for ${key.path}`);
+      if (!passphrase) { return undefined; }
+      if (opensPrivateKey(key.data, passphrase)) {
+        await CredentialService.getInstance().save(this.id, 'passphrase', passphrase);
+        return passphrase;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * After a failed login: forget only the secret that was wrong, so the next connect asks for
+   * it again. The account, its pinned folders and its other secrets are never touched.
+   */
+  private async forgetRejectedSecret(error: Error, authConfig: Record<string, unknown>, progress: LoginProgress): Promise<Error> {
+    if (this.keepSavedPassword) { return error; }
+    const creds = CredentialService.getInstance();
+    if (!this._credential && authConfig.passphrase && error.message.startsWith('Cannot parse privateKey')) {
+      infoLog('ssh-connect', 'saved-passphrase-removed', { connectionId: this.id });
+      await creds.forgetPassphrase(this.id);
+      return error;
+    }
+    // ssh2 uses the same level when a key could not sign: that says nothing about the password
+    const cause = (error as SSHError).cause as (Error & { level?: string }) | undefined;
+    const rejected = !!cause && ((cause.level === 'client-authentication' && !/\bsigning\b/.test(cause.message)) || isTooManyFailures(cause));
+    if (!rejected || !progress.passwordSent || progress.userAnswered || typeof authConfig.password !== 'string') { return error; }
+    const removed = await creds.forgetRejectedPassword(this.id, authConfig.password, this._credential?.id);
+    infoLog('ssh-connect', 'login-rejected', { connectionId: this.id, savedPasswordRemoved: removed });
+    return removed
+      ? new AuthenticationError(
+        `${error.message} The saved password for ${this.host.username}@${this.host.host} was removed; connect again to enter a new one.`,
+        cause)
+      : error;
+  }
+
+  /** End a client politely, then cut the socket: a frozen server never answers the goodbye. */
+  private closeClient(client: Client): void {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const socket = (client as any)._sock as net.Socket | undefined;
+    client.end();
+    if (socket && !socket.destroyed) {
+      const kill = setTimeout(() => {
+        infoLog('ssh-connect', 'socket-destroyed', { connectionId: this.id });
+        socket.destroy();
+      }, CLOSE_GRACE_MS);
+      kill.unref();
+      socket.once('close', () => clearTimeout(kill));
     }
   }
 
@@ -525,10 +961,16 @@ export class SSHConnection implements ISSHConnection {
   /**
    * Build authentication configuration
    * Uses specific credential if provided, otherwise tries multiple methods
+   * @param moreKeys filled with the default keys to try after the methods in the result
    */
-  private async buildAuthConfig(): Promise<Record<string, unknown>> {
+  private async buildAuthConfig(moreKeys: DefaultKey[] = []): Promise<Record<string, unknown>> {
     const creds = CredentialService.getInstance();
     const authMethods: Record<string, unknown> = {};
+
+    if (await this.isEmptyDefaultAccount()) {
+      infoLog('ssh-connect', 'empty-account', { connectionId: this.id });
+      this._credential = undefined;
+    }
 
     // If a specific credential was provided, use only that
     if (this._credential) {
@@ -536,20 +978,25 @@ export class SSHConnection implements ISSHConnection {
         // Get password from credential storage
         let password = await creds.getCredentialSecret(this.id, this._credential.id);
         if (!password) {
-          // Password not found - prompt user to enter it
-          password = await vscode.window.showInputBox({
-            prompt: `Enter password for ${this._credential.label} (${this.host.username}@${this.host.host})`,
-            password: true,
-            ignoreFocusOut: true,
-          });
+          // Password not found: ask for it, and in the same turn whether to keep it
+          const { label } = this._credential;
+          const token = this._questions?.token;
+          const entered = await askInTurn(async () => {
+            const value = await vscode.window.showInputBox({
+              prompt: `Enter password for ${label} (${this.host.username}@${this.host.host})`,
+              password: true,
+              ignoreFocusOut: true,
+            }, token);
+            const save = value && await vscode.window.showQuickPick(['Yes, remember this password', 'No, use only for this session'], {
+              placeHolder: 'Save password?',
+            }, token);
+            return { value, save: save === 'Yes, remember this password' };
+          }, token);
+          password = entered?.value;
           if (!password) {
             throw new AuthenticationError('Password is required');
           }
-          // Ask if user wants to save the password
-          const save = await vscode.window.showQuickPick(['Yes, remember this password', 'No, use only for this session'], {
-            placeHolder: 'Save password?',
-          });
-          if (save === 'Yes, remember this password') {
+          if (entered?.save) {
             await creds.updateCredentialPassword(this.id, this._credential.id, password);
           } else {
             // Store in session only
@@ -578,48 +1025,48 @@ export class SSHConnection implements ISSHConnection {
     }
 
     // No specific credential - try multiple auth methods (legacy behavior)
-    // Collect all available private keys
-    const privateKeys: Buffer[] = [];
-    const passphrases: string[] = [];
+    const agent = findAgent();
+    let key: { data: Buffer; passphrase?: string } | undefined;
+    let notAPassword: string | undefined; // a passphrase found in the place of the password
 
     // Check configured private key
     if (this.host.privateKeyPath) {
       const keyPath = expandPath(this.host.privateKeyPath);
       if (fs.existsSync(keyPath)) {
-        const privateKey = fs.readFileSync(keyPath);
-        privateKeys.push(privateKey);
-        if (isPrivateKeyEncrypted(privateKey)) {
-          const passphrase = await creds.getOrPrompt(this.id, 'passphrase', `Passphrase for ${this.host.privateKeyPath}`);
-          if (passphrase) passphrases.push(passphrase);
+        key = { data: fs.readFileSync(keyPath) };
+        if (isPrivateKeyEncrypted(key.data)) {
+          const saved = await this.savedPassphrase(key.data);
+          if (saved?.savedAsPassword) { notAPassword = saved.value; }
+          key.passphrase = saved?.value ?? await creds.getOrPrompt(this.id, 'passphrase', `Passphrase for ${this.host.privateKeyPath}`, this._questions?.token);
         }
       }
     }
 
-    // Check default key locations
-    for (const keyPath of ['~/.ssh/id_rsa', '~/.ssh/id_ed25519', '~/.ssh/id_ecdsa']) {
-      const expanded = expandPath(keyPath);
-      if (fs.existsSync(expanded)) {
-        const privateKey = fs.readFileSync(expanded);
-        privateKeys.push(privateKey);
-        if (isPrivateKeyEncrypted(privateKey)) {
-          const passphrase = await creds.getOrPrompt(this.id, 'passphrase', `Passphrase for ${keyPath}`);
-          if (passphrase) passphrases.push(passphrase);
-        }
+    // Without one, the keys at the default locations: those that open without a question first
+    if (!key) {
+      const defaults = readDefaultKeys();
+      for (const k of defaults.filter((d) => d.encrypted)) {
+        const saved = await this.savedPassphrase(k.data);
+        k.passphrase = saved?.value;
+        if (saved?.savedAsPassword) { notAPassword = saved.value; }
       }
+      const isReady = (k: DefaultKey): boolean => !k.encrypted || k.passphrase !== undefined;
+      const ready = defaults.filter(isReady);
+      key = ready.shift();
+      moreKeys.push(...ready, ...defaults.filter((k) => !isReady(k)));
     }
 
-    // Add keys if found
-    const haveKey = privateKeys.length > 0;
-    if (haveKey) {
-      authMethods.privateKey = privateKeys[0]; // ssh2 uses first key
-      if (passphrases.length > 0) {
-        authMethods.passphrase = passphrases[0];
+    const haveKey = !!key || moreKeys.length > 0;
+    if (key) {
+      authMethods.privateKey = key.data;
+      if (key.passphrase) {
+        authMethods.passphrase = key.passphrase;
       }
     }
 
     // Add SSH agent if available
-    if (process.env.SSH_AUTH_SOCK) {
-      authMethods.agent = process.env.SSH_AUTH_SOCK;
+    if (agent) {
+      authMethods.agent = agent;
     }
 
     // Password handling. Only PROMPT for a password when there is no other way
@@ -631,13 +1078,13 @@ export class SSHConnection implements ISSHConnection {
     const haveAgent = !!authMethods.agent;
     const password = haveKey || haveAgent
       ? await creds.get(this.id, 'password')
-      : await creds.getOrPrompt(this.id, 'password', `Password for ${this.host.username}@${this.host.host}`);
-    if (password) {
+      : await creds.getOrPrompt(this.id, 'password', `Password for ${this.host.username}@${this.host.host}`, this._questions?.token);
+    if (password && password !== notAPassword) {
       authMethods.password = password;
     }
 
     // If no auth methods available, throw error
-    if (Object.keys(authMethods).length === 0) {
+    if (Object.keys(authMethods).length === 0 && !haveKey) {
       throw new AuthenticationError('No authentication method available');
     }
 
@@ -724,28 +1171,21 @@ export class SSHConnection implements ISSHConnection {
       this._sftp = null;
     }
 
-    // Close all port forwards
-    for (const [localPort, server] of this._portForwards) {
-      this.closeForward(localPort, server);
-    }
-    this._portForwards.clear();
-    this._forwardSockets.clear();
-
     // Clear cached search-tool profile so a reconnect re-probes (the server may
     // have changed). A fresh SSHConnection is created per connect anyway; this
     // is belt-and-suspenders for any reuse path.
     this._remoteTools = null;
     this._remoteToolsPromise = null;
 
-    // Close client connection - the 'close' event will call handleDisconnect()
-    // which sets state to Disconnected. Don't call setState here to avoid
-    // double state change events that could trigger unwanted auto-reconnect.
-    if (this._client) {
-      this._client.end();
-      this._client = null;
-    } else {
-      // Client already null, manually set state
-      this.setState(ConnectionState.Disconnected);
+    // Disconnected at once for the user, whatever the server does. Later events of this client
+    // are ignored because it is no longer this._client, so the state changes only once.
+    const client = this._client;
+    this._client = null;
+    this._questions?.cancel();
+    this._cancelConnect?.();
+    this.handleDisconnect();
+    if (client) {
+      this.closeClient(client);
     }
   }
 
@@ -773,8 +1213,8 @@ export class SSHConnection implements ISSHConnection {
     infoLog('search-tools', 'probe-start', { connectionId: this.id });
     this._remoteToolsPromise = (async (): Promise<RemoteSearchTools> => {
       try {
-        const out = await this.exec(buildToolProbeCommand());
-        const tools = parseToolProbeOutput(out);
+        const out = await this.exec(shCommandWithMarker(buildToolProbeCommand()));
+        const tools = parseToolProbeOutput(outputAfterMarker(out) ?? out);
         tools.detectedAt = Date.now();
         tools.degraded = [];
         this._remoteTools = tools;
@@ -793,7 +1233,7 @@ export class SSHConnection implements ISSHConnection {
         });
         return tools;
       } catch (err) {
-        const fallback: RemoteSearchTools = { ...LEGACY_TOOLS, grepFlavor: 'unknown', detectedAt: Date.now(), degraded: [] };
+        const fallback: RemoteSearchTools = { ...LEGACY_TOOLS, detectedAt: Date.now(), degraded: [] };
         this._remoteTools = fallback;
         infoLog('search-tools', 'probe-error', { connectionId: this.id, durationMs: Date.now() - t0, errorMessage: (err as Error).message });
         return fallback;
@@ -817,7 +1257,7 @@ export class SSHConnection implements ISSHConnection {
     else if (tool === 'fd') t.fd = undefined;
     else if (tool === 'locate') { t.plocate = undefined; t.locate = undefined; }
     else if (tool === 'mdfind') t.mdfind = undefined;
-    else if (tool === 'xargs-grep') { t.grepFlavor = 'gnu'; t.xargsFlavor = 'other'; } // force plain legacy grep next time
+    else if (tool === 'xargs-grep') t.xargsFlavor = 'other'; // no parallel greps next time
     infoLog('search-fallback', 'tool-degraded', { connectionId: this.id, tool, degraded: t.degraded });
   }
 
@@ -848,7 +1288,24 @@ export class SSHConnection implements ISSHConnection {
     diagLog('ssh-connect', 'sftp/create-begin', { connectionId: this.id });
     const t0 = Date.now();
     this._sftpPromise = new Promise<SFTPWrapper>((resolve, reject) => {
-      this._client!.sftp((err, sftp) => {
+      let attempt = 0;
+      const open = (): void => {
+        if (!this._client) {
+          this._sftpPromise = null;
+          reject(new ConnectionError('Not connected'));
+          return;
+        }
+        this._client.sftp(opened);
+      };
+      const opened = (err: Error | undefined, sftp: SFTPWrapper): void => {
+        // Same retry as _execChannel: a server that allows one session at a time (MaxSessions 1)
+        // refuses this one while a short command, such as the check after connecting, still runs.
+        if (err?.message?.includes('open failure') && attempt < 5) {
+          attempt++;
+          diagLog('ssh-connect', 'sftp/create-retry', { connectionId: this.id, attempt });
+          setTimeout(open, 200 * Math.pow(2, attempt - 1));
+          return;
+        }
         this._sftpPromise = null;
         if (err) {
           infoLog('ssh-connect', 'sftp/create-failed', {
@@ -862,7 +1319,8 @@ export class SSHConnection implements ISSHConnection {
         diagLog('ssh-connect', 'sftp/create-success', { connectionId: this.id, durationMs: Date.now() - t0 });
         this._sftp = sftp;
         resolve(sftp);
-      });
+      };
+      open();
     });
 
     return this._sftpPromise;
@@ -930,16 +1388,43 @@ export class SSHConnection implements ISSHConnection {
         stderrChunks.push(data);
       });
 
-      stream.on('close', (code: number) => {
+      stream.on('close', (code: number | null | undefined, signal?: string) => {
         const stdout = Buffer.concat(stdoutChunks).toString('utf8');
         const stderr = Buffer.concat(stderrChunks).toString('utf8');
-        if (code !== 0 && stderr) {
+        if (this.hasNoResult(code, signal)) {
+          reject(new SFTPError(this.noResultMessage()));
+        } else if (code !== 0 && stderr) {
           reject(new SFTPError(`Command failed (exit code ${code}): ${stderr}`));
         } else {
           resolve(stdout);
         }
       });
+
+      stream.end(); // nobody writes to it: a command that reads its input must see the end, not wait
     });
+  }
+
+  /** True once the server has told how a command ended; some servers never do. */
+  private _reportsResults = false;
+
+  /**
+   * A channel that closed without an exit code and without a signal: was the command cut off?
+   * SSH does not require a server to send either, so on a server that never has, over a
+   * connection that is still there, this is a normal end.
+   */
+  private hasNoResult(code: number | null | undefined, signal?: string): boolean {
+    if (typeof code === 'number' || signal) {
+      this._reportsResults = true;
+      return false;
+    }
+    return this._reportsResults || this.state !== ConnectionState.Connected;
+  }
+
+  /** Why a command ended without an exit code and without a signal: its outcome is unknown. */
+  private noResultMessage(): string {
+    return this.state === ConnectionState.Connected
+      ? `${this.host.name} closed the command without reporting a result`
+      : `Connection lost to ${this.host.name} before the command finished`;
   }
 
   /**
@@ -966,15 +1451,19 @@ export class SSHConnection implements ISSHConnection {
       stream.on('data', (data: Buffer) => { stdoutChunks.push(data); });
       stream.stderr.on('data', (data: Buffer) => { stderrChunks.push(data); });
       stream.on('close', (code: number | null, signal?: string) => {
-        // A missing exit code with a signal means the process was killed: that is a failure.
-        const finalCode = code ?? (signal ? 255 : 0);
+        // Killed by a signal, or cut off: 255 is what the ssh command itself reports for that.
+        const cutOff = this.hasNoResult(code, signal);
+        const finalCode = code ?? (signal || cutOff ? 255 : 0);
         diagLog('ssh-connect', 'execWithExitCode/close', { connectionId: this.id, code: finalCode, signal });
+        const stderr = Buffer.concat(stderrChunks).toString('utf8');
         resolve({
           stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-          stderr: Buffer.concat(stderrChunks).toString('utf8'),
+          stderr: cutOff ? [stderr.trim(), this.noResultMessage()].filter(Boolean).join('\n') : stderr,
           code: finalCode,
         });
       });
+
+      stream.end(); // see exec()
     });
   }
 
@@ -1018,9 +1507,22 @@ export class SSHConnection implements ISSHConnection {
   }
 
   /**
-   * List files in a remote directory
+   * List files in a remote directory. With Sudo Mode on, a folder this account may not
+   * read is listed through sudo.
    */
   async listFiles(remotePath: string): Promise<IRemoteFile[]> {
+    try {
+      return await this.sftpListFiles(remotePath);
+    } catch (error) {
+      if (!this.sudoMode || !this.sudoPassword || !remotePath.startsWith('/') || !/permission denied/i.test((error as Error).message)) {
+        throw error;
+      }
+      infoLog('sudo', 'list-refused-folder', { connectionId: this.id, remotePath });
+      return this.sudoListFiles(remotePath, this.sudoPassword);
+    }
+  }
+
+  private async sftpListFiles(remotePath: string): Promise<IRemoteFile[]> {
     logSFTPOperation(this.host.name, 'LIST', remotePath);
     const sftp = await this.getSFTP();
     const expandedPath = remotePath === '~' ? '.' : remotePath;
@@ -1436,7 +1938,7 @@ export class SSHConnection implements ISSHConnection {
     command: string,
     password: string,
     stdinPayload?: Buffer | string,
-    options?: { runAsUser?: string; untilDone?: boolean }
+    options?: { runAsUser?: string }
   ): Promise<{ stdout: Buffer; stderr: string; code: number }> {
     if (!this._client || this.state !== ConnectionState.Connected) {
       throw new ConnectionError('Not connected');
@@ -1541,7 +2043,7 @@ export class SSHConnection implements ISSHConnection {
           realStderr = stderrBuf.slice(readyIdx + READY_TOKEN.length);
           stderrBuf = '';
           state = 'STREAMING';
-          if (options?.untilDone) { clearTimeout(timer); } // authenticated: let it finish
+          clearTimeout(timer); // the limit is for the login only: a large file or a move may take minutes
           if (stdinPayload !== undefined) {
             stream.write(stdinPayload);
           }
@@ -1571,11 +2073,15 @@ export class SSHConnection implements ISSHConnection {
         stdoutChunks.push(data);
       });
 
-      stream.on('close', (code: number) => {
+      stream.on('close', (code: number | null | undefined, signal?: string) => {
         if (settled) { return; }
         settle(() => {
-          const finalCode = code ?? 0;
-          const finalStderr = state === 'STREAMING' ? realStderr : stderrBuf;
+          const cutOff = this.hasNoResult(code, signal);
+          const finalCode = code ?? (signal || cutOff ? 255 : 0);
+          let finalStderr = state === 'STREAMING' ? realStderr : stderrBuf;
+          if (cutOff) {
+            finalStderr = [finalStderr.trim(), this.noResultMessage()].filter(Boolean).join('\n');
+          }
           if (finalCode === 0) {
             infoLog('sudo', 'exec/ok', {
               host: this.host.name,
@@ -1654,13 +2160,29 @@ export class SSHConnection implements ISSHConnection {
   }
 
   /**
-   * Read a file using sudo cat.
+   * Read a file using sudo cat, or only its end, from a byte offset on.
    */
-  async sudoReadFile(remotePath: string, password: string, runAsUser?: string): Promise<Buffer> {
+  async sudoReadFile(remotePath: string, password: string, runAsUser?: string, offset: number = 0): Promise<Buffer> {
     const escaped = this.escapePath(remotePath);
-    const result = await this._sudoExecRaw(`cat '${escaped}'`, password, undefined, { runAsUser });
+    const command = offset > 0 ? `tail -c +${Math.floor(offset) + 1} '${escaped}'` : `cat '${escaped}'`;
+    const result = await this._sudoExecRaw(command, password, undefined, { runAsUser });
     this.checkSudoResult(result, 'Sudo read');
     return result.stdout;
+  }
+
+  /**
+   * Size and time of a file using sudo stat (GNU and BusyBox, or BSD). Links are followed, as stat() does.
+   */
+  async sudoStat(remotePath: string, password: string): Promise<{ size: number; modifiedTime: number }> {
+    const escaped = this.escapePath(remotePath);
+    const result = await this._sudoExecRaw(
+      `stat -L -c '%s %Y' '${escaped}' 2>/dev/null || stat -L -f '%z %m' '${escaped}'`, password);
+    this.checkSudoResult(result, 'Sudo stat');
+    const match = /^(\d+) (\d+)\s*$/.exec(result.stdout.toString('utf8'));
+    if (!match) {
+      throw new SFTPError(`Failed to stat file: ${remotePath}`);
+    }
+    return { size: Number(match[1]), modifiedTime: Number(match[2]) * 1000 };
   }
 
   /**
@@ -1693,9 +2215,7 @@ export class SSHConnection implements ISSHConnection {
     const command =
       `if [ -e '${escapedNew}' ] || [ -L '${escapedNew}' ]; then echo 'Destination already exists' >&2; exit 1; fi; ` +
       `mv '${escapedOld}' '${escapedNew}' && echo SSHLITE_MOVED`;
-    // Across filesystems mv copies, which can take minutes. Giving up early would report
-    // a failure while the server still finishes the move.
-    const result = await this._sudoExecRaw(command, password, undefined, { runAsUser, untilDone: true });
+    const result = await this._sudoExecRaw(command, password, undefined, { runAsUser });
     this.checkSudoResult(result, 'Sudo rename');
     if (!result.stdout.toString('utf8').includes('SSHLITE_MOVED')) {
       throw new SFTPError(`Connection lost during the move: check both ${oldPath} and ${newPath}`);
@@ -1706,51 +2226,32 @@ export class SSHConnection implements ISSHConnection {
    * List directory contents using sudo ls -la, parsed into IRemoteFile[].
    */
   async sudoListFiles(remotePath: string, password: string, runAsUser?: string): Promise<IRemoteFile[]> {
-    const escaped = this.escapePath(remotePath);
-    const result = await this._sudoExecRaw(`ls -la '${escaped}'`, password, undefined, { runAsUser });
+    // "mode(hex) size mtime atime owner:group ./name", from GNU and BusyBox stat, or BSD's
+    const list = (format: string) => `find . ! -name . -prune -exec stat ${format} {} + 2>/dev/null`;
+    const command =
+      `cd '${this.escapePath(remotePath)}' && command -v stat >/dev/null || exit 1; ` +
+      `if stat -c %f . >/dev/null 2>&1; then ${list("-c '%f %s %Y %X %U:%G %n'")}; ` +
+      `else ${list("-f '%Xp %z %m %a %Su:%Sg %N'")}; fi; exit 0`;
+    const result = await this._sudoExecRaw(command, password, undefined, { runAsUser });
     this.checkSudoResult(result, 'Sudo list');
 
-    const output = result.stdout.toString('utf8');
-    const files: IRemoteFile[] = [];
-
-    for (const line of output.split('\n')) {
-      // Skip total line and empty lines
-      if (!line.trim() || line.startsWith('total ')) { continue; }
-
-      // Parse ls -la output: drwxr-xr-x 2 user group 4096 Jan  1 12:00 filename
-      const match = line.match(
-        /^([d\-lbcps])([rwxsStT-]{9})\s+\d+\s+(\S+)\s+(\S+)\s+(\d+)\s+(\w+\s+\d+\s+[\d:]+)\s+(.+)$/
-      );
-      if (!match) { continue; }
-
-      const [, typeChar, perms, owner, group, sizeStr, dateStr, name] = match;
-      if (name === '.' || name === '..') { continue; }
-
-      const isDirectory = typeChar === 'd';
-      const isSymlink = typeChar === 'l';
-      // For symlinks, strip " -> target" from name
-      const cleanName = isSymlink ? name.replace(/ -> .*$/, '') : name;
-      const filePath = remotePath.endsWith('/')
-        ? `${remotePath}${cleanName}`
-        : `${remotePath}/${cleanName}`;
-
-      files.push({
-        name: cleanName,
-        path: filePath,
-        isDirectory,
-        size: parseInt(sizeStr, 10),
-        // getTime() already returns Unix ms — IRemoteFile.modifiedTime is ms.
-        // The old `/ 1000` produced seconds, collapsing every sudo-listed file
-        // to ~1970 in the tree (same "56 years ago" class of bug as issue #15).
-        modifiedTime: new Date(dateStr).getTime(),
-        accessTime: 0,
-        owner: `${owner}:${group}`,
-        permissions: perms,
-        connectionId: this.id,
-      });
+    const entries: Array<{ filename: string; longname: string; attrs: { mode: number; size: number; mtime: number; atime: number } }> = [];
+    const owners = new Map<string, { owner: string; group: string }>();
+    for (const line of result.stdout.toString('utf8').replace(/\n$/, '').split('\n')) {
+      const match = /^([0-9a-f]+) (\d+) (\d+) (\d+) (.*?):(.*?) \.\/(.*)$/i.exec(line);
+      if (match) {
+        const [, mode, size, mtime, atime, owner, group, filename] = match;
+        entries.push({ filename, longname: '', attrs: { mode: parseInt(mode, 16), size: Number(size), mtime: Number(mtime), atime: Number(atime) } });
+        owners.set(filename, { owner, group });
+      } else if (entries.length > 0) {
+        // The rest of a name with a line break in it
+        const last = entries[entries.length - 1];
+        const owner = owners.get(last.filename)!;
+        last.filename += `\n${line}`;
+        owners.set(last.filename, owner);
+      }
     }
-
-    return files;
+    return this.mapFileList(entries, remotePath).map((file) => ({ ...file, ...owners.get(file.name) }));
   }
 
   /**
@@ -1775,7 +2276,7 @@ export class SSHConnection implements ISSHConnection {
     const tailOffset = validatedOffset + 1;
     // Escape special shell characters in path to prevent command injection
     const escapedPath = remotePath.replace(/'/g, "'\\''");
-    const command = `tail -c +${tailOffset} '${escapedPath}'`;
+    const command = `env LC_ALL=C tail -c +${tailOffset} '${escapedPath}'`; // the error text is read below
 
     // Use _execChannel for retry on "Channel open failure" under SSH session pressure
     let stream: ClientChannel;
@@ -1787,21 +2288,24 @@ export class SSHConnection implements ISSHConnection {
 
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
+      let errorText = '';
 
       stream.on('data', (chunk: Buffer) => {
         chunks.push(chunk);
       });
 
-      stream.on('close', (code: number) => {
-        if (code !== 0 && chunks.length === 0) {
-          reject(new SFTPError(`Failed to read file tail (exit code ${code})`));
+      stream.on('close', (code: number | null | undefined, signal?: string) => {
+        if (this.hasNoResult(code, signal)) {
+          reject(new SFTPError(`Failed to read file tail: ${this.noResultMessage()}`));
+        } else if (code !== 0 && chunks.length === 0) {
+          reject(new SFTPError(`Failed to read file tail (exit code ${code}): ${errorText.trim()}`));
         } else {
           resolve(Buffer.concat(chunks));
         }
       });
 
-      stream.stderr.on('data', () => {
-        // Ignore stderr - tail may output warnings that don't affect result
+      stream.stderr.on('data', (chunk: Buffer) => {
+        errorText = (errorText + chunk.toString()).slice(0, 500); // only used when tail fails: it may also warn
       });
     });
   }
@@ -2114,41 +2618,34 @@ export class SSHConnection implements ISSHConnection {
    * List files and subdirectories at one level of a directory (non-recursive).
    * Used by the search worker pool for file-level parallelism.
    * Returns both files (with optional name filter) and subdirectories in a single SSH call.
+   * Links to files are files; links to folders are left out, so a loop of links cannot be
+   * walked. `missing` and `unreadable` name what could not be listed. Rejects when the list is
+   * not whole or a name cannot be used in a later command; the caller then searches the folder
+   * as a whole.
    */
   async listEntries(
     dirPath: string,
     filePattern?: string
-  ): Promise<{ files: string[]; dirs: string[] }> {
+  ): Promise<{ files: string[]; dirs: string[]; missing?: string[]; unreadable?: string[] }> {
     if (this.state !== ConnectionState.Connected || !this._client) {
       throw new SFTPError('Not connected');
     }
-    const escaped = dirPath.replace(/'/g, "'\\''");
-    // Support comma-separated file patterns via OR'ed -name filters (VS Code-style)
-    let nameFilter = '';
-    if (filePattern && filePattern !== '*') {
-      const patterns = filePattern.split(',').map((p) => p.trim()).filter(Boolean);
-      if (patterns.length === 1) {
-        nameFilter = `-name '${patterns[0].replace(/'/g, "'\\''")}'`;
-      } else if (patterns.length > 1) {
-        const orClauses = patterns.map((p) => `-name '${p.replace(/'/g, "'\\''")}'`).join(' -o ');
-        nameFilter = `\\( ${orClauses} \\)`;
-      }
+    const { stdout, stderr } = await this.execWithExitCode(
+      shCommandWithMarker(MARK_STDERR + buildListEntriesCommand(dirPath, filePattern)));
+    const output = outputAfterMarker(stdout);
+    if (output === undefined) throw new SFTPError(`${this.host.name} did not run the command that lists ${dirPath}`);
+    const [files, dirs, end] = output.split(`${LIST_MARKER}\n`);
+    const { missing, unreadable, toolError } = parseSearchStderr(outputAfterMarker(stderr) ?? stderr, [dirPath]);
+    if (toolError || end === undefined) {
+      throw new SFTPError(`The list of ${dirPath} was cut short${toolError && `: ${toolError}`}`);
     }
-    // Single SSH exec: list files (with optional pattern), then dirs, separated by marker
-    // -L follows symlinks so symlinked dirs/files are discovered (safe with -maxdepth 1)
-    const command =
-      `find -L '${escaped}' -maxdepth 1 -mindepth 1 -type f ${nameFilter} 2>/dev/null; ` +
-      `echo '<<DIR_MARKER>>'; ` +
-      `find -L '${escaped}' -maxdepth 1 -mindepth 1 -type d 2>/dev/null`;
-
-    const output = await this.exec(command);
-    const parts = output.split('<<DIR_MARKER>>');
-    const fileSection = parts[0] || '';
-    const dirSection = parts[1] || '';
-
+    // A name in another encoding is lost in the decoding, and csh takes no line break in a command
+    if (/[\ufffd\n]/.test(files + dirs)) throw new SFTPError(`${dirPath} has a name that cannot be used in a command`);
     return {
-      files: fileSection.trim().split('\n').filter(Boolean).sort(),
-      dirs: dirSection.trim().split('\n').filter(Boolean).sort(),
+      files: files.split('\0').filter(Boolean).sort(),
+      dirs: dirs.split('\0').filter(Boolean).sort(),
+      missing,
+      unreadable,
     };
   }
 
@@ -2173,6 +2670,11 @@ export class SSHConnection implements ISSHConnection {
       signal?: AbortSignal; // Abort signal to cancel the search
       findType?: 'f' | 'd' | 'both'; // For find: files, directories, or both (default: 'f')
       nativeTools?: 'auto' | 'off'; // Use rg/fd/etc when detected ('auto') or never ('off', default)
+      fileList?: boolean; // Content search: searchPath are files that listEntries just returned, without patterns
+      patternRoot?: string; // The folder that patterns with a path start at, when searchPath is a folder below it
+      // Told what could not be searched: start folders that do not exist, unreadable files and
+      // folders; `failed` says why a tool stopped halfway, so rows can be missing
+      onSkipped?: (skipped: { missing: string[]; unreadable: string[]; failed?: string }) => void;
     } = {}
   ): Promise<SearchResultRow[]> {
     if (this.state !== ConnectionState.Connected || !this._client) {
@@ -2215,17 +2717,25 @@ export class SSHConnection implements ISSHConnection {
 
     const contentOpts: ContentSearchOpts = {
       pattern, searchPaths, caseSensitive, regex, wholeWord, filePattern, excludePattern,
-      maxResults: validatedMaxResults,
+      maxResults: validatedMaxResults, fileList: options.fileList, patternRoot: options.patternRoot,
     };
     const filenameOpts: FilenameSearchOpts = {
-      pattern, searchPaths, caseSensitive, excludePattern,
-      maxResults: validatedMaxResults, findType: options.findType || 'f',
+      pattern, searchPaths, caseSensitive, filePattern, excludePattern,
+      maxResults: validatedMaxResults, findType: options.findType || 'f', fileList: options.fileList,
+      patternRoot: options.patternRoot,
     };
 
     const t0 = Date.now();
-    let built = searchContent
-      ? buildContentSearchCommand(contentOpts, tools)
-      : buildFilenameSearchCommand(filenameOpts, tools);
+    const build = (legacy: boolean): BuiltSearchCommand => {
+      try {
+        return searchContent
+          ? buildContentSearchCommand(contentOpts, tools, legacy)
+          : buildFilenameSearchCommand(filenameOpts, tools, legacy);
+      } catch (err) {
+        throw new SFTPError(`This regular expression cannot be used: ${(err as Error).message}`);
+      }
+    };
+    let built = build(false);
 
     infoLog('search-exec', 'strategy-selected', {
       connectionId: this.id, tool: built.tool, strategy: describeStrategy(built.tool, tools),
@@ -2237,12 +2747,14 @@ export class SSHConnection implements ISSHConnection {
     });
 
     let outcome = await this._execSearch(built, { searchContent, signal });
+    let problems = parseSearchStderr(outcome.stderrText, searchPaths);
 
     // Runtime fallback: a native tool that errored or silently produced nothing
-    // (exit!=0 with stderr) gets exactly ONE legacy retry. Mark it degraded so
-    // later searches on this connection skip it (no wasted failing round trip).
-    if (built.isNative && shouldFallbackToLegacy({
-      resultCount: outcome.results.length, stderrText: outcome.stderrText,
+    // (a tool error on stderr; an unreadable folder is none) gets exactly ONE legacy
+    // retry. Mark it degraded so later searches on this connection skip it (no wasted
+    // failing round trip), unless the regex is to blame and not the tool.
+    if (built.isNative && this.state === ConnectionState.Connected && shouldFallbackToLegacy({
+      resultCount: outcome.results.length, stderrText: problems.toolError,
       aborted: outcome.aborted, execError: outcome.execError,
     })) {
       infoLog('search-fallback', 'native-tool-fallback', {
@@ -2250,12 +2762,10 @@ export class SSHConnection implements ISSHConnection {
         reason: outcome.execError ? 'exec-error' : 'zero-with-stderr',
         stderr: outcome.stderrText.slice(0, 200),
       });
-      this._markToolDegraded(built.tool);
-      const legacy = searchContent
-        ? buildContentSearchCommand(contentOpts, tools, true)
-        : buildFilenameSearchCommand(filenameOpts, tools, true);
-      built = legacy;
-      outcome = await this._execSearch(legacy, { searchContent, signal });
+      if (!(searchContent && regex) || outcome.execError) this._markToolDegraded(built.tool);
+      built = build(true);
+      outcome = await this._execSearch(built, { searchContent, signal });
+      problems = parseSearchStderr(outcome.stderrText, searchPaths);
     }
 
     if (outcome.aborted) return [];
@@ -2263,6 +2773,20 @@ export class SSHConnection implements ISSHConnection {
       // The legacy command itself failed — preserve the historical reject.
       infoLog('search-exec', 'exec-error', { connectionId: this.id, tool: built.tool, errorMessage: outcome.errorMessage });
       throw new SFTPError(`Search failed: ${outcome.errorMessage || 'unknown error'}`);
+    }
+    if (outcome.results.length === 0 && problems.toolError) {
+      infoLog('search-exec', 'tool-error', { connectionId: this.id, tool: built.tool, stderr: outcome.stderrText.slice(0, 200) });
+      throw new SFTPError(searchContent && regex
+        ? `This regular expression cannot be used: ${problems.toolError}`
+        : `Search failed: ${problems.toolError}`);
+    }
+    // At the limit the rest is left out anyway, and the closed pipe can make a tool complain
+    const failed = validatedMaxResults > 0 && outcome.results.length >= validatedMaxResults ? '' : problems.toolError;
+    if (failed) {
+      infoLog('search-exec', 'tool-error', { connectionId: this.id, tool: built.tool, stderr: outcome.stderrText.slice(0, 200), resultCount: outcome.results.length });
+    }
+    if (problems.missing.length > 0 || problems.unreadable.length > 0 || failed) {
+      options.onSkipped?.({ missing: problems.missing, unreadable: problems.unreadable, ...(failed ? { failed } : {}) });
     }
 
     infoLog('search-exec', 'exec-done', {
@@ -2279,7 +2803,7 @@ export class SSHConnection implements ISSHConnection {
       });
     }
 
-    return this._enrichAndSort(outcome.results, outcome.uniquePaths, () => signal?.aborted === true);
+    return this._enrichAndSort(outcome.results, outcome.uniquePaths, signal);
   }
 
   /**
@@ -2289,13 +2813,15 @@ export class SSHConnection implements ISSHConnection {
    *
    * Returns null when no index tool exists or the lookup fails (e.g. no DB) so
    * the caller can fall back to a live filename search. Results are anchored to
-   * `basePath` AND filtered to basename matches, matching the live `find -iname`
-   * semantics (locate itself matches the whole path as a substring).
+   * `basePath`, matched on the file name and filtered by the include and exclude
+   * patterns, exactly like the live search.
    */
   async searchIndexed(
     basePath: string,
     pattern: string,
-    options: { caseSensitive?: boolean; maxResults?: number; signal?: AbortSignal } = {},
+    options: {
+      caseSensitive?: boolean; filePattern?: string; excludePattern?: string; maxResults?: number; signal?: AbortSignal;
+    } = {},
   ): Promise<{ results: SearchResultRow[]; dbMTimeMs: number | null; tool: 'plocate' | 'locate' } | null> {
     if (this.state !== ConnectionState.Connected || !this._client) {
       throw new SFTPError('Not connected');
@@ -2303,7 +2829,7 @@ export class SSHConnection implements ISSHConnection {
     const { caseSensitive = false, maxResults = 2000, signal } = options;
     const tools = await this.getRemoteSearchTools();
     const toolName: 'plocate' | 'locate' = tools.plocate ? 'plocate' : 'locate';
-    const built = buildLocateCommand(basePath, pattern, caseSensitive, maxResults, tools);
+    const built = buildLocateCommand(basePath, pattern, caseSensitive, tools);
     if (!built) {
       infoLog('search-tools', 'indexed-search-unavailable', { connectionId: this.id, basePath });
       return null; // no locate/plocate → caller falls back to live find
@@ -2313,27 +2839,29 @@ export class SSHConnection implements ISSHConnection {
     infoLog('search-tools', 'indexed-search', { connectionId: this.id, tool: toolName, basePath });
     const outcome = await this._execSearch(built, { searchContent: false, signal });
     if (outcome.aborted) return { results: [], dbMTimeMs: null, tool: toolName };
-    if (outcome.execError) {
+    if (outcome.execError || (outcome.results.length === 0 && outcome.stderrText.trim())) {
       // Missing DB / locate error → tell the caller to use a live search instead.
-      infoLog('search-fallback', 'indexed-search-failed', { connectionId: this.id, errorMessage: outcome.errorMessage });
+      infoLog('search-fallback', 'indexed-search-failed', {
+        connectionId: this.id, errorMessage: outcome.errorMessage, stderr: outcome.stderrText.slice(0, 200),
+      });
       return null;
     }
 
-    // Anchor to basePath (server-side grep -F only narrows transfer) and match
-    // the basename (locate matches anywhere in the path), so the result set
-    // equals what a live `find -iname '*pattern*'` under basePath would yield.
     const prefix = basePath.endsWith('/') ? basePath : basePath + '/';
-    const needle = caseSensitive ? pattern : pattern.toLowerCase();
+    const nameMatches = createNameMatcher(pattern, caseSensitive);
+    const pathFilter = createPathFilter(options.filePattern ?? '', options.excludePattern ?? '');
+    const limit = validateMaxResults(maxResults) || Infinity;
     const before = outcome.results.length;
-    const anchored = outcome.results.filter((r) => {
-      if (!r.path.startsWith(prefix)) return false;
-      const base = r.path.slice(r.path.lastIndexOf('/') + 1);
-      return (caseSensitive ? base : base.toLowerCase()).includes(needle);
-    });
+    const anchored = [...outcome.uniquePaths].map((path): SearchResultRow => ({ path }))
+      .filter((r) => r.path.startsWith(prefix)
+        && nameMatches(r.path.slice(r.path.lastIndexOf('/') + 1))
+        && pathFilter.accepts(r.path.slice(prefix.length)))
+      .sort((a, b) => a.path.localeCompare(b.path))
+      .slice(0, limit);
     infoLog('search-exec', 'locate-anchor-filter', { connectionId: this.id, tool: toolName, before, after: anchored.length });
 
     const uniquePaths = new Set(anchored.map((r) => r.path));
-    const results = await this._enrichAndSort(anchored, uniquePaths, () => signal?.aborted === true);
+    const results = await this._enrichAndSort(anchored, uniquePaths, signal);
     const dbMTimeMs = await this._getIndexDbAge();
     return { results, dbMTimeMs, tool: toolName };
   }
@@ -2341,7 +2869,7 @@ export class SSHConnection implements ISSHConnection {
   /** Best-effort locate-database mtime in epoch ms (for the staleness hint). */
   private async _getIndexDbAge(): Promise<number | null> {
     try {
-      const out = (await this.exec(buildIndexStalenessCommand())).trim();
+      const out = (await this.exec(shCommand(buildIndexStalenessCommand()))).trim();
       // %Y prints integer epoch seconds; convert to ms.
       const secs = parseInt(out, 10);
       return Number.isFinite(secs) && secs > 0 ? secs * 1000 : null;
@@ -2370,7 +2898,8 @@ export class SSHConnection implements ISSHConnection {
     droppedNoLineNum: number;
   }> {
     const { searchContent, signal } = opts;
-    logSSHCommand(this.host.name, built.command);
+    const command = shCommandWithMarker(MARK_STDERR + built.command);
+    logSSHCommand(this.host.name, command);
 
     const empty = () => ({
       results: [] as SearchResultRow[], uniquePaths: new Set<string>(), stderrText: '',
@@ -2378,7 +2907,7 @@ export class SSHConnection implements ISSHConnection {
     });
 
     return new Promise((resolve) => {
-      this._execChannel(built.command).then((stream) => {
+      this._execChannel(command).then((stream) => {
         if (signal?.aborted) {
           try { stream.signal('TERM'); } catch { /* signal not supported */ }
           stream.close();
@@ -2418,14 +2947,27 @@ export class SSHConnection implements ISSHConnection {
           diagLog('search-exec', 'stderr-chunk', { connectionId: this.id, tool: built.tool, stderr: data.toString('utf8').slice(0, 200) });
         });
 
-        stream.on('close', async () => {
+        stream.on('close', async (code: number | null | undefined, exitSignal?: string) => {
           if (aborted) { settle({ ...empty(), aborted: true }); return; }
+          // Cut off halfway: what arrived so far must not pass for the whole result.
+          if (this.hasNoResult(code, exitSignal)) {
+            settle({ ...empty(), execError: true, errorMessage: this.noResultMessage() });
+            return;
+          }
           const outBuf = Buffer.concat(outputChunks);
           const bytesReceived = outBuf.length;
-          const output = outBuf.toString('utf8');
-          const stderrText = Buffer.concat(errorChunks).toString('utf8');
+          const output = outputAfterMarker(outBuf.toString('utf8'));
+          // Some login shells report a killed command as exit code 128 + signal
+          const endedBy = exitSignal || ((code ?? 0) > 128 ? (code ?? 0) - 128 : '');
+          const errors = Buffer.concat(errorChunks).toString('utf8');
+          const stderrText = (outputAfterMarker(errors) ?? errors)
+            + (endedBy ? `\nsh: terminated by signal ${endedBy}\n` : '');
+          if (output === undefined) {
+            settle({ ...empty(), stderrText, execError: true, errorMessage: `${this.host.name} did not run the search command. ${stderrText.trim()}`.trim() });
+            return;
+          }
           const parsed = await this._parseSearchOutput(
-            output, searchContent, built.requireLineNumber, built.tool === 'fd', () => aborted,
+            output, searchContent, built.tool === 'fd', () => aborted,
           );
           if (parsed.abortedDuringParse) { settle({ ...empty(), aborted: true }); return; }
           settle({
@@ -2443,13 +2985,12 @@ export class SSHConnection implements ISSHConnection {
   /**
    * Parse raw search output into result rows, yielding to the event loop every
    * PARSE_CHUNK lines so a huge response cannot trip the extension-host watchdog.
-   * `requireLineNumber` drops content lines lacking a numeric line field (rg
-   * binary-match notes). `normalizeTrailingSlash` trims fd's directory slashes.
+   * Content lines without a line number (notes on binary files) are dropped.
+   * `normalizeTrailingSlash` trims fd's directory slashes.
    */
   private async _parseSearchOutput(
     output: string,
     searchContent: boolean,
-    requireLineNumber: boolean,
     normalizeTrailingSlash: boolean,
     isAborted: () => boolean,
   ): Promise<{ results: SearchResultRow[]; uniquePaths: Set<string>; droppedNoLineNum: number; lineCount: number; abortedDuringParse: boolean }> {
@@ -2458,6 +2999,7 @@ export class SSHConnection implements ISSHConnection {
     let droppedNoLineNum = 0;
     const PARSE_CHUNK = 500;
     const lines = output.split('\n');
+    let nameStart = ''; // the first part of a file name with a line break in it
 
     for (let i = 0; i < lines.length; i++) {
       if (i > 0 && i % PARSE_CHUNK === 0) {
@@ -2465,36 +3007,29 @@ export class SSHConnection implements ISSHConnection {
         if (isAborted()) return { results, uniquePaths, droppedNoLineNum, lineCount: lines.length, abortedDuringParse: true };
         diagLog('search-exec', 'parse-progress', { connectionId: this.id, parsedLines: i, resultCount: results.length });
       }
-      const line = lines[i];
+      const line = nameStart + lines[i];
+      nameStart = '';
       if (!line) continue;
 
       if (searchContent) {
-        // grep/rg output: filename:line:match
-        const colonIndex = line.indexOf(':');
-        if (colonIndex === -1) continue;
-        const filePath = line.substring(0, colonIndex);
-        const rest = line.substring(colonIndex + 1);
-        const secondColonIndex = rest.indexOf(':');
-        if (secondColonIndex !== -1) {
-          const lineNum = parseInt(rest.substring(0, secondColonIndex), 10);
-          const match = rest.substring(secondColonIndex + 1);
-          if (isNaN(lineNum)) {
-            if (requireLineNumber) { droppedNoLineNum++; continue; }
-            uniquePaths.add(filePath);
-            results.push({ path: filePath, line: undefined, match: match.trim() });
-          } else {
-            uniquePaths.add(filePath);
-            results.push({ path: filePath, line: lineNum, match: match.trim() });
-          }
-        } else {
-          if (requireLineNumber) { droppedNoLineNum++; continue; }
-          uniquePaths.add(filePath);
-          results.push({ path: filePath, match: rest.trim() });
+        // grep/rg output: "path NUL line:match", or "path:line:match" from a grep without
+        // that option; a name may contain a colon, so that one is split at the line number.
+        const split = /\0(\d+):/.exec(line) ?? /:(\d+):/.exec(line);
+        if (!split) {
+          if (line.startsWith('/') && !/: binary file matches/.test(line)) nameStart = line + '\n';
+          else droppedNoLineNum++;
+          continue;
         }
+        const filePath = line.substring(0, split.index);
+        uniquePaths.add(filePath);
+        results.push({
+          path: filePath,
+          line: parseInt(split[1], 10),
+          match: line.substring(split.index + split[0].length).trim(),
+        });
       } else {
-        // find/fd output: just paths
-        let trimmedPath = line.trim();
-        if (!trimmedPath) continue;
+        // find/fd output: just paths, with a NUL byte for a line break in a name
+        let trimmedPath = line.replace(/\0/g, '\n');
         if (normalizeTrailingSlash && trimmedPath.length > 1 && trimmedPath.endsWith('/')) {
           trimmedPath = trimmedPath.slice(0, -1);
         }
@@ -2508,21 +3043,65 @@ export class SSHConnection implements ISSHConnection {
   /**
    * Stat-enrich (size/mtime/permissions) up to 30 unique result paths in small
    * batches with event-loop yields, then sort by path then line. Stat errors per
-   * file are ignored (deleted/inaccessible files just lack metadata).
+   * file are ignored (deleted/inaccessible files just lack metadata). The rows never wait
+   * for details that do not come: a lost connection leaves a stat without an answer.
    */
   private async _enrichAndSort(
     results: SearchResultRow[],
     uniquePaths: Set<string>,
-    isAborted: () => boolean,
+    signal?: AbortSignal,
   ): Promise<SearchResultRow[]> {
-    const pathsToStat = Array.from(uniquePaths).slice(0, 30);
     const statsMap = new Map<string, { size: number; modified: Date; permissions: string }>();
+    let stopped = false;
+    await new Promise<void>((resolve) => {
+      const stop = () => {
+        stopped = true;
+        clearTimeout(timer);
+        stateChange.dispose();
+        signal?.removeEventListener('abort', stop);
+        resolve();
+      };
+      const timer = setTimeout(stop, SSHConnection.DETAILS_TIME_LIMIT_MS);
+      const stateChange = this.onStateChange((state) => { if (state !== ConnectionState.Connected) stop(); });
+      signal?.addEventListener('abort', stop, { once: true });
+      if (signal?.aborted || this.state !== ConnectionState.Connected) stop();
+      else void this._loadDetails(uniquePaths, statsMap, () => stopped).then(stop);
+    });
+
+    for (const result of results) {
+      const stats = statsMap.get(result.path);
+      if (stats) {
+        result.size = stats.size;
+        result.modified = stats.modified;
+        result.permissions = stats.permissions;
+      }
+    }
+
+    results.sort((a, b) => {
+      const pathCompare = a.path.localeCompare(b.path);
+      if (pathCompare !== 0) return pathCompare;
+      if (a.line !== undefined && b.line !== undefined) {
+        return a.line - b.line;
+      }
+      return 0;
+    });
+
+    return results;
+  }
+
+  /** The stat calls of _enrichAndSort(); never rejects. */
+  private async _loadDetails(
+    uniquePaths: Set<string>,
+    statsMap: Map<string, { size: number; modified: Date; permissions: string }>,
+    isStopped: () => boolean,
+  ): Promise<void> {
+    const pathsToStat = Array.from(uniquePaths).slice(0, 30);
     const STAT_BATCH_SIZE = 5;
 
     try {
       const sftp = await this.getSFTP();
       for (let i = 0; i < pathsToStat.length; i += STAT_BATCH_SIZE) {
-        if (isAborted()) break;
+        if (isStopped()) break;
         const batch = pathsToStat.slice(i, i + STAT_BATCH_SIZE);
         await Promise.all(
           batch.map(async (filePath) => {
@@ -2557,26 +3136,6 @@ export class SSHConnection implements ISSHConnection {
     } catch {
       // Ignore if SFTP fails - stats are optional
     }
-
-    for (const result of results) {
-      const stats = statsMap.get(result.path);
-      if (stats) {
-        result.size = stats.size;
-        result.modified = stats.modified;
-        result.permissions = stats.permissions;
-      }
-    }
-
-    results.sort((a, b) => {
-      const pathCompare = a.path.localeCompare(b.path);
-      if (pathCompare !== 0) return pathCompare;
-      if (a.line !== undefined && b.line !== undefined) {
-        return a.line - b.line;
-      }
-      return 0;
-    });
-
-    return results;
   }
 
   /**

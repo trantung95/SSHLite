@@ -9,10 +9,12 @@
  * with nativeTools:'auto' (rg/fd) vs 'off' (grep/find) must return the SAME
  * sorted result set. Plus: the busybox `grep --include` silent-0 regression,
  * runtime fallback when a native binary is broken, and indexed (plocate) search.
+ * The rows of the last suite are written down next to the files, not taken from a tool.
  *
  * Run with: npm run test:docker:search-tools   (requires Docker Desktop running)
  */
 import { SSHConnection } from '../connection/SSHConnection';
+import { shCommand } from '../utils/remoteShell';
 import { OSServerConfig, createTestConnection, safeDisconnect, setupCredentialServiceMock, setupVscodeMocks } from './multios-helpers';
 
 const TOOLS_SERVER: OSServerConfig = { os: 'search-tools', host: '127.0.0.1', port: 2207, username: 'testuser', password: 'testpass', hostname: 'search-tools', shell: 'ash' };
@@ -126,11 +128,17 @@ describe('busybox server: grep --include silent-0 regression + fallback', () => 
     expect(sortedPaths(auto)).toEqual([`${BASE}/sub/app.ts`]);
   });
 
-  it('demonstrates the bug: the same search under off returns EMPTY (busybox grep --include exits 2)', async () => {
+  it('returns the same with native tools off (busybox grep has no --include)', async () => {
     const off = await conn.searchFiles(BASE, 'needle', { searchContent: true, filePattern: '*.ts', maxResults: 0, nativeTools: 'off' });
-    // The latent bug the auto path fixes — busybox grep can't do --include, so
-    // the GNU-assuming legacy command exits 2 and `2>/dev/null` hides it → 0 results.
-    expect(off.length).toBe(0);
+    expect(sortedPaths(off)).toEqual([`${BASE}/sub/app.ts`]);
+  });
+
+  it('keeps finding with several files at once (busybox xargs runs "LC_ALL=C" as a program)', async () => {
+    const files = [`${BASE}/normal.txt`, `${BASE}/sub/app.ts`];
+    for (let i = 0; i < 2; i++) {
+      const rows = await conn.searchFiles(files, 'needle', { searchContent: true, maxResults: 0, nativeTools: 'auto' });
+      expect(sortedPaths(rows)).toEqual(files);
+    }
   });
 
   it('plain content search (no user filter) works under auto', async () => {
@@ -144,6 +152,70 @@ describe('busybox server: grep --include silent-0 regression + fallback', () => 
   it('indexed search returns null (no locate on busybox) so the caller falls back to live find', async () => {
     const indexed = await conn.searchIndexed(BASE, 'app', { maxResults: 0 });
     expect(indexed).toBeNull();
+  });
+});
+
+describe.each([['tools', TOOLS_SERVER], ['busybox', BUSYBOX_SERVER]] as const)('same rows whatever the tool: %s server', (_name, server) => {
+  const DIR = '/home/testuser/searchrows';
+  let conn: SSHConnection;
+  beforeAll(async () => {
+    conn = await createTestConnection(server);
+    await conn.exec(`sh -c 'rm -rf ${DIR}; mkdir -p ${DIR}/src/gen ${DIR}/dist && cd ${DIR} || exit 1
+      echo "needle 12" > a.ts; echo "needle x" > src/b.js; echo needle > src/gen/c.ts; echo needle > dist/d.log
+      ln -s a.ts link.ts; ln -s . loop; ln -s src linked; ln -s ${DIR} ${DIR}/src/up'`);
+  });
+  afterAll(async () => {
+    await conn.exec(`rm -rf ${DIR}`);
+    await safeDisconnect(conn);
+  });
+
+  it.each<[string, string, { regex?: boolean; filePattern?: string; excludePattern?: string; searchContent?: boolean }, string[]]>([
+    ['links to files, no linked folders', 'needle', {}, ['a.ts', 'dist/d.log', 'link.ts', 'src/b.js', 'src/gen/c.ts']],
+    ['\\d and \\s', 'needle\\s\\d+', { regex: true }, ['a.ts', 'link.ts']],
+    ['include by path', 'needle', { filePattern: 'src/**' }, ['src/b.js', 'src/gen/c.ts']],
+    ['include alternatives', 'needle', { filePattern: '*.{js,log}' }, ['dist/d.log', 'src/b.js']],
+    ['exclude by path', 'needle', { excludePattern: 'src/gen/**, **/dist' }, ['a.ts', 'link.ts', 'src/b.js']],
+    ['include by a path with a named class', 'needle', { filePattern: 'src/[[:lower:]].[[:alpha:]]s' }, ['src/b.js']],
+    ['exclude by a name with a named class', 'needle', { excludePattern: '[[:lower:]].[[:alpha:]]s' }, ['dist/d.log', 'link.ts']],
+    ['file names without a named class', '.ts', { searchContent: false, excludePattern: '[[:lower:]].ts' }, ['link.ts']],
+    ['file names', '.ts', { searchContent: false }, ['a.ts', 'link.ts', 'src/gen/c.ts']],
+  ])('%s', async (_case, query, options, expected) => {
+    for (const nativeTools of ['auto', 'off'] as const) {
+      const rows = await conn.searchFiles(DIR, query, { searchContent: true, maxResults: 0, nativeTools, ...options });
+      expect(rows.map((r) => r.path).sort()).toEqual(expected.map((p) => `${DIR}/${p}`));
+    }
+  });
+});
+
+describe('review of the native tools', () => {
+  const DIR = '/home/testuser/searchreview';
+
+  it.each([['tools', TOOLS_SERVER], ['busybox', BUSYBOX_SERVER]] as const)('%s: a long list of files with quotes in their names fits one command', async (_name, server) => {
+    const conn = await createTestConnection(server);
+    try {
+      await conn.execWithExitCode(shCommand(`mkdir -p ${DIR} && cd ${DIR} && i=0; while [ $i -lt 1000 ]; do echo needle > "'a'$i"; i=$((i+1)); done`));
+      const files = Array.from({ length: 1000 }, (_, i) => `${DIR}/'a'${i}`);
+      for (const nativeTools of ['auto', 'off'] as const) {
+        expect(sortedPaths(await conn.searchFiles(files, 'needle', { maxResults: 0, nativeTools, fileList: true }))).toEqual([...files].sort());
+      }
+    } finally {
+      await conn.exec(`rm -rf ${DIR}`);
+      await safeDisconnect(conn);
+    }
+  });
+
+  it('notes of ripgrep about binary files do not use up the limit', async () => {
+    const conn = await createTestConnection(TOOLS_SERVER);
+    try {
+      await conn.exec(`sh -c 'mkdir -p ${DIR} && cd ${DIR} && for i in $(seq 1 30); do printf "needle\\0\\n" > b$i.bin; echo needle > t$i.txt; done'`);
+      const rows = await conn.searchFiles(DIR, 'needle', { maxResults: 20, nativeTools: 'auto' });
+      expect(rows).toHaveLength(20);
+      expect(rows.filter((r) => !r.path.endsWith('.txt'))).toEqual([]);
+      expect(await conn.searchFiles(DIR, '*/', { searchContent: false, maxResults: 0, nativeTools: 'auto' })).toEqual([]);
+    } finally {
+      await conn.exec(`rm -rf ${DIR}`);
+      await safeDisconnect(conn);
+    }
   });
 });
 

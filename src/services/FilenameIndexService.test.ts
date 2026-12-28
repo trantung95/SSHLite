@@ -1,6 +1,7 @@
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as zlib from 'zlib';
 import { setMockConfig, clearMockConfig } from '../__mocks__/vscode';
 import { FilenameIndexService } from './FilenameIndexService';
 
@@ -107,6 +108,16 @@ describe('FilenameIndexService', () => {
     expect(svc.getSnapshotMeta(conn, '/home/u')).toBeNull();
   });
 
+  it('does not store an index when the list of files was cut short', async () => {
+    const conn = makeConn('h1', FILES);
+    conn.searchFiles.mockImplementation(async (_p: string, _q: string, o: any) => {
+      o.onSkipped?.({ missing: [], unreadable: [], failed: 'terminated by signal 9' });
+      return [{ path: FILES[0] }];
+    });
+    await expect(svc.buildIndex(conn, '/home/u')).rejects.toThrow(/signal 9/);
+    expect(svc.getSnapshotMeta(conn, '/home/u')).toBeNull();
+  });
+
   it('remove() deletes the snapshot and its blob', async () => {
     const conn = makeConn('h1', FILES);
     await svc.buildIndex(conn, '/home/u');
@@ -120,5 +131,70 @@ describe('FilenameIndexService', () => {
     await svc.buildIndex(conn, '/home/u');
     const hit = svc.search(conn, '/home/u', '', false, 2); // empty matches all basenames
     expect(hit!.results.length).toBe(2);
+  });
+
+  describe('same rows as a live search', () => {
+    const TREE = ['/s/a.ts', '/s/dist/b.ts', '/s/pkg/dist/c.ts', '/s/pkg/d.log', '/s/pkg/e.js', '/s/caf\u00e9.ts'];
+    const find = async (pattern: string, include = '', exclude = '', max = 0) => {
+      const conn = makeConn('same', TREE);
+      await svc.buildIndex(conn, '/s');
+      return svc.search(conn, '/s', pattern, false, max, include, exclude)!.results.map((r) => r.path);
+    };
+
+    it('lists files only, so a folder name is never a hit', async () => {
+      const conn = makeConn('files', TREE);
+      await svc.buildIndex(conn, '/s');
+      expect(conn.searchFiles.mock.calls[0][2].findType).toBe('f');
+    });
+
+    it('applies the exclude pattern to the file and to every folder above it', async () => {
+      expect(await find('', '', 'dist')).toEqual(['/s/a.ts', '/s/pkg/d.log', '/s/pkg/e.js', '/s/caf\u00e9.ts']);
+    });
+
+    it('applies the include pattern', async () => {
+      expect(await find('', '*.{js,log}')).toEqual(['/s/pkg/d.log', '/s/pkg/e.js']);
+    });
+
+    it('supports * and ? in the name and ignores the case of accented letters', async () => {
+      expect(await find('?.j*')).toEqual(['/s/pkg/e.js']);
+      expect(await find('F\u00c9')).toEqual(['/s/caf\u00e9.ts']);
+    });
+
+    it('counts the limit after filtering', async () => {
+      expect(await find('', '', 'dist', 2)).toEqual(['/s/a.ts', '/s/pkg/d.log']);
+    });
+
+    it('does not use a snapshot of an older version, which also held folders', async () => {
+      const conn = makeConn('old', TREE);
+      await svc.buildIndex(conn, '/s');
+      const manifest = (svc as any).getManifest();
+      for (const meta of Object.values<any>(manifest)) delete meta.filesOnly;
+      expect(svc.search(conn, '/s', 'a', false)).toBeNull();
+    });
+
+    it('keeps a name with a line break in one piece', async () => {
+      const conn = makeConn('nl', ['/s/one\ntwo.txt', '/s/b.txt']);
+      await svc.buildIndex(conn, '/s');
+      const found = (query: string) => svc.search(conn, '/s', query, false)!.results.map((r) => r.path);
+      expect(found('two')).toEqual(['/s/one\ntwo.txt']);
+      expect(found('txt')).toEqual(['/s/one\ntwo.txt', '/s/b.txt']);
+      const alone = makeConn('nl1', ['/s/one\ntwo.txt']);
+      await svc.buildIndex(alone, '/s');
+      expect(svc.search(alone, '/s', '', false)!.results).toEqual([{ path: '/s/one\ntwo.txt' }]);
+    });
+
+    it('still reads a snapshot written before, with one name per line', async () => {
+      const conn = makeConn('lines', TREE);
+      await svc.buildIndex(conn, '/s');
+      const [meta] = svc.listForHost(conn);
+      fs.writeFileSync(path.join(tmp, 'filename-index', meta.file), zlib.gzipSync('/s/a.ts\n/s/sub/b.ts'));
+      expect(svc.search(conn, '/s', 'ts', false)!.results.map((r) => r.path)).toEqual(['/s/a.ts', '/s/sub/b.ts']);
+    });
+
+    it('filenameIndexMaxEntries 0 means no limit', async () => {
+      setMockConfig('sshLite.filenameIndexMaxEntries', 0);
+      const conn = makeConn('nolimit', TREE);
+      expect(await svc.buildIndex(conn, '/s')).toMatchObject({ count: TREE.length });
+    });
   });
 });

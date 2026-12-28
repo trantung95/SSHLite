@@ -2,6 +2,8 @@
 // Isolated config for the native-search-tools integration suite (ports 2207/2208).
 // Run with: npm run test:docker:search-tools  (requires Docker Desktop running)
 module.exports = {
+  // Private home and temp folder, no connections outside this computer
+  ...require('./scripts/test-isolation'),
   preset: 'ts-jest',
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],

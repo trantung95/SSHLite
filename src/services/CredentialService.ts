@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { askLoginInput } from '../utils/loginQuestions';
 
 /**
  * Credential types
@@ -157,6 +158,11 @@ export class CredentialService {
     return undefined;
   }
 
+  /** True when the account has a password that a connect would use without asking. */
+  async hasPassword(hostId: string): Promise<boolean> {
+    return !!(await this.get(hostId, 'password'));
+  }
+
   /**
    * Store credential in session only (not persisted)
    */
@@ -209,6 +215,38 @@ export class CredentialService {
     for (const cred of credentials) {
       await this.deleteCredential(hostId, cred.id);
     }
+    await this.deleteSecret(hostId, CredentialService.PASSPHRASE_ID);
+  }
+
+  /** Remove a stored secret only: the account, its label and its pinned folders stay. */
+  private async deleteSecret(hostId: string, credentialId: string): Promise<void> {
+    const secretKey = this.getSecretKey(hostId, credentialId);
+    this.sessionCredentials.delete(secretKey);
+    if (this.secretStorage) {
+      await this.secretStorage.delete(secretKey);
+    }
+  }
+
+  /**
+   * Forget a password the server rejected, so the next connect asks for it again.
+   * Compared by value: a password saved in the meantime is not touched.
+   * @param credentialId - the credential that was used; without it, the account's saved password
+   * @returns true when a saved password was removed
+   */
+  async forgetRejectedPassword(hostId: string, password: string, credentialId?: string): Promise<boolean> {
+    const candidates = this.listCredentials(hostId).filter((c) => c.type === 'password').map((c) => c.id);
+    for (const id of credentialId ? [credentialId] : candidates) {
+      if ((await this.getCredentialSecret(hostId, id)) === password) {
+        await this.deleteSecret(hostId, id);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Forget the saved key passphrase of an account (it did not open the key). */
+  async forgetPassphrase(hostId: string): Promise<void> {
+    await this.deleteSecret(hostId, CredentialService.PASSPHRASE_ID);
   }
 
   /**
@@ -331,15 +369,20 @@ export class CredentialService {
     await this.saveCredentialIndex(index);
   }
 
+  /** Secret id for a key passphrase: kept apart from the passwords, which are sent to the server. */
+  private static readonly PASSPHRASE_ID = 'passphrase';
+
   /**
-   * Get saved credential (legacy - returns first password credential)
+   * Get saved credential (legacy - returns the first saved password)
    * For backward compatibility with existing auth flow
    */
   async get(hostId: string, type: 'password' | 'passphrase'): Promise<string | undefined> {
-    const credentials = this.listCredentials(hostId);
-    const cred = credentials.find((c) => c.type === 'password');
-    if (cred) {
-      return await this.getCredentialSecret(hostId, cred.id);
+    if (type === 'passphrase') {
+      return this.getCredentialSecret(hostId, CredentialService.PASSPHRASE_ID);
+    }
+    for (const cred of this.listCredentials(hostId)) {
+      const password = cred.type === 'password' ? await this.getCredentialSecret(hostId, cred.id) : undefined;
+      if (password) return password;
     }
     return undefined;
   }
@@ -349,6 +392,10 @@ export class CredentialService {
    * For backward compatibility
    */
   async save(hostId: string, type: 'password' | 'passphrase', value: string): Promise<void> {
+    if (type === 'passphrase') {
+      await this.updateCredentialPassword(hostId, CredentialService.PASSPHRASE_ID, value);
+      return;
+    }
     const credentials = this.listCredentials(hostId);
     const existing = credentials.find((c) => c.type === 'password' && c.label === 'Default');
 
@@ -372,18 +419,19 @@ export class CredentialService {
   async getOrPrompt(
     hostId: string,
     type: 'password' | 'passphrase',
-    prompt: string
+    prompt: string,
+    token?: vscode.CancellationToken
   ): Promise<string | undefined> {
     // Try to get saved credential
     const saved = await this.get(hostId, type);
     if (saved) return saved;
 
     // Prompt user
-    const value = await vscode.window.showInputBox({
+    const value = await askLoginInput({
       prompt,
       password: true,
       ignoreFocusOut: true,
-    });
+    }, token);
 
     if (value) {
       // Auto-save for next time
@@ -523,5 +571,35 @@ export class CredentialService {
 
   dispose(): void {
     this.sessionCredentials.clear();
+  }
+
+  /**
+   * Copy everything saved for an account to another host id, for when its host, port or user
+   * is edited. What already exists under the new id is kept, after the copied credentials.
+   * The originals stay until the caller deletes them, so a failure loses nothing.
+   */
+  async copyCredentials(fromHostId: string, toHostId: string): Promise<void> {
+    const index = this.getCredentialIndex();
+    const existing = index[toHostId] || [];
+    const copied = (index[fromHostId] || []).filter((c) => !existing.some((e) => e.id === c.id));
+
+    for (const id of [...copied.map((c) => c.id), CredentialService.PASSPHRASE_ID]) {
+      const from = this.getSecretKey(fromHostId, id);
+      const to = this.getSecretKey(toHostId, id);
+      const stored = await this.secretStorage?.get(from);
+      if (stored !== undefined && (await this.secretStorage?.get(to)) === undefined) {
+        await this.secretStorage?.store(to, stored);
+      }
+      // A password kept for this session only must not become a saved one
+      const session = this.sessionCredentials.get(from);
+      if (session !== undefined && !this.sessionCredentials.has(to)) {
+        this.sessionCredentials.set(to, session);
+      }
+    }
+
+    if (copied.length > 0) {
+      index[toHostId] = [...copied, ...existing];
+      await this.saveCredentialIndex(index);
+    }
   }
 }

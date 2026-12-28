@@ -45,6 +45,8 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
         limit: 2000,
         searchId: null,
         searching: false,
+        notices: [],          // What the search did not cover
+        searched: null,       // Query and options the shown rows were found with
         timestamp: Date.now(),
         expandedFiles: new Set(),
         expandedTreeNodes: new Set(),
@@ -76,10 +78,33 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
     let currentDisplayScopeServers = [];
     let lastClickedServerIndex = -1;
     let currentSearchId = 0;
+    let stateReceived = false;
 
     function getActiveTabState() {
       if (activeTabId) return resultTabs.find(function(t) { return t.id === activeTabId; });
       return currentTab;
+    }
+
+    function findTabBySearchId(searchId) {
+      return resultTabs.concat(currentTab).find(function(t) { return t.searchId === searchId; });
+    }
+
+    // Search or Cancel button, whichever fits the tab on screen
+    function updateSearchButtons() {
+      const searching = getActiveTabState().searching;
+      searchBtn.style.display = searching ? 'none' : 'inline-block';
+      cancelBtn.style.display = searching ? 'inline-block' : 'none';
+    }
+
+    function renderNotices() {
+      const notices = getActiveTabState().notices;
+      searchNotices.textContent = '';
+      for (const notice of notices) {
+        const line = document.createElement('div');
+        line.textContent = notice;
+        searchNotices.appendChild(line);
+      }
+      searchNotices.style.display = notices.length > 0 ? 'block' : 'none';
     }
 
     function saveCurrentInputState() {
@@ -121,14 +146,8 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
       findFilesBtn.classList.toggle('active', findFilesMode);
       updateUseIndexBtn();
       searchInput.placeholder = findFilesMode ? 'Find Files by Name' : 'Search';
-      // Update search/cancel button visibility
-      if (tab.searching) {
-        searchBtn.style.display = 'none';
-        cancelBtn.style.display = 'inline-block';
-      } else {
-        searchBtn.style.display = 'inline-block';
-        cancelBtn.style.display = 'none';
-      }
+      updateSearchButtons();
+      renderNotices();
     }
 
     // The indexed-search toggle is only meaningful for filename search, so it is
@@ -165,6 +184,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
     const selectNoneBtn = document.getElementById('selectNoneBtn');
     const serverListEl = document.getElementById('serverList');
     const resultTabBar = document.getElementById('resultTabBar');
+    const searchNotices = document.getElementById('searchNotices');
     const resultsHeader = document.getElementById('resultsHeader');
     const resultsContainer = document.getElementById('resultsContainer');
     const patternToggle = document.getElementById('patternToggle');
@@ -189,7 +209,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
 
       // Cancel button click
       cancelBtn.addEventListener('click', () => {
-        vscode.postMessage({ type: 'cancelSearch' });
+        vscode.postMessage({ type: 'cancelSearch', searchId: getActiveTabState().searchId || undefined });
       });
 
       // Pattern toggle (collapsible)
@@ -263,7 +283,11 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
       });
 
       selectNoneBtn.addEventListener('click', () => {
-        vscode.postMessage({ type: 'clearScopes' });
+        serverList.forEach(s => {
+          if (s.checked) {
+            vscode.postMessage({ type: 'toggleServer', serverId: s.id, checked: false });
+          }
+        });
       });
 
       // Resizer drag functionality (horizontal - width resize)
@@ -526,7 +550,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
           const currentVal = server.maxSearchProcesses || globalMaxSearchProcesses;
           const input = document.createElement('input');
           input.type = 'number';
-          input.min = '5';
+          input.min = '1';
           input.max = '50';
           input.value = String(currentVal);
           input.className = 'processes-input';
@@ -537,7 +561,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
 
           const commit = () => {
             const val = parseInt(input.value, 10);
-            if (!isNaN(val) && val >= 5 && val <= 50) {
+            if (!isNaN(val) && val >= 1 && val <= 50) {
               vscode.postMessage({ type: 'setServerMaxProcesses', serverId, value: val });
             } else {
               renderServers(); // revert
@@ -697,10 +721,10 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
       const displayScopeServers = tab.scopeServers;
       const displayHitLimit = tab.hitLimit || hitLimit;
       const displayLimit = tab.limit || limit;
-      const displayQuery = tab.query || '';
+      const highlight = highlightRegex(tab.searched);
 
       if (displayResults.length === 0) {
-        showNoResults();
+        if (tab.searching) showSearching(); else showNoResults();
         return;
       }
 
@@ -853,14 +877,14 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
 
       // Render based on view mode
       if (viewMode === 'tree') {
-        renderTreeView(fileGroups, multiServer, displayQuery);
+        renderTreeView(fileGroups, multiServer, highlight);
       } else {
-        renderListView(fileGroups, multiServer, displayQuery);
+        renderListView(fileGroups, multiServer, highlight);
       }
     }
 
     // Render list view (default)
-    function renderListView(fileGroups, multiServer, displayQuery) {
+    function renderListView(fileGroups, multiServer, highlight) {
       function renderFileGroup(group) {
         const fileName = group.path.split('/').pop();
         const dirPath = group.path.substring(0, group.path.length - fileName.length - 1) || '/';
@@ -881,7 +905,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
               ${group.matches.map(match => `
                 <div class="match-item" data-path="${escapeHtml(match.path)}" data-connection="${escapeHtml(match.connectionId)}" data-line="${match.line || ''}">
                   <span class="match-line">${match.line || ''}</span>
-                  <span class="match-text">${highlightMatch(match.match || '', displayQuery, caseSensitive)}</span>
+                  <span class="match-text">${highlightMatch(match.match || '', highlight)}</span>
                 </div>
               `).join('')}
             </div>
@@ -984,7 +1008,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
 
     // Build tree structure from file groups
     function buildTree(fileGroups) {
-      const tree = {};
+      const tree = Object.create(null); // Folders may be named like a property of Object
 
       for (const group of fileGroups) {
         const parts = group.path.split('/').filter(Boolean);
@@ -994,7 +1018,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
         for (let i = 0; i < parts.length - 1; i++) {
           const part = parts[i];
           if (!current[part]) {
-            current[part] = { _isDir: true, _children: {}, _matches: [], _connectionId: group.connectionId };
+            current[part] = { _isDir: true, _children: Object.create(null), _matches: [], _connectionId: group.connectionId };
           }
           current = current[part]._children;
         }
@@ -1121,7 +1145,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
     }
 
     // Render tree view
-    function renderTreeView(fileGroups, multiServer, displayQuery) {
+    function renderTreeView(fileGroups, multiServer, highlight) {
       function renderNode(name, node, indent, parentPath) {
         const nodePath = parentPath ? parentPath + '/' + name : name;
         const nodeKey = (node._connectionId || '') + ':' + nodePath;
@@ -1160,7 +1184,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
           const matchesHtml = node._matches ? node._matches.map(match => `
             <div class="tree-match-item" data-path="${escapeHtml(match.path)}" data-connection="${escapeHtml(match.connectionId)}" data-line="${match.line || ''}">
               <span class="match-line">${match.line || ''}</span>
-              <span class="match-text">${highlightMatch(match.match || '', displayQuery, caseSensitive)}</span>
+              <span class="match-text">${highlightMatch(match.match || '', highlight)}</span>
             </div>
           `).join('') : '';
 
@@ -1317,7 +1341,8 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
           vscode.postMessage({
             type: 'openResult',
             result: { path, connectionId },
-            line
+            line,
+            query: (getActiveTabState().searched || {}).query
           });
         });
       });
@@ -1423,45 +1448,44 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
     }
 
     // Show searching state
-    function showSearching(query) {
+    function showSearching() {
       resultsHeader.style.display = 'none';
       resultsContainer.innerHTML = '<div class="searching">Searching...</div>';
     }
 
-    // Escape HTML
+    // Escape text for use in HTML, also inside a quoted attribute
     function escapeHtml(text) {
-      const div = document.createElement('div');
-      div.textContent = text;
-      return div.innerHTML;
+      return String(text == null ? '' : text)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
-    // Highlight search query in match text
-    function highlightMatch(text, query, isCaseSensitive) {
-      if (!query || !text) {
-        return escapeHtml(text);
-      }
-
-      // Escape query for regex special chars if not using regex mode
-      const escapedQuery = query.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
-      const flags = isCaseSensitive ? 'g' : 'gi';
-      let regex;
+    // Regular expression that finds what a search matched, null when nothing can be marked
+    function highlightRegex(searched) {
+      if (!searched || !searched.query) return null;
+      const isRegex = searched.useRegex && !searched.findFilesMode;
+      // [[:alpha:]] is valid JavaScript too, but means something else there
+      if (isRegex && /\[:\w+:\]/.test(searched.query)) return null;
+      let source = isRegex ? searched.query : searched.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (searched.wholeWord && !searched.findFilesMode) source = '(?<!\\w)(?:' + source + ')(?!\\w)';
       try {
-        regex = new RegExp('(' + escapedQuery + ')', flags);
+        return new RegExp(source, searched.caseSensitive ? 'g' : 'gi');
       } catch {
-        // Invalid regex (e.g., catastrophic backtracking pattern) — fall back to plain text
-        return escapeHtml(text);
+        return null;
       }
+    }
 
-      // Split text by matches and rebuild with highlights
-      const parts = text.split(regex);
-      return parts.map((part, i) => {
-        const escaped = escapeHtml(part);
-        // Odd indices are matches (due to capture group)
-        if (i % 2 === 1) {
-          return '<span class="match-highlight">' + escaped + '</span>';
-        }
-        return escaped;
-      }).join('');
+    // Mark what the search matched in a result line
+    function highlightMatch(text, regex) {
+      if (!regex) return escapeHtml(text);
+      let html = '';
+      let end = 0;
+      for (const m of text.matchAll(regex)) {
+        if (!m[0]) continue;
+        html += escapeHtml(text.slice(end, m.index)) + '<span class="match-highlight">' + escapeHtml(m[0]) + '</span>';
+        end = m.index + m[0].length;
+      }
+      return html + escapeHtml(text.slice(end));
     }
 
     // Handle messages from extension
@@ -1475,18 +1499,20 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
           if (message.globalMaxSearchProcesses !== undefined) {
             globalMaxSearchProcesses = message.globalMaxSearchProcesses;
           }
-          if (message.findFilesMode !== undefined) {
+          // The toggles belong to the page; only a page that just opened takes them over
+          if (!stateReceived && message.findFilesMode !== undefined) {
             findFilesMode = message.findFilesMode;
             currentTab.findFilesMode = findFilesMode;
             findFilesBtn.classList.toggle('active', findFilesMode);
             searchInput.placeholder = findFilesMode ? 'Find Files by Name' : 'Search';
             updateUseIndexBtn();
           }
-          if (message.wholeWord !== undefined) {
+          if (!stateReceived && message.wholeWord !== undefined) {
             wholeWord = message.wholeWord;
             currentTab.wholeWord = wholeWord;
             wholeWordBtn.classList.toggle('active', wholeWord);
           }
+          stateReceived = true;
           if (message.sortOrder) {
             sortOrder = message.sortOrder;
             sortToggleBtn.innerHTML = sortOrder === 'checked' ? '\u2191checked' : '\u2191name';
@@ -1495,31 +1521,24 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
               : 'Sort: alphabetical by name';
           }
           renderServers();
-          // Update button visibility based on search state
-          if (message.isSearching) {
-            searchBtn.style.display = 'none';
-            cancelBtn.style.display = 'inline-block';
-          } else {
-            searchBtn.style.display = 'inline-block';
-            cancelBtn.style.display = 'none';
-            // Clear stale "Searching..." message when no search is running
-            if (resultsContainer.querySelector('.searching')) {
-              resultsContainer.innerHTML = '';
-            }
+          if (!message.isSearching) currentTab.searching = false;
+          updateSearchButtons();
+          // Clear stale "Searching..." message when no search is running
+          if (!getActiveTabState().searching && resultsContainer.querySelector('.searching')) {
+            resultsContainer.innerHTML = '';
           }
           break;
 
         case 'searching':
-          // Mark any kept tabs still searching as done (old search aborted)
-          for (var si = 0; si < resultTabs.length; si++) { if (resultTabs[si].searching) resultTabs[si].searching = false; }
-          tabSearchIdMap = {};
-
           currentSearchId = message.searchId || 0;
           // Update currentTab state for the new search
           currentTab.searchId = currentSearchId;
           currentTab.searching = true;
           currentTab.results = [];
+          currentTab.hitLimit = false;
+          currentTab.notices = [];
           currentTab.query = message.query || '';
+          currentTab.searched = { query: currentTab.query, caseSensitive, useRegex, wholeWord, findFilesMode };
           currentTab.scopeServers = message.scopeServers || [];
           currentTab.searchExpandState = 2;
           currentTab.expandedFiles = new Set();
@@ -1540,15 +1559,23 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
 
           // Switch to Current tab to see results
           if (activeTabId) {
-            saveCurrentInputState();
+            // The kept tab stays as it was; what was typed there belongs to the new search
+            Object.assign(currentTab, { caseSensitive, useRegex, wholeWord, findFilesMode, useIndex, viewMode });
             activeTabId = null;
             restoreTabState(currentTab);
           }
           renderTabBar();
-          showSearching(message.query);
-          searchBtn.style.display = 'none';
-          cancelBtn.style.display = 'inline-block';
+          renderNotices();
+          showSearching();
+          updateSearchButtons();
           break;
+
+        case 'searchNotice': {
+          const noticeTab = findTabBySearchId(message.searchId);
+          if (noticeTab) noticeTab.notices = message.notices || [];
+          renderNotices();
+          break;
+        }
 
         case 'searchBatch': {
           var msgSearchId = message.searchId;
@@ -1570,6 +1597,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
               if (activeTabId === targetTabId) {
                 debouncedRenderResults(batchTab.hitLimit, batchTab.limit, message.done,
                   message.completedCount, message.totalCount);
+                updateSearchButtons();
               } else {
                 renderTabBar(); // update count in tab label
               }
@@ -1594,10 +1622,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
             debouncedRenderResults(message.hitLimit, message.limit, message.done,
               message.completedCount, message.totalCount);
           }
-          if (message.done) {
-            searchBtn.style.display = 'inline-block';
-            cancelBtn.style.display = 'none';
-          }
+          updateSearchButtons();
           break;
         }
 
@@ -1620,8 +1645,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
               } else {
                 renderTabBar();
               }
-              searchBtn.style.display = 'inline-block';
-              cancelBtn.style.display = 'none';
+              updateSearchButtons();
               break;
             }
           }
@@ -1646,31 +1670,43 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
           if (!activeTabId) {
             renderResults(message.hitLimit, message.limit);
           }
-          searchBtn.style.display = 'inline-block';
-          cancelBtn.style.display = 'none';
+          updateSearchButtons();
           break;
         }
 
         case 'searchCancelled':
-          for (var ci = 0; ci < resultTabs.length; ci++) { if (resultTabs[ci].searching) resultTabs[ci].searching = false; }
-          tabSearchIdMap = {};
-          currentTab.searching = false;
-          if (!activeTabId) {
-            resultsHeader.style.display = 'none';
-            resultsContainer.innerHTML = '<div class="no-results">Search cancelled</div>';
+          // Without a searchId all searches were cancelled
+          for (const tab of resultTabs.concat(currentTab)) {
+            if (!tab.searching || (message.searchId !== undefined && tab.searchId !== message.searchId)) continue;
+            tab.searching = false;
+            delete tabSearchIdMap[tab.searchId];
+            if (tab.results.length > 0) tab.notices = ['Search cancelled. These are the results found until then.'];
+            if (tab !== getActiveTabState()) continue;
+            clearTimeout(renderDebounceTimer);
+            renderNotices();
+            if (tab.results.length > 0) {
+              renderResults();
+            } else {
+              resultsHeader.style.display = 'none';
+              resultsContainer.innerHTML = '<div class="no-results">Search cancelled</div>';
+            }
           }
-          searchBtn.style.display = 'inline-block';
-          cancelBtn.style.display = 'none';
+          updateSearchButtons();
           renderTabBar();
           break;
 
-        case 'error':
-          resultsHeader.style.display = 'none';
-          resultsContainer.innerHTML = '<div class="no-results">Error: ' + escapeHtml(message.message) + '</div>';
-          // Hide cancel button, show search button
-          searchBtn.style.display = 'inline-block';
-          cancelBtn.style.display = 'none';
+        case 'error': {
+          const errorTab = message.searchId ? findTabBySearchId(message.searchId) : getActiveTabState();
+          if (!errorTab) break;
+          errorTab.searching = false;
+          if (errorTab === getActiveTabState()) {
+            resultsHeader.style.display = 'none';
+            resultsContainer.innerHTML = '<div class="no-results">Error: ' + escapeHtml(message.message) + '</div>';
+          }
+          updateSearchButtons();
+          renderTabBar();
           break;
+        }
 
         case 'focusInput':
           searchInput.focus();

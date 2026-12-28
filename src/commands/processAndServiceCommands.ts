@@ -19,11 +19,13 @@ export function registerProcessAndServiceCommands(ctx: ToolsContext): vscode.Dis
       const items = procs.map((p: ProcessEntry) => ({
         label: `$(process) ${p.command}`,
         description: `PID ${p.pid}`,
-        detail: `user=${p.user}  cpu=${p.cpu}%  mem=${p.mem}%`,
+        detail: p.cpuKnown === false ? `user=${p.user}` : `user=${p.user}  cpu=${p.cpu}%  mem=${p.mem}%`,
         proc: p,
       }));
       const pick = await vscode.window.showQuickPick(items, {
-        placeHolder: `Processes on ${connection.host.name} (top ${procs.length} by CPU) — pick one to kill`,
+        placeHolder: procs[0].cpuKnown === false
+          ? `Processes on ${connection.host.name} (${procs.length}, not sorted by CPU: this server does not report it) — pick one to kill`
+          : `Processes on ${connection.host.name} (top ${procs.length} by CPU) — pick one to kill`,
         matchOnDescription: true,
         matchOnDetail: true,
       });

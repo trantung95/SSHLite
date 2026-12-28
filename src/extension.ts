@@ -3,12 +3,13 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
 import { ConnectionManager } from './connection/ConnectionManager';
-import { SSHConnection, setGlobalState } from './connection/SSHConnection';
+import { SSHConnection, setGlobalState, hasAgentOrDefaultKey } from './connection/SSHConnection';
 import { isPrivateKeyEncrypted, isKeyPassphraseError } from './connection/keyEncryption';
+import { askLoginInput } from './utils/loginQuestions';
 import { pickPrivateKeyPath } from './utils/keyFilePicker';
 import { HostService } from './services/HostService';
 import { FileService } from './services/FileService';
-import { TerminalService } from './services/TerminalService';
+import { TerminalService, cdCommand } from './services/TerminalService';
 import { PortForwardService } from './services/PortForwardService';
 import { CredentialService } from './services/CredentialService';
 import { GoogleDriveSyncService } from './services/GoogleDriveSyncService';
@@ -22,6 +23,18 @@ import { CommandGuard } from './services/CommandGuard';
 import { RemoteEnvDocumentProvider, RemoteCronDocumentProvider, ENV_SCHEME, CRON_SCHEME } from './providers/VirtualDocProviders';
 import { registerSshToolsCommands } from './commands/sshToolsCommands';
 import { registerConnectionSyncCommands } from './commands/connectionSyncCommands';
+import {
+  applyHostEdit,
+  applyTabLabel,
+  askSudoPassword,
+  clearSavedSecrets,
+  disconnectAccounts,
+  forgetRemovedAccounts,
+  liveAccounts,
+  pickSudoConnection,
+  removalConsequences,
+  saveNewCredential,
+} from './commands/hostAccounts';
 import { ProgressiveDownloadManager } from './services/ProgressiveDownloadManager';
 import { BeaconService } from './services/BeaconService';
 import { AiActivityWatchService } from './services/AiActivityWatchService';
@@ -32,7 +45,7 @@ import { HousekeepingService } from './services/HousekeepingService';
 import { RemoteDiffService, DIFF_TMP_PREFIX } from './services/RemoteDiffService';
 import { HostTreeProvider, ServerTreeItem, UserCredentialTreeItem, CredentialTreeItem, PinnedFolderTreeItem, setExtensionPath } from './providers/HostTreeProvider';
 import { SavedCredential, PinnedFolder } from './services/CredentialService';
-import { IHostConfig, ConnectionState } from './types';
+import { IHostConfig, ConnectionState, SSHError } from './types';
 import { FileTreeProvider, FileTreeItem, ConnectionTreeItem, ReconnectingConnectionTreeItem, ParentFolderTreeItem, setFileTreeExtensionPath, FilterMode } from './providers/FileTreeProvider';
 import { PortForwardTreeProvider, PortForwardTreeItem, SavedForwardTreeItem } from './providers/PortForwardTreeProvider';
 import { ActivityTreeProvider, ActivityTreeItem, ServerGroupTreeItem } from './providers/ActivityTreeProvider';
@@ -47,10 +60,11 @@ import { formatFileSize, formatRelativeTime, normalizeLocalPath, expandPath } fr
 import { parseHostInfoFromPath as parseHostInfo, isInSshTempDir, hasSshPrefix } from './utils/extensionHelpers';
 import { setDiagOutputChannel, refreshDiagEnabled, infoLog } from './utils/diagnosticLog';
 import { setTabPrefixMode, TabPrefixMode } from './utils/connectionPrefix';
+import { buildHostId } from './utils/hostId';
 import { resolveTreeSelection } from './utils/treeSelection';
 import { ensureCapability, hasCapability, ConnectionCapabilityKey } from './utils/capabilityGuard';
 import { withDestinationNames, withoutNested } from './utils/destinationNames';
-import { expandAllInViews, expandFirstLevelInViews, ExpandableTreeView } from './utils/treeExpand';
+import { collapseViews, expandAllInViews, expandFirstLevelInViews, ExpandableTreeView, SSH_LITE_TREE_VIEWS } from './utils/treeExpand';
 import { formatErrorMessage } from './ui/nativeFeedback';
 
 let outputChannel: vscode.OutputChannel;
@@ -413,7 +427,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const cronProvider = new RemoteCronDocumentProvider();
   context.subscriptions.push(
     vscode.workspace.registerTextDocumentContentProvider(ENV_SCHEME, envProvider),
-    vscode.workspace.registerTextDocumentContentProvider(CRON_SCHEME, cronProvider),
+    vscode.workspace.registerFileSystemProvider(CRON_SCHEME, cronProvider, { isCaseSensitive: true }),
+    vscode.workspace.onWillSaveTextDocument((e) => cronProvider.willSave(e)),
     { dispose: () => envProvider.dispose() },
     { dispose: () => cronProvider.dispose() },
   );
@@ -906,7 +921,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // Listen for active editor changes
   context.subscriptions.push(
-    vscode.window.onDidChangeActiveTextEditor(updateSshFileInfo)
+    vscode.window.onDidChangeActiveTextEditor(updateSshFileInfo),
+    // The file of a new tab arrives after the tab, and a disconnect takes its server away
+    fileService.onFileMappingsChanged(updateSshFileInfo)
   );
 
   // Initial update
@@ -1031,11 +1048,13 @@ export function activate(context: vscode.ExtensionContext): void {
             hostConfig = item.hosts[0];
           } else {
             const selected = await vscode.window.showQuickPick(
-              item.hosts.map((h) => ({
+              await Promise.all(item.hosts.map(async (h) => ({
                 label: h.username,
-                description: credentialService.listCredentials(h.id).length > 0 ? 'Password saved' : 'No password saved',
+                description: credentialService.listCredentials(h.id).some((c) => c.type === 'privateKey')
+                  ? 'Private Key'
+                  : (await credentialService.hasPassword(h.id)) ? 'Password saved' : 'No password saved',
                 host: h,
-              })),
+              }))),
               {
                 placeHolder: 'Select user to connect as',
                 ignoreFocusOut: true,
@@ -1097,6 +1116,7 @@ export function activate(context: vscode.ExtensionContext): void {
       } catch (error) {
         const errMsg = (error as Error).message;
         logResult('connect', false, errMsg);
+        if ((error as SSHError).code === 'CANCELLED') return; // the user stopped it
         // Provide actionable suggestions based on error type
         let suggestion = '';
         if (errMsg.includes('ECONNREFUSED') || errMsg.includes('ETIMEDOUT')) {
@@ -1173,17 +1193,16 @@ export function activate(context: vscode.ExtensionContext): void {
     // Enable sudo mode on a connected server
     vscode.commands.registerCommand('sshLite.enableSudoMode', async (item?: ServerTreeItem) => {
       if (!item?.isConnected) { return; }
-      const host = item.hosts[0];
-      const conn = connectionManager.getConnection(host.id);
+      const conn = await pickSudoConnection(item.hosts, false);
       if (!conn) { return; }
 
-      const password = await CredentialService.getInstance().promptSudoPassword(conn.host.name);
+      const password = await askSudoPassword(conn);
       if (!password) { return; }
 
       conn.enableSudoMode(password);
       const config = vscode.workspace.getConfiguration('sshLite');
       if (config.get<boolean>('cacheSudoPassword', false)) {
-        CredentialService.getInstance().cacheSudoPassword(host.id, password);
+        CredentialService.getInstance().cacheSudoPassword(conn.id, password);
       }
       hostTreeProvider.refresh();
       vscode.window.setStatusBarMessage(
@@ -1195,12 +1214,11 @@ export function activate(context: vscode.ExtensionContext): void {
     // Disable sudo mode on a connected server
     vscode.commands.registerCommand('sshLite.disableSudoMode', async (item?: ServerTreeItem) => {
       if (!item?.isConnected) { return; }
-      const host = item.hosts[0];
-      const conn = connectionManager.getConnection(host.id);
+      const conn = await pickSudoConnection(item.hosts, true);
       if (!conn) { return; }
 
       conn.disableSudoMode();
-      CredentialService.getInstance().clearSudoPassword(host.id);
+      CredentialService.getInstance().clearSudoPassword(conn.id);
       hostTreeProvider.refresh();
       vscode.window.setStatusBarMessage(
         `$(check) Sudo mode disabled for ${conn.host.name}`,
@@ -1319,17 +1337,26 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      // Find matching host by comparing hashes
-      const crypto = await import('crypto');
+      // The record next to the temp file names the connection and the remote path
+      const metadata = fileService.getRemotePathFromMetadata(localPath);
       const allHosts = hostService.getAllHosts();
-      let matchingHost: IHostConfig | undefined;
+      let matchingHost: IHostConfig | undefined = metadata &&
+        (connectionManager.getConnection(metadata.connectionId)?.host ?? allHosts.find((host) => host.id === metadata.connectionId));
 
-      for (const host of allHosts) {
+      // Without a record: find matching host by comparing hashes
+      const crypto = await import('crypto');
+      for (const host of matchingHost ? [] : allHosts) {
         const hostHash = crypto.createHash('md5').update(host.id).digest('hex').substring(0, 8);
         if (hostHash === hostInfo.hostHash) {
           matchingHost = host;
           break;
         }
+      }
+
+      if (!matchingHost && allHosts.length === 0) {
+        vscode.window.showWarningMessage(
+          `Cannot reconnect ${hostInfo.fileName}: its server is not known, and no server is saved. Add the server first; your text stays in the editor.`);
+        return;
       }
 
       if (!matchingHost) {
@@ -1341,7 +1368,7 @@ export function activate(context: vscode.ExtensionContext): void {
             host: h,
           })),
           {
-            placeHolder: 'Select the server this file belongs to',
+            placeHolder: `The server of ${hostInfo.fileName} was not found. Select the server this file belongs to`,
             ignoreFocusOut: true,
           }
         );
@@ -1378,7 +1405,6 @@ export function activate(context: vscode.ExtensionContext): void {
         }
 
         // Try to get remote path from persisted metadata
-        const metadata = fileService.getRemotePathFromMetadata(localPath);
         let remotePath: string | undefined;
 
         if (metadata?.remotePath) {
@@ -1388,7 +1414,7 @@ export function activate(context: vscode.ExtensionContext): void {
           // Fallback: ask user to provide the remote path
           const fileName = hostInfo.fileName;
           remotePath = await vscode.window.showInputBox({
-            prompt: `Enter the remote path for "${fileName}"`,
+            prompt: `The place of "${fileName}" on the server is not known. Enter its remote path`,
             placeHolder: '/path/to/file',
             value: `~/${fileName}`, // Default guess
             ignoreFocusOut: true,
@@ -1452,10 +1478,6 @@ export function activate(context: vscode.ExtensionContext): void {
           `$(check) Reconnected! File is now editable: ${remotePath}`,
           5000
         );
-
-        // Refresh the editor to update any read-only decorations
-        await vscode.commands.executeCommand('workbench.action.files.revert');
-
       } catch (error) {
         logResult('reconnectOrphanedFile', false, (error as Error).message);
         vscode.window.showErrorMessage(`Failed to reconnect: ${(error as Error).message}`);
@@ -1481,19 +1503,42 @@ export function activate(context: vscode.ExtensionContext): void {
 
       infoLog('host-edit', 'editHost/begin', { hosts: item.hosts.map(h => `${h.name}(${h.source})`).join(',') });
 
-      // Find the first saved host for this server to edit
-      const savedHost = item.hosts.find(h => h.source === 'saved');
+      // Edit an account when there is one, not the hidden record of the server itself
+      const savedHosts = item.hosts.filter(h => h.source === 'saved');
+      const savedHost = savedHosts.find(h => !h.isEndpoint) ?? savedHosts[0];
       if (!savedHost) {
         vscode.window.showInformationMessage('This host is from SSH config. Edit ~/.ssh/config to modify it.');
         return;
       }
 
       infoLog('host-edit', 'editHost/editing', { hostName: savedHost.name, hostId: savedHost.id });
-      const host = await hostService.promptEditHost(savedHost);
-      if (host) {
-        hostTreeProvider.refresh();
-        vscode.window.setStatusBarMessage(`$(check) Updated host: ${host.name}`, 3000);
+      const edit = await hostService.promptEditHost(savedHost, savedHosts);
+      if (!edit) {
+        return;
       }
+
+      // An open connection belongs to the old address and would no longer show in this panel
+      const moved = edit.changes.filter(({ from, to }) => from.id !== to.id).map(({ from }) => from);
+      if (liveAccounts(moved).length > 0) {
+        const confirm = await vscode.window.showWarningMessage(
+          `"${savedHost.name}" is connected. Changing its host, port or user closes the connection.`,
+          { modal: true },
+          'Disconnect and Change'
+        );
+        if (confirm !== 'Disconnect and Change') {
+          return;
+        }
+      }
+
+      try {
+        await disconnectAccounts(moved);
+        await applyHostEdit(edit);
+        vscode.window.setStatusBarMessage(`$(check) Updated host: ${edit.host.name}`, 3000);
+      } catch (error) {
+        logResult('editHost', false, (error as Error).message);
+        vscode.window.showErrorMessage(`Failed to change "${savedHost.name}": ${(error as Error).message}`);
+      }
+      hostTreeProvider.refresh();
     }),
 
     vscode.commands.registerCommand('sshLite.removeHost', async (item?: ServerTreeItem) => {
@@ -1513,22 +1558,32 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       infoLog('host-edit', 'removeHost/removing', { hosts: savedHosts.map(h => h.name).join(',') });
+      // An account that is also in the SSH config stays listed, with its credentials
+      const leaving = savedHosts.filter(h => !hostService.isInSSHConfig(h.id));
       const confirm = await vscode.window.showWarningMessage(
-        `Remove all saved users for "${item.primaryHost.name}"?`,
+        `Remove all saved users for "${item.primaryHost.name}"?${removalConsequences(leaving)}`,
         { modal: true },
         'Remove'
       );
 
       if (confirm === 'Remove') {
-        for (const host of savedHosts) {
-          await hostService.removeHost(host.id);
+        try {
+          await disconnectAccounts(leaving);
+          for (const host of savedHosts) {
+            await hostService.removeHost(host.id);
+          }
+          await forgetRemovedAccounts(savedHosts);
+          vscode.window.setStatusBarMessage(`$(check) Removed saved users for: ${item.primaryHost.name}`, 3000);
+        } catch (error) {
+          logResult('removeHost', false, (error as Error).message);
+          vscode.window.showErrorMessage(`Failed to remove "${item.primaryHost.name}": ${(error as Error).message}`);
         }
         hostTreeProvider.refresh();
-        vscode.window.setStatusBarMessage(`$(check) Removed saved users for: ${item.primaryHost.name}`, 3000);
       }
     }),
 
     vscode.commands.registerCommand('sshLite.refreshHosts', () => {
+      hostService.invalidateCache();
       hostTreeProvider.refresh();
     }),
 
@@ -1544,7 +1599,8 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!item) {
         return;
       }
-      const savedHost = item.hosts.find(h => h.source === 'saved');
+      const savedHosts = item.hosts.filter(h => h.source === 'saved');
+      const savedHost = savedHosts[0];
       if (!savedHost) {
         vscode.window.setStatusBarMessage('$(info) SSH config hosts must be renamed in ~/.ssh/config', 5000);
         return;
@@ -1566,8 +1622,13 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      await hostService.renameHost(savedHost.id, newName.trim());
+      await hostService.renameHost(savedHosts.map(h => h.id), newName.trim());
+      for (const { id } of savedHosts) {
+        const connection = connectionManager.getConnection(id);
+        if (connection) { connection.host.name = newName.trim(); }
+      }
       hostTreeProvider.refresh();
+      fileTreeProvider.refresh();
       vscode.window.setStatusBarMessage(`$(check) Renamed host to: ${newName.trim()}`, 3000);
     }),
 
@@ -1575,15 +1636,15 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!item) {
         return;
       }
-      const savedHost = item.hosts.find(h => h.source === 'saved');
-      if (!savedHost) {
+      const savedHosts = item.hosts.filter(h => h.source === 'saved');
+      if (savedHosts.length === 0) {
         vscode.window.setStatusBarMessage('$(info) Tab labels can only be set for saved hosts', 5000);
         return;
       }
 
       const label = await vscode.window.showInputBox({
         prompt: 'Short label for editor tabs (e.g. PRD, DEV, STG). Leave empty to clear.',
-        value: savedHost.tabLabel || '',
+        value: savedHosts.find(h => h.tabLabel)?.tabLabel || '',
         placeHolder: 'PRD',
         ignoreFocusOut: true,
       });
@@ -1593,10 +1654,8 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       const trimmed = label.trim() || undefined;
-      await hostService.setTabLabel(savedHost.id, trimmed);
-      if (trimmed) {
-        fileService.registerConnectionTabLabel(savedHost.id, trimmed);
-      }
+      await hostService.setTabLabel(savedHosts.map(h => h.id), trimmed);
+      applyTabLabel(savedHosts, trimmed);
       hostTreeProvider.refresh();
       vscode.window.setStatusBarMessage(
         trimmed ? `$(check) Tab label set to: [${trimmed}]` : '$(check) Tab label cleared',
@@ -1979,12 +2038,12 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     // Copy host to clipboard
-    vscode.commands.registerCommand('sshLite.copyHost', async (item?: ServerTreeItem | CredentialTreeItem) => {
+    vscode.commands.registerCommand('sshLite.copyHost', async (item?: ServerTreeItem | UserCredentialTreeItem) => {
       let hostname: string | undefined;
 
       if (item instanceof ServerTreeItem) {
         hostname = item.primaryHost.host;
-      } else if (item instanceof CredentialTreeItem) {
+      } else if (item instanceof UserCredentialTreeItem) {
         hostname = item.hostConfig.host;
       }
 
@@ -2294,7 +2353,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     // State 1 → 2: Collapse all, then expand only the first level (top items)
     vscode.commands.registerCommand('sshLite.expandFirstLevel', async () => {
-      await vscode.commands.executeCommand('list.collapseAll');
+      await collapseViews(SSH_LITE_TREE_VIEWS, (command) => vscode.commands.executeCommand(command));
 
       // Expand top-level items one level in each tree view
       const treeViews: ExpandableTreeView[] = [
@@ -2313,7 +2372,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     // State 2 → 0: Collapse all tree nodes
     vscode.commands.registerCommand('sshLite.collapseAll', async () => {
-      await vscode.commands.executeCommand('list.collapseAll');
+      await collapseViews(SSH_LITE_TREE_VIEWS, (command) => vscode.commands.executeCommand(command));
       vscode.commands.executeCommand('setContext', 'sshLite.hosts.expandState', 0);
       vscode.commands.executeCommand('setContext', 'sshLite.fileExplorer.expandState', 0);
       vscode.commands.executeCommand('setContext', 'sshLite.activity.expandState', 0);
@@ -2439,7 +2498,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const searchPanel = SearchPanel.getInstance();
 
       // Set callback for opening files from search results
-      searchPanel.setOpenFileCallback(async (connectionId: string, remotePath: string, line?: number) => {
+      searchPanel.setOpenFileCallback(async (connectionId: string, remotePath: string, line?: number, searchQuery?: string) => {
         const cbT0 = Date.now();
         infoLog('search-open', 'callback-begin', { connectionId, remotePath, line });
         try {
@@ -2485,6 +2544,12 @@ export function activate(context: vscode.ExtensionContext): void {
                 const position = new vscode.Position(line - 1, 0);
                 editor.selection = new vscode.Selection(position, position);
                 editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
+                const matchIndex = searchQuery
+                  ? editor.document.lineAt(line - 1).text.toLowerCase().indexOf(searchQuery.toLowerCase())
+                  : -1;
+                if (matchIndex >= 0) {
+                  editor.selection = new vscode.Selection(line - 1, matchIndex, line - 1, matchIndex + searchQuery!.length);
+                }
               }
             }, 300);
           }
@@ -3077,8 +3142,9 @@ export function activate(context: vscode.ExtensionContext): void {
         );
         const terminal = await terminalService.createTerminal(connection, shell);
         if (terminal) {
-          terminal.sendText(`cd "${targetPath}"`);
-          logResult('openTerminalHere', true, `cd "${targetPath}"`);
+          const command = cdCommand(targetPath);
+          terminal.sendText(command);
+          logResult('openTerminalHere', true, command);
         }
       } catch (error) {
         const { ChannelTimeoutError } = await import('./services/ChannelSemaphore');
@@ -3321,14 +3387,14 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       const confirm = await vscode.window.showWarningMessage(
-        `Clear all saved passwords for ${item.primaryHost.name}?`,
+        `Clear all saved passwords for ${item.primaryHost.name}? Users, key files and pinned folders stay.`,
         'Clear All'
       );
 
       if (confirm === 'Clear All') {
         // Clear credentials for all users on this server
         for (const host of item.hosts) {
-          await credentialService.deleteAll(host.id);
+          await clearSavedSecrets(host.id);
         }
         hostTreeProvider.refresh();
         vscode.window.setStatusBarMessage('$(check) All passwords cleared', 3000);
@@ -3345,15 +3411,15 @@ export function activate(context: vscode.ExtensionContext): void {
 
       // Get server info from the first host
       const templateHost = serverItem.primaryHost;
-      const [host, portStr] = serverItem.serverKey.split(':');
-      const port = parseInt(portStr, 10);
+      const { host, port, connectionType, secure } = templateHost;
+      const isFtp = connectionType === 'ftp';
 
       // Ask for username
-      const username = await vscode.window.showInputBox({
+      const username = (await vscode.window.showInputBox({
         prompt: `Enter username for ${host}`,
         placeHolder: 'e.g., root, admin, ubuntu',
         ignoreFocusOut: true,
-      });
+      }))?.trim();
 
       if (!username) return;
 
@@ -3364,8 +3430,8 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      // Ask which authentication method to use
-      const authChoice = await vscode.window.showQuickPick(
+      // Ask which authentication method to use (FTP knows only passwords)
+      const authChoice = isFtp ? { id: 'password' as const } : await vscode.window.showQuickPick(
         [
           { label: 'Password', description: 'Authenticate with a password', id: 'password' as const },
           { label: 'Private Key (PEM)', description: 'Authenticate with an SSH private key file', id: 'privateKey' as const },
@@ -3397,7 +3463,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // Create a new saved host with this username. Only attach
       // `privateKeyPath` when we actually have one so password-only hosts
       // don't persist a null field.
-      const newHostId = `${host}:${port}:${username}`;
+      const newHostId = buildHostId({ host, port, username, connectionType });
       const newHost: IHostConfig = {
         id: newHostId,
         name: templateHost.name, // Use same display name as the server
@@ -3405,6 +3471,8 @@ export function activate(context: vscode.ExtensionContext): void {
         port: port,
         username: username,
         source: 'saved',
+        tabLabel: templateHost.tabLabel,
+        ...(isFtp ? { connectionType, secure } : {}),
         ...(privateKeyPath ? { privateKeyPath } : {}),
       };
 
@@ -3415,7 +3483,7 @@ export function activate(context: vscode.ExtensionContext): void {
         log(`addCredential: Host saved to settings`);
 
         const credLabel = authChoice.id === 'privateKey' ? 'SSH Key' : 'Default';
-        const cred = await credentialService.addCredential(
+        const cred = await saveNewCredential(
           newHostId,
           credLabel,
           authChoice.id,
@@ -3440,10 +3508,14 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       const hostConfig = item.hostConfig;
+      // What is stored for a key account is the passphrase of its key, not the login password
+      const isKey = item.credential?.type === 'privateKey';
 
       // Ask for password
       const password = await vscode.window.showInputBox({
-        prompt: `Enter password for ${hostConfig.username}@${hostConfig.host}`,
+        prompt: isKey
+          ? `Enter the passphrase for the private key ${item.credential?.privateKeyPath} (${hostConfig.username}@${hostConfig.host})`
+          : `Enter password for ${hostConfig.username}@${hostConfig.host}`,
         password: true,
         ignoreFocusOut: true,
       });
@@ -3460,7 +3532,7 @@ export function activate(context: vscode.ExtensionContext): void {
           await credentialService.addCredential(hostConfig.id, 'Default', 'password', password);
         }
         hostTreeProvider.refresh();
-        vscode.window.setStatusBarMessage(`$(check) Password saved for ${hostConfig.username}`, 3000);
+        vscode.window.setStatusBarMessage(`$(check) ${isKey ? 'Passphrase' : 'Password'} saved for ${hostConfig.username}`, 3000);
       } catch (error) {
         log(`savePassword: Error - ${(error as Error).message}`);
         vscode.window.showErrorMessage(`Failed to save password: ${(error as Error).message}`);
@@ -3468,7 +3540,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     // Connect with specific credential
-    vscode.commands.registerCommand('sshLite.connectWithCredential', async (hostConfig?: IHostConfig, credential?: SavedCredential | null) => {
+    vscode.commands.registerCommand('sshLite.connectWithCredential', async (target?: IHostConfig | UserCredentialTreeItem, targetCredential?: SavedCredential | null) => {
+      // A click passes the host and the credential; the right-click menu passes the tree item
+      const hostConfig = target instanceof UserCredentialTreeItem ? target.hostConfig : target;
+      const credential = target instanceof UserCredentialTreeItem ? target.credential : targetCredential;
       if (!hostConfig) {
         log(`connectWithCredential: called with no hostConfig`);
         vscode.window.showWarningMessage('Invalid host selection');
@@ -3514,7 +3589,7 @@ export function activate(context: vscode.ExtensionContext): void {
             keyEncrypted = true;
           }
           if (keyEncrypted) {
-            passphrase = await vscode.window.showInputBox({
+            passphrase = await askLoginInput({
               prompt: `Passphrase for ${hostConfig.privateKeyPath}`,
               password: true,
               ignoreFocusOut: true,
@@ -3556,8 +3631,12 @@ export function activate(context: vscode.ExtensionContext): void {
               credentialService.setSessionCredential(hostConfig.id, 'temp', passphrase);
             }
           }
+        } else if (hostConfig.anonymous || (hostConfig.connectionType !== 'ftp' && hasAgentOrDefaultKey())) {
+          // Nothing to ask first: anonymous FTP has no password, and an SSH agent or a default
+          // key may be all the server needs. If it is not, the login itself asks for the password.
+          log(`connectWithCredential: no saved credential, trying ${hostConfig.anonymous ? 'anonymous login' : 'the SSH agent or default key'}`);
         } else {
-          const password = await vscode.window.showInputBox({
+          const password = await askLoginInput({
             prompt: `Enter password for ${hostConfig.username}@${hostConfig.host}`,
             password: true,
             ignoreFocusOut: true,
@@ -3584,7 +3663,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       try {
-        log(`Connecting to ${hostConfig.name} with credential "${effectiveCredential.label}"...`);
+        log(`Connecting to ${hostConfig.name} with credential "${effectiveCredential?.label ?? 'none'}"...`);
         await vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
@@ -3592,7 +3671,12 @@ export function activate(context: vscode.ExtensionContext): void {
             cancellable: false,
           },
           async () => {
-            await connectionManager.connectWithCredential(hostConfig!, effectiveCredential!);
+            if (effectiveCredential) {
+              await connectionManager.connectWithCredential(hostConfig, effectiveCredential);
+            } else {
+              await connectionManager.connect(hostConfig);
+              hostTreeProvider.refresh(); // a password entered during the login is now saved
+            }
           }
         );
 
@@ -3601,6 +3685,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.setStatusBarMessage(`$(check) Connected to ${hostConfig.name}`, 3000);
       } catch (error) {
         log(`Connection failed for ${hostConfig.username}@${hostConfig.host}:${hostConfig.port}: ${(error as Error).message}`);
+        if ((error as SSHError).code === 'CANCELLED') return; // the user stopped it
         const errMsg = (error as Error).message;
         const isAuthError = errMsg.includes('authentication') || errMsg.includes('password') || errMsg.includes('Permission denied') || errMsg.includes('All configured authentication methods failed') || errMsg.includes('Invalid username');
         // A wrong/empty/missing passphrase shows up as a client-side
@@ -3608,9 +3693,9 @@ export function activate(context: vscode.ExtensionContext): void {
         // server-auth keywords above, so isAuthError misses it. Detect it
         // explicitly so the key branch can show a clear "incorrect passphrase"
         // notice with a re-enter option instead of an opaque generic failure.
-        const isPassphraseError = effectiveCredential.type === 'privateKey' && isKeyPassphraseError(errMsg);
+        const isPassphraseError = effectiveCredential?.type === 'privateKey' && isKeyPassphraseError(errMsg);
 
-        if (isAuthError && effectiveCredential.type === 'password') {
+        if (isAuthError && effectiveCredential?.type === 'password') {
           // Authentication failed - offer to retry with new password
           const action = await vscode.window.showErrorMessage(
             `Connection failed: ${errMsg}`,
@@ -3620,7 +3705,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
           if (action === 'Enter New Password') {
             // Prompt for new password
-            const newPassword = await vscode.window.showInputBox({
+            const newPassword = await askLoginInput({
               prompt: `Enter password for ${hostConfig.username}@${hostConfig.host}`,
               password: true,
               ignoreFocusOut: true,
@@ -3654,7 +3739,7 @@ export function activate(context: vscode.ExtensionContext): void {
               }
             }
           }
-        } else if (effectiveCredential.type === 'privateKey' && (isAuthError || isPassphraseError)) {
+        } else if (effectiveCredential?.type === 'privateKey' && (isAuthError || isPassphraseError)) {
           // Passphrase-protected key with the wrong (or stale) passphrase, or a
           // server-side key rejection — offer to re-enter and retry. For the
           // passphrase case show a clear, specific notice instead of the raw
@@ -3670,7 +3755,7 @@ export function activate(context: vscode.ExtensionContext): void {
           );
 
           if (action === 'Re-enter Passphrase') {
-            const newPassphrase = await vscode.window.showInputBox({
+            const newPassphrase = await askLoginInput({
               prompt: `Re-enter passphrase for ${keyLabel}`,
               password: true,
               ignoreFocusOut: true,
@@ -3733,7 +3818,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      const { hostConfig, credential, isConnected } = item;
+      const { hostConfig } = item;
       const source = hostConfig.source === 'ssh-config' ? '~/.ssh/config' : 'saved hosts';
       log(`deleteCredential: Removing user "${hostConfig.username}" from ${source} (hostId: ${hostConfig.id})`);
 
@@ -3741,19 +3826,21 @@ export function activate(context: vscode.ExtensionContext): void {
       const confirmMsg = hostConfig.source === 'ssh-config'
         ? `Remove "${hostConfig.name}" (${hostConfig.username}) from ~/.ssh/config?`
         : `Remove user "${hostConfig.username}" from saved hosts?`;
-      const confirm = await vscode.window.showWarningMessage(confirmMsg, { modal: true }, 'Remove');
+      // The same account can also be in the SSH config, or there under a second name: then it stays listed
+      const staysListed = hostService.isInSSHConfig(
+        hostConfig.id,
+        hostConfig.source === 'ssh-config' ? hostConfig.name : undefined
+      );
+      const leaving = staysListed ? [] : [hostConfig];
+      const confirm = await vscode.window.showWarningMessage(
+        confirmMsg + removalConsequences(leaving),
+        { modal: true },
+        'Remove'
+      );
       if (confirm !== 'Remove') return;
 
       try {
-        // Disconnect first if connected
-        if (isConnected) {
-          await connectionManager.disconnect(hostConfig.id);
-        }
-
-        // Delete saved credential + password if any
-        if (credential) {
-          await credentialService.deleteCredential(hostConfig.id, credential.id);
-        }
+        await disconnectAccounts(leaving);
 
         // Remove the host entry from its source
         if (hostConfig.source === 'ssh-config') {
@@ -3761,6 +3848,7 @@ export function activate(context: vscode.ExtensionContext): void {
         } else {
           await hostService.removeHost(hostConfig.id);
         }
+        await forgetRemovedAccounts([hostConfig]);
 
         hostTreeProvider.refresh();
         vscode.window.setStatusBarMessage(`$(check) Removed user "${hostConfig.username}"`, 3000);
@@ -3780,8 +3868,7 @@ export function activate(context: vscode.ExtensionContext): void {
       );
 
       if (confirm === 'Clear All') {
-        const count = fileService.clearAllTempFiles();
-        vscode.window.setStatusBarMessage(`$(check) Cleared ${count} temporary file(s)`, 3000);
+        fileService.showTempFilesCleared(await fileService.clearTempFilesForConnection());
       }
     }),
 
@@ -3844,7 +3931,8 @@ export function activate(context: vscode.ExtensionContext): void {
         await folderHistoryService.clearAllHistory();
 
         // Clear all temp files and backup history
-        const tempCount = fileService.clearAllTempFiles();
+        const temp = await fileService.clearTempFilesForConnection();
+        fileService.showTempFilesCleared(temp);
         fileService.clearBackupHistory();
 
         // Refresh tree views
@@ -3852,7 +3940,7 @@ export function activate(context: vscode.ExtensionContext): void {
         hostTreeProvider.refresh();
 
         vscode.window.setStatusBarMessage(
-          `$(check) Cache cleared: ${tempCount} temp file(s) removed`, 5000
+          `$(check) Cache cleared: ${temp.cleared} temp file(s) removed`, 5000
         );
       }
     }),
@@ -3959,6 +4047,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.setStatusBarMessage(`$(check) Connected to ${hostConfig.name}`, 3000);
       } catch (error) {
         log(`Connection failed: ${(error as Error).message}`);
+        if ((error as SSHError).code === 'CANCELLED') return; // the user stopped it
         const errMsg = (error as Error).message;
         let suggestion = '';
         if (errMsg.includes('ECONNREFUSED') || errMsg.includes('ETIMEDOUT')) {
@@ -4020,20 +4109,19 @@ export function activate(context: vscode.ExtensionContext): void {
 
     // Clear temp files for specific server
     vscode.commands.registerCommand('sshLite.clearTempFilesForConnection', async (item?: ServerTreeItem | ConnectionTreeItem) => {
-      let connection: SSHConnection | undefined;
+      let targets: SSHConnection[] = [];
 
       if (item instanceof ConnectionTreeItem) {
         // From file explorer
-        connection = item.connection;
+        targets = [item.connection];
       } else if (item instanceof ServerTreeItem) {
-        // From server tree - find first connected user
-        for (const host of item.hosts) {
-          connection = connectionManager.getConnection(host.id);
-          if (connection) break;
-        }
+        // From server tree - all connected users
+        targets = item.hosts
+          .map((host) => connectionManager.getConnection(host.id))
+          .filter((c): c is SSHConnection => c !== undefined);
       }
 
-      if (!connection) {
+      if (targets.length === 0) {
         // Show quick pick for connected hosts
         const connections = connectionManager.getAllConnections();
         if (connections.length === 0) {
@@ -4055,19 +4143,24 @@ export function activate(context: vscode.ExtensionContext): void {
 
         if (!selected) return;
 
-        const count = fileService.clearTempFilesForConnection(selected.connection.id);
-        vscode.window.setStatusBarMessage(`$(check) Cleared ${count} temp file(s) for ${selected.connection.host.name}`, 3000);
+        fileService.showTempFilesCleared(await fileService.clearTempFilesForConnection(selected.connection.id));
         return;
       }
 
       const confirm = await vscode.window.showWarningMessage(
-        `Clear all temporary files for ${connection.host.name}?`,
+        `Clear all temporary files for ${targets[0].host.name} (${targets.map((c) => c.host.username).join(', ')})?`,
         'Clear'
       );
 
       if (confirm === 'Clear') {
-        const count = fileService.clearTempFilesForConnection(connection.id);
-        vscode.window.setStatusBarMessage(`$(check) Cleared ${count} temporary file(s)`, 3000);
+        const results = [];
+        for (const target of targets) {
+          results.push(await fileService.clearTempFilesForConnection(target.id));
+        }
+        fileService.showTempFilesCleared({
+          cleared: results.reduce((sum, r) => sum + r.cleared, 0),
+          kept: results.flatMap((r) => r.kept),
+        });
       }
     }),
 
@@ -4137,11 +4230,7 @@ export function activate(context: vscode.ExtensionContext): void {
       } else if (connection instanceof ConnectionTreeItem) {
         conn = connection.connection;
       } else if (connection instanceof ServerTreeItem) {
-        // Find first connected user for this server
-        for (const host of connection.hosts) {
-          conn = connectionManager.getConnection(host.id);
-          if (conn) break;
-        }
+        conn = await fileService.pickBackupAccount(connection.hosts);
       } else {
         // Server-side backups need a shell; don't offer FTP connections in the picker.
         conn = await selectConnection(connectionManager, 'supportsServerBackup');
@@ -4162,11 +4251,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (item instanceof ConnectionTreeItem) {
         connection = item.connection;
       } else if (item instanceof ServerTreeItem) {
-        // Find first connected user for this server
-        for (const host of item.hosts) {
-          connection = connectionManager.getConnection(host.id);
-          if (connection) break;
-        }
+        connection = await fileService.pickBackupAccount(item.hosts);
       } else {
         // Server-side backups need a shell; don't offer FTP connections in the picker.
         connection = await selectConnection(connectionManager, 'supportsServerBackup');
@@ -4207,14 +4292,20 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!connection) return;
 
       const confirm = await vscode.window.showWarningMessage(
-        `Clear all server backups on ${connection.host.name}?`,
+        `Clear all server backups of ${connection.host.username} on ${connection.host.name}?`,
         { modal: true },
         'Clear'
       );
 
       if (confirm === 'Clear') {
-        const count = await fileService.clearServerBackups(connection);
-        vscode.window.setStatusBarMessage(`$(check) Cleared ${count} server backup(s)`, 3000);
+        try {
+          const count = await fileService.clearServerBackups(connection);
+          vscode.window.setStatusBarMessage(`$(check) Cleared ${count} server backup(s)`, 3000);
+        } catch (error) {
+          vscode.window.showErrorMessage(
+            `Failed to clear the server backups of ${connection.host.username} on ${connection.host.name}: ${(error as Error).message}`
+          );
+        }
       }
     }),
   ];

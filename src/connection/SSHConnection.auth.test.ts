@@ -14,6 +14,7 @@ import { createMockHostConfig } from '../__mocks__/testHelpers';
 
 // Mock ssh2 Client to prevent real SSH connections
 jest.mock('ssh2', () => ({
+  utils: jest.requireActual('ssh2').utils,
   Client: jest.fn().mockImplementation(() => ({
     on: jest.fn().mockReturnThis(),
     connect: jest.fn(),
@@ -26,6 +27,7 @@ jest.mock('ssh2', () => ({
 jest.mock('fs', () => ({
   existsSync: jest.fn(),
   readFileSync: jest.fn(),
+  readdirSync: jest.fn(),
 }));
 
 // CredentialService mock. Use `var` (not const/let) so the @swc/jest factory
@@ -52,7 +54,8 @@ jest.mock('./keyEncryption', () => ({
 }));
 
 import * as fs from 'fs';
-import { SSHConnection } from './SSHConnection';
+import { utils } from 'ssh2';
+import { SSHConnection, hasAgentOrDefaultKey } from './SSHConnection';
 
 const KEY_PATH = '/keys/id_test';
 const UNENCRYPTED_KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----';
@@ -95,7 +98,7 @@ describe('SSHConnection.buildAuthConfig — password prompt only as last resort'
 
     expect(auth.privateKey).toBeInstanceOf(Buffer);
     // The prompting path must never be taken for the login password.
-    expect(mockGetOrPrompt).not.toHaveBeenCalledWith('10.0.0.1:22:testuser', 'password', expect.anything());
+    expect(mockGetOrPrompt.mock.calls.map((c) => c[1])).not.toContain('password');
     expect(auth.password).toBeUndefined();
   });
 
@@ -130,7 +133,8 @@ describe('SSHConnection.buildAuthConfig — password prompt only as last resort'
     expect(mockGetOrPrompt).toHaveBeenCalledWith(
       '10.0.0.1:22:testuser',
       'password',
-      expect.stringContaining('Password for testuser@10.0.0.1')
+      expect.stringContaining('Password for testuser@10.0.0.1'),
+      undefined
     );
     expect(auth.password).toBe('typed-pw');
   });
@@ -150,8 +154,63 @@ describe('SSHConnection.buildAuthConfig — password prompt only as last resort'
     expect(mockGetOrPrompt).toHaveBeenCalledWith(
       '10.0.0.1:22:testuser',
       'passphrase',
-      expect.stringContaining(KEY_PATH)
+      expect.stringContaining(KEY_PATH),
+      undefined
     );
-    expect(mockGetOrPrompt).not.toHaveBeenCalledWith('10.0.0.1:22:testuser', 'password', expect.anything());
+    expect(mockGetOrPrompt.mock.calls.map((c) => c[1])).not.toContain('password');
+  });
+
+  describe('N7: SSH agent and default keys', () => {
+    const platform = process.platform;
+    const on = (p: string): void => { Object.defineProperty(process, 'platform', { value: p }); };
+    const plain = Buffer.from((utils as any).generateKeyPairSync('ed25519').private);
+    const encrypted = Buffer.from(
+      (utils as any).generateKeyPairSync('ed25519', { passphrase: 'x', cipher: 'aes256-ctr', rounds: 4 }).private);
+    const existing = (...names: string[]): void => {
+      (fs.existsSync as jest.Mock).mockImplementation((p: string) => names.some((n) => String(p).endsWith(n)));
+    };
+    beforeEach(() => {
+      (fs.readdirSync as jest.Mock).mockReset().mockReturnValue([]);
+      existing();
+      on('linux');
+    });
+    afterEach(() => on(platform));
+
+    it('uses the Windows OpenSSH agent when its pipe exists, without asking for a password', async () => {
+      on('win32');
+      (fs.readdirSync as jest.Mock).mockReturnValue(['other', 'openssh-ssh-agent']);
+      const auth = await buildAuth();
+      expect(auth.agent).toBe('\\\\.\\pipe\\openssh-ssh-agent');
+      expect(mockGetOrPrompt).not.toHaveBeenCalled();
+      expect(hasAgentOrDefaultKey()).toBe(true);
+    });
+
+    it('does not name the Windows agent when its pipe is missing or on another system', async () => {
+      on('win32');
+      mockGetOrPrompt.mockResolvedValue('typed-pw');
+      expect((await buildAuth()).agent).toBeUndefined();
+      expect(hasAgentOrDefaultKey()).toBe(false);
+      on('linux');
+      (fs.readdirSync as jest.Mock).mockReturnValue(['openssh-ssh-agent']);
+      expect(hasAgentOrDefaultKey()).toBe(false);
+    });
+
+    it('a default key counts only when it opens without a question', () => {
+      existing('id_ed25519');
+      (fs.readFileSync as jest.Mock).mockReturnValue(plain);
+      expect(hasAgentOrDefaultKey()).toBe(true);
+      (fs.readFileSync as jest.Mock).mockReturnValue(encrypted);
+      expect(hasAgentOrDefaultKey()).toBe(false);
+    });
+
+    it('asks for the passphrase of a default key only after the agent, not before the login', async () => {
+      existing('id_ed25519');
+      (fs.readFileSync as jest.Mock).mockReturnValue(encrypted);
+      process.env.SSH_AUTH_SOCK = '/tmp/agent.sock';
+      const auth = await buildAuth();
+      expect(auth).toMatchObject({ agent: '/tmp/agent.sock' });
+      expect(auth.privateKey).toBeUndefined();
+      expect(mockGetOrPrompt).not.toHaveBeenCalled();
+    });
   });
 });

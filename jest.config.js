@@ -1,10 +1,12 @@
 /** @type {import('jest').Config} */
 module.exports = {
+  // Private home and temp folder, no connections outside this computer
+  ...require('./scripts/test-isolation'),
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],
   testMatch: ['**/*.test.ts'],
   // Exclude Docker integration tests (run separately via jest.docker.config.js)
-  testPathIgnorePatterns: ['/node_modules/', 'docker-ssh.*\\.test\\.ts', 'docker-ftp.*\\.test\\.ts', 'docker-move.*\\.test\\.ts', 'multi-os-ssh\\.test\\.ts', 'multios-.*\\.test\\.ts', 'src/chaos/chaos[^/\\\\]*\\.test\\.ts$', 'windows-client\\.test\\.ts'],
+  testPathIgnorePatterns: ['/node_modules/', 'docker-ssh.*\\.test\\.ts', 'docker-ftp.*\\.test\\.ts', 'docker-move.*\\.test\\.ts', 'docker-hosts.*\\.test\\.ts', 'multi-os-ssh\\.test\\.ts', 'multios-.*\\.test\\.ts', 'src/chaos/chaos[^/\\\\]*\\.test\\.ts$', 'windows-client\\.test\\.ts'],
   moduleFileExtensions: ['ts', 'js', 'json'],
   collectCoverageFrom: [
     'src/**/*.ts',

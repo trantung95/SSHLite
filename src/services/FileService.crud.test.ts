@@ -610,9 +610,8 @@ describe('FileService - CRUD Operations (Actual)', () => {
     });
 
     it('skips the confirm dialog when opts.skipConfirm is true', async () => {
-      // Backup verification ("test -f ... && echo ok") must succeed, else the
-      // delete stops to ask whether to proceed without the backup.
-      mockExec.mockImplementation(async (cmd: string) => (cmd.startsWith('test -f') ? 'ok' : ''));
+      // The backup must succeed, else the delete stops to ask whether to proceed without it.
+      mockExec.mockResolvedValue('SSHLITE_BACKUP:/tmp/.ssh-lite-backups-1000/b.txt\n');
       const file = createMockRemoteFile('b.txt', { path: '/home/user/b.txt', isDirectory: false });
 
       const result = await service.deleteRemote(mockConnection as any, file, { skipConfirm: true });

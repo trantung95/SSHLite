@@ -34,14 +34,18 @@ RUN adduser -D -s /bin/bash usernopasswd && \
 # ssh exec channels (each channel is a new process with no tty, so the default
 # tty-bound cache wouldn't survive between calls — needed for the "cached sudo"
 # case 5 of docker-ssh-sudo.test.ts).
-RUN adduser -D -s /bin/bash userpasswd && \
-    echo "userpasswd:pwsecret" | chpasswd && \
-    printf '%s\n' \
-      'Defaults:userpasswd timestamp_type=global' \
-      'Defaults:userpasswd timestamp_timeout=10' \
-      'userpasswd ALL=(ALL) ALL' \
-      > /etc/sudoers.d/userpasswd && \
-    chmod 0440 /etc/sudoers.d/userpasswd
+# One account per test suite: suites run at the same time, and after a right password in one
+# of them sudo takes a wrong password in another one that uses the same account.
+RUN for u in userpasswd pwcron pwfiles pwcrud pwconnect; do \
+      adduser -D -s /bin/bash $u && \
+      echo "$u:pwsecret" | chpasswd && \
+      printf '%s\n' \
+        "Defaults:$u timestamp_type=global" \
+        "Defaults:$u timestamp_timeout=10" \
+        "$u ALL=(ALL) ALL" \
+        > /etc/sudoers.d/$u && \
+      chmod 0440 /etc/sudoers.d/$u || exit 1; \
+    done
 
 # User 3: ordinary user — destination owner for `sudo -u <user>` ownership checks.
 RUN adduser -D -s /bin/bash targetuser && \

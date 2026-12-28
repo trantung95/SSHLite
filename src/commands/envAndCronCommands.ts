@@ -1,30 +1,19 @@
 import * as vscode from 'vscode';
-import { ConnectionManager } from '../connection/ConnectionManager';
 import { SSHConnection } from '../connection/SSHConnection';
 import { ENV_SCHEME, CRON_SCHEME, buildUri } from '../providers/VirtualDocProviders';
 import { ToolsContext, pickConnection } from './sshToolsCommands';
-import { hasCapability } from '../utils/capabilityGuard';
 
-async function saveCrontab(connection: SSHConnection, newContents: string): Promise<void> {
-  if (!hasCapability(connection, 'supportsExec')) {
-    vscode.window.showWarningMessage('Crontab is not available over FTP connections.');
+/** Save the tab like Ctrl+S does; the crontab provider installs it and VS Code shows a failure. */
+async function saveCrontabDocument(document: vscode.TextDocument): Promise<void> {
+  if (!document.isDirty) {
+    vscode.window.setStatusBarMessage('No changes to save in this crontab', 3000);
     return;
   }
-  const tmpPath = '/tmp/sshlite-cron-' + Date.now() + '.txt';
-  try {
-    await connection.writeFile(tmpPath, Buffer.from(newContents, 'utf8'));
-    const esc = tmpPath.replace(/'/g, "'\\''");
-    const applyCmd = "crontab '" + esc + "' && rm -f '" + esc + "'";
-    await connection.exec(applyCmd);
-    vscode.window.setStatusBarMessage('$(check) Crontab updated on ' + connection.host.name, 3000);
-  } catch (err) {
-    try { await connection.deleteFile(tmpPath); } catch { /* ignore */ }
-    vscode.window.showErrorMessage('Failed to save crontab: ' + (err as Error).message);
-  }
+  await document.save();
 }
 
 export function registerEnvAndCronCommands(ctx: ToolsContext): vscode.Disposable[] {
-  const { log, envProvider, cronProvider } = ctx;
+  const { log, logResult, envProvider, cronProvider } = ctx;
   const disposables: vscode.Disposable[] = [];
 
   disposables.push(vscode.commands.registerCommand('sshLite.showRemoteEnv', async (preConn?: SSHConnection) => {
@@ -41,16 +30,29 @@ export function registerEnvAndCronCommands(ctx: ToolsContext): vscode.Disposable
     const connection = await pickConnection('Pick host to view crontab', preConn);
     if (!connection) { return; }
     log('editRemoteCron', connection.host.name);
-    const uri = buildUri(CRON_SCHEME, connection.id, 'crontab-' + connection.host.name + '.cron');
-    cronProvider.refresh(uri);
+    // "/", "?", "#" and "%" have a meaning in an address
+    const label = (connection.host.username + '@' + connection.host.name).replace(/[\\/?#%]/g, '_');
+    const uri = buildUri(CRON_SCHEME, connection.id, 'crontab-' + label + '.cron');
+    const unsaved = vscode.workspace.textDocuments.some((d) => d.isDirty && d.uri.toString() === uri.toString());
+    let current: string | undefined;
+    if (!unsaved) {
+      try {
+        current = await cronProvider.load(uri);
+      } catch (err) {
+        logResult('editRemoteCron', false, (err as Error).message);
+        vscode.window.showErrorMessage((err as Error).message);
+        return;
+      }
+    }
     const doc = await vscode.workspace.openTextDocument(uri);
-    const editor = await vscode.window.showTextDocument(doc, { preview: false });
+    await vscode.window.showTextDocument(doc, { preview: false });
+    const opened = unsaved ? 'This crontab has unsaved changes.' : current ? 'Crontab opened.' : 'This account has no crontab yet.';
     const choice = await vscode.window.showInformationMessage(
-      'Crontab opened. Edit the buffer then run "Save Remote Crontab" to apply.',
+      opened + ' Edit it and save it like any file, or use "Save Remote Crontab", to apply it on ' + connection.host.name + '.',
       'Save Remote Crontab'
     );
     if (choice === 'Save Remote Crontab') {
-      await saveCrontab(connection, editor.document.getText());
+      await saveCrontabDocument(doc);
     }
   }));
 
@@ -60,13 +62,7 @@ export function registerEnvAndCronCommands(ctx: ToolsContext): vscode.Disposable
       vscode.window.showErrorMessage('Open a remote crontab first (Edit Remote Cron).');
       return;
     }
-    const connId = decodeURIComponent(active.document.uri.authority);
-    const connection = ConnectionManager.getInstance().getConnection(connId);
-    if (!connection) {
-      vscode.window.showErrorMessage('Connection for this crontab is no longer active.');
-      return;
-    }
-    await saveCrontab(connection, active.document.getText());
+    await saveCrontabDocument(active.document);
   }));
 
   return disposables;

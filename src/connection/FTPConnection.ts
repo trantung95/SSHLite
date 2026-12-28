@@ -12,9 +12,11 @@ import {
   AuthenticationError,
   ConnectionError,
   FTPError,
+  SSHError,
 } from '../types';
 import { CredentialService, SavedCredential } from '../services/CredentialService';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { askInTurn, askLoginInput } from '../utils/loginQuestions';
 import { buildHostId } from '../utils/hostId';
 import { parseFtpModifiedTime } from './ftpDate';
 
@@ -42,6 +44,15 @@ export function describeFtpFailure(label: string, error: unknown): string {
 }
 
 /**
+ * True when the server refused the login: 530, or what some servers answer to a wrong password
+ * instead. A 421 also means "busy", so only its text can tell.
+ */
+function isLoginRefused(code: number | undefined, message: string, passwordSent: boolean): boolean {
+  return code === 530 || (passwordSent && (code === 430 || code === 535
+    || (code === 421 && /\b(login|authentication) (incorrect|failed)|\b(incorrect|invalid|wrong) (login|password)/i.test(message))));
+}
+
+/**
  * FTP / FTPS connection — a protocol-agnostic IConnection sibling of SSHConnection
  * backed by the pure-JS `basic-ftp` library. Supports plain FTP, explicit FTPS
  * (TLS) and anonymous login.
@@ -64,7 +75,10 @@ export class FTPConnection implements IConnection {
   private _client: FtpRawClient | null = null;
   private _credential: SavedCredential | undefined;
   private _homePath = '/';
+  private _questions: vscode.CancellationTokenSource | null = null;
   private _closing = false;
+  /** Set for a background reconnect: a rejected login must not remove the saved password. */
+  public keepSavedPassword = false;
 
   /** Serialization queue — basic-ftp allows one command at a time. */
   private _chain: Promise<unknown> = Promise.resolve();
@@ -142,8 +156,24 @@ export class FTPConnection implements IConnection {
     this._client = client;
     this._closing = false;
 
+    // A server may refuse the user name before it has seen the password ("530 must use encryption")
+    let lastCommand = '';
+    const send = client.ftp.send.bind(client.ftp);
+    client.ftp.send = (command) => {
+      lastCommand = command.split(' ')[0];
+      send(command);
+    };
+
+    // Closes the open question when the user disconnects: the next login question waits for it
+    const questions = new vscode.CancellationTokenSource();
+    this._questions = questions;
+
+    let password: string | undefined;
     try {
-      const password = await this._resolvePassword();
+      password = await this._resolvePassword(questions.token);
+      if (this._client !== client) {
+        throw new ConnectionError('Disconnected while connecting');
+      }
       const user = anonymous ? 'anonymous' : this.host.username;
 
       await client.access({
@@ -167,6 +197,12 @@ export class FTPConnection implements IConnection {
         home: this._homePath,
       });
     } catch (error) {
+      const refusedPassword = lastCommand === 'PASS' ? password : undefined; // before close() sends QUIT
+      if (this._client !== client) {
+        // disconnect() was called meanwhile and already closed the client and set the state
+        infoLog('ftp-connect', 'cancelled', { connectionId: this.id });
+        throw new SSHError(`Connection to ${this.host.name} cancelled`, 'CANCELLED');
+      }
       this.setState(ConnectionState.Error);
       try {
         client.close();
@@ -174,7 +210,7 @@ export class FTPConnection implements IConnection {
         // ignore
       }
       this._client = null;
-      const mapped = this.classifyError(error);
+      const mapped = await this.classifyError(error, refusedPassword);
       infoLog('ftp-connect', 'error', {
         connectionId: this.id,
         elapsedMs: Date.now() - connectStart,
@@ -182,12 +218,16 @@ export class FTPConnection implements IConnection {
         errorMessage: mapped.message,
       });
       throw mapped;
+    } finally {
+      questions.dispose();
+      if (this._questions === questions) { this._questions = null; }
     }
   }
 
   async disconnect(): Promise<void> {
     infoLog('ftp-connect', 'disconnect', { connectionId: this.id, state: this.state });
     this._closing = true;
+    this._questions?.cancel();
     if (this._client) {
       try {
         this._client.close();
@@ -441,62 +481,75 @@ export class FTPConnection implements IConnection {
     return `${triad(p.user)}${triad(p.group)}${triad(p.world)}`;
   }
 
-  private async _resolvePassword(): Promise<string> {
+  private async _resolvePassword(token: vscode.CancellationToken): Promise<string> {
     if (this.host.anonymous === true) {
       return '';
     }
     const creds = CredentialService.getInstance();
-    if (this._credential && this._credential.type === 'password') {
+    // The server row and the host picker connect without naming a credential: use the saved one
+    const credential = this._credential?.type === 'password'
+      ? this._credential
+      : creds.listCredentials(this.id).find((c) => c.type === 'password');
+    if (credential) {
       // Discriminate "no secret stored" (undefined) from "a legitimately EMPTY
       // password was stored" (''). Some FTP accounts accept an empty password;
       // `!password` would discard a valid empty secret and re-prompt every connect.
       // This mirrors the no-stored-credential arm below, which also treats only
       // `undefined` as missing.
-      let password = await creds.getCredentialSecret(this.id, this._credential.id);
+      let password = await creds.getCredentialSecret(this.id, credential.id);
       if (password === undefined || password === null) {
-        password = await vscode.window.showInputBox({
-          prompt: `Enter FTP password for ${this._credential.label} (${this.host.username}@${this.host.host})`,
-          password: true,
-          ignoreFocusOut: true,
-        });
+        const entered = await askInTurn(async () => {
+          const value = await vscode.window.showInputBox({
+            prompt: `Enter FTP password for ${credential.label} (${this.host.username}@${this.host.host})`,
+            password: true,
+            ignoreFocusOut: true,
+          }, token);
+          const save = value !== undefined && await vscode.window.showQuickPick(['Yes, remember this password', 'No, use only for this session'], {
+            placeHolder: 'Save password?',
+          }, token);
+          return { value, save: save === 'Yes, remember this password' };
+        }, token);
+        password = entered?.value;
         if (password === undefined) {
           throw new AuthenticationError('Password is required');
         }
-        const save = await vscode.window.showQuickPick(['Yes, remember this password', 'No, use only for this session'], {
-          placeHolder: 'Save password?',
-        });
-        if (save === 'Yes, remember this password') {
-          await creds.updateCredentialPassword(this.id, this._credential.id, password);
+        if (entered?.save) {
+          await creds.updateCredentialPassword(this.id, credential.id, password);
         } else {
-          creds.setSessionCredential(this.id, this._credential.id, password);
+          creds.setSessionCredential(this.id, credential.id, password);
         }
       }
       return password;
     }
-    // No stored credential object — prompt directly.
-    const password = await vscode.window.showInputBox({
+    // Nothing saved — prompt directly.
+    const password = await askLoginInput({
       prompt: `Enter FTP password for ${this.host.username}@${this.host.host}`,
       password: true,
       ignoreFocusOut: true,
-    });
+    }, token);
     if (password === undefined) {
       throw new AuthenticationError('Password is required');
     }
     return password;
   }
 
-  private classifyError(error: unknown): AuthenticationError | FTPError {
+  /** @param password the password the server has just refused, if it was sent one */
+  private async classifyError(error: unknown, password: string | undefined): Promise<AuthenticationError | FTPError> {
+    if (error instanceof AuthenticationError) {
+      return error; // no password entered: nothing was sent to the server
+    }
     const e = error as Error & { code?: number };
     const message = e?.message || String(error);
-    const isAuth = e?.code === 530 || /\b530\b|not logged in|login incorrect|authentication|password/i.test(message);
-    if (isAuth) {
-      // Clear saved credentials so the user can retry, mirroring SSHConnection.
-      try {
-        CredentialService.getInstance().deleteAll(this.id);
-      } catch {
-        // ignore
-      }
-      return new AuthenticationError(`FTP authentication failed: ${message}. Saved credentials cleared - please try again.`, e);
+    if (isLoginRefused(e?.code, message, password !== undefined)) {
+      // Drop only the password the server just rejected, so the next connect asks for it again.
+      const removed = password !== undefined && !this.keepSavedPassword &&
+        await CredentialService.getInstance().forgetRejectedPassword(this.id, password, this._credential?.id);
+      infoLog('ftp-connect', 'login-rejected', { connectionId: this.id, savedPasswordRemoved: removed });
+      return new AuthenticationError(
+        `FTP authentication failed: ${message.replace(/\.$/, '')}.` +
+        (removed ? ` The saved password for ${this.host.username}@${this.host.host} was removed; connect again to enter a new one.` : ''),
+        e
+      );
     }
     return new FTPError(`FTP connection error: ${message}`, e);
   }

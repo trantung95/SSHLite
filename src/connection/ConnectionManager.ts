@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { SSHConnection } from './SSHConnection';
+import type { FTPConnection } from './FTPConnection';
 import { createConnection } from './ConnectionFactory';
 import { IConnection, IHostConfig, ConnectionState, AuthenticationError, ILastConnectionAttempt, SSHError } from '../types';
 import { SavedCredential, CredentialService } from '../services/CredentialService';
@@ -25,6 +26,11 @@ function asSSH(conn: IConnection): SSHConnection;
 function asSSH(conn: IConnection | undefined): SSHConnection | undefined;
 function asSSH(conn: IConnection | undefined): SSHConnection | undefined {
   return conn as SSHConnection | undefined;
+}
+
+/** The user stopped the login (Disconnect, or cancelled a question): not a failure to report. */
+function isCancelled(error: unknown): boolean {
+  return error instanceof SSHError && error.code === 'CANCELLED';
 }
 
 /**
@@ -53,6 +59,9 @@ export class ConnectionManager {
 
   // Track connections currently in the middle of a reconnect attempt (to prevent duplicate reconnects)
   private _activeReconnectAttempts: Set<string> = new Set();
+
+  // The connect in progress per connection id, shared by everyone who asks for that connection
+  private _pendingConnects: Map<string, Promise<SSHConnection>> = new Map();
 
   // Reconnect interval in milliseconds
   private readonly RECONNECT_INTERVAL_MS = 3000;
@@ -125,113 +134,21 @@ export class ConnectionManager {
    * Create and connect to a host
    */
   async connect(host: IHostConfig): Promise<SSHConnection> {
-    const connectionId = `${host.host}:${host.port}:${host.username}`;
-    infoLog('connection-manager', 'connect/begin', {
-      connectionId,
-      hostName: host.name,
-      host: host.host,
-      port: host.port,
-      username: host.username,
-      source: host.source,
-      withCredential: false,
-      hasExisting: this._connections.has(connectionId),
-      isReconnecting: this._activeReconnectAttempts.has(connectionId),
-    });
-
-    // Clear any pending reconnect for this host (but not during active attemptReconnect)
-    if (!this._activeReconnectAttempts.has(connectionId)) {
-      this.stopReconnect(connectionId);
-    }
-
-    // Return existing connection if already connected
-    const existing = this._connections.get(connectionId);
-    if (existing && existing.state === ConnectionState.Connected) {
-      diagLog('connection-manager', 'connect/reuse-existing', { connectionId });
-      return asSSH(existing);
-    }
-
-    // Create new connection
-    const connection = createConnection(host);
-
-    // Listen to state changes
-    connection.onStateChange((state) => {
-      diagLog('connection-manager', 'state-change', { connectionId, state });
-      this._onConnectionStateChange.fire({ connection: asSSH(connection), state });
-
-      // Handle unexpected disconnect - start auto-reconnect
-      if (state === ConnectionState.Disconnected) {
-        const disconnectInfo = this._disconnectedConnections.get(connectionId);
-        const isActiveAttempt = this._activeReconnectAttempts.has(connectionId);
-        diagLog('connection-manager', 'disconnect-handler', {
-          connectionId,
-          isManualDisconnect: disconnectInfo?.isManualDisconnect,
-          isActiveAttempt,
-          hasReconnectTimer: !!disconnectInfo?.reconnectTimer,
-        });
-
-        // If currently in the middle of a reconnect attempt, don't start another
-        if (isActiveAttempt) {
-          diagLog('connection-manager', 'skip-active-reconnect', { connectionId });
-          return;
-        }
-
-        if (disconnectInfo?.isManualDisconnect) {
-          // Manual disconnect - remove from maps
-          infoLog('connection-manager', 'manual-disconnect-cleanup', { connectionId });
-          this._connections.delete(connectionId);
-          this._disconnectedConnections.delete(connectionId);
-        } else if (!disconnectInfo?.reconnectTimer) {
-          // Unexpected disconnect and no reconnect scheduled - start auto-reconnect
-          infoLog('connection-manager', 'auto-reconnect-start', { connectionId });
-          this.startReconnect(connectionId, host);
-        }
-      }
-
-      this._onDidChangeConnections.fire();
-    });
-
-    // Store and connect
-    this._connections.set(connectionId, connection);
-    this._onDidChangeConnections.fire();
-
-    // Track connection activity
-    const activityService = ActivityService.getInstance();
-    const activityId = activityService.startActivity(
-      'connect',
-      connectionId,
-      host.name,
-      `Connect: ${host.name}`,
-      { detail: `${host.username}@${host.host}:${host.port}` }
-    );
-
-    try {
-      await connection.connect();
-      // Complete activity tracking
-      activityService.completeActivity(activityId, 'Connected');
-      // Clear failed connection indicator on success
-      await this.saveLastConnectionAttempt(host.id, true);
-      // Update context for VS Code when clauses
-      await vscode.commands.executeCommand(
-        'setContext',
-        'sshLite.hasConnections',
-        this._connections.size > 0
-      );
-      return asSSH(connection);
-    } catch (error) {
-      // Fail activity tracking
-      activityService.failActivity(activityId, (error as Error).message);
-      // Save failed connection attempt for indicator
-      await this.saveLastConnectionAttempt(host.id, false, error as Error);
-      this._connections.delete(connectionId);
-      this._onDidChangeConnections.fire();
-      throw error;
-    }
+    return this.openConnection(host);
   }
 
   /**
    * Connect to a host with a specific credential
    */
   async connectWithCredential(host: IHostConfig, credential: SavedCredential): Promise<SSHConnection> {
+    return this.openConnection(host, credential);
+  }
+
+  /**
+   * One connect at a time per connection id: a second request (a double click, or a click
+   * during a reconnect attempt) waits for the one already running.
+   */
+  private openConnection(host: IHostConfig, credential?: SavedCredential, isReconnect = false): Promise<SSHConnection> {
     const connectionId = `${host.host}:${host.port}:${host.username}`;
     infoLog('connection-manager', 'connect/begin', {
       connectionId,
@@ -240,32 +157,64 @@ export class ConnectionManager {
       port: host.port,
       username: host.username,
       source: host.source,
-      withCredential: true,
-      credentialId: credential.id,
-      credentialLabel: credential.label,
-      credentialType: credential.type,
+      withCredential: !!credential,
+      credentialId: credential?.id,
+      credentialLabel: credential?.label,
+      credentialType: credential?.type,
       hasExisting: this._connections.has(connectionId),
       isReconnecting: this._activeReconnectAttempts.has(connectionId),
     });
 
+    const pending = this._pendingConnects.get(connectionId);
+    if (pending) {
+      infoLog('connection-manager', 'connect/join-pending', { connectionId });
+      return pending;
+    }
+
     // Clear any pending reconnect for this host (but not during active attemptReconnect)
-    if (!this._activeReconnectAttempts.has(connectionId)) {
+    if (!isReconnect) {
       this.stopReconnect(connectionId);
     }
 
     // Return existing connection if already connected
     const existing = this._connections.get(connectionId);
     if (existing && existing.state === ConnectionState.Connected) {
-      diagLog('connection-manager', 'connect/reuse-existing', { connectionId, withCredential: true });
-      return asSSH(existing);
+      diagLog('connection-manager', 'connect/reuse-existing', { connectionId, withCredential: !!credential });
+      return Promise.resolve(asSSH(existing));
     }
 
-    // Create new connection with credential
+    const attempt = this.establishConnection(connectionId, host, credential, isReconnect);
+    this._pendingConnects.set(connectionId, attempt);
+    const done = () => {
+      if (this._pendingConnects.get(connectionId) === attempt) {
+        this._pendingConnects.delete(connectionId);
+      }
+    };
+    attempt.then(done, done);
+    return attempt;
+  }
+
+  private async establishConnection(
+    connectionId: string,
+    host: IHostConfig,
+    credential: SavedCredential | undefined,
+    isReconnect: boolean
+  ): Promise<SSHConnection> {
     const connection = createConnection(host, credential);
+    // Nobody is there to type it again: a rejected reconnect must not cost the saved password.
+    (connection as SSHConnection | FTPConnection).keepSavedPassword = isReconnect;
+    let established = false;
 
     // Listen to state changes
     connection.onStateChange((state) => {
-      diagLog('connection-manager', 'state-change', { connectionId, state, withCredential: true });
+      diagLog('connection-manager', 'state-change', { connectionId, state, withCredential: !!credential });
+      if (this._connections.get(connectionId) !== connection) {
+        diagLog('connection-manager', 'state-change/stale-ignored', { connectionId, state });
+        return;
+      }
+      if (state === ConnectionState.Connected) {
+        established = true;
+      }
       this._onConnectionStateChange.fire({ connection: asSSH(connection), state });
 
       // Handle unexpected disconnect - start auto-reconnect
@@ -274,26 +223,27 @@ export class ConnectionManager {
         const isActiveAttempt = this._activeReconnectAttempts.has(connectionId);
         diagLog('connection-manager', 'disconnect-handler', {
           connectionId,
-          withCredential: true,
+          withCredential: !!credential,
           isManualDisconnect: disconnectInfo?.isManualDisconnect,
           isActiveAttempt,
+          established,
           hasReconnectTimer: !!disconnectInfo?.reconnectTimer,
         });
 
         // If currently in the middle of a reconnect attempt, don't start another
         if (isActiveAttempt) {
-          diagLog('connection-manager', 'skip-active-reconnect', { connectionId, withCredential: true });
+          diagLog('connection-manager', 'skip-active-reconnect', { connectionId, withCredential: !!credential });
           return;
         }
 
         if (disconnectInfo?.isManualDisconnect) {
           // Manual disconnect - remove from maps
-          infoLog('connection-manager', 'manual-disconnect-cleanup', { connectionId, withCredential: true });
+          infoLog('connection-manager', 'manual-disconnect-cleanup', { connectionId, withCredential: !!credential });
           this._connections.delete(connectionId);
           this._disconnectedConnections.delete(connectionId);
-        } else if (!disconnectInfo?.reconnectTimer) {
+        } else if (established && !disconnectInfo?.reconnectTimer) {
           // Unexpected disconnect and no reconnect scheduled - start auto-reconnect
-          infoLog('connection-manager', 'auto-reconnect-start', { connectionId, withCredential: true });
+          infoLog('connection-manager', 'auto-reconnect-start', { connectionId, withCredential: !!credential });
           this.startReconnect(connectionId, host, credential);
         }
       }
@@ -307,16 +257,18 @@ export class ConnectionManager {
 
     // Track connection activity
     const activityService = ActivityService.getInstance();
+    const address = `${host.username}@${host.host}:${host.port}`;
     const activityId = activityService.startActivity(
       'connect',
       connectionId,
       host.name,
       `Connect: ${host.name}`,
-      { detail: `${host.username}@${host.host}:${host.port} (${credential.label})` }
+      { detail: credential ? `${address} (${credential.label})` : address }
     );
 
     try {
       await connection.connect();
+      established = true;
       // Complete activity tracking
       activityService.completeActivity(activityId, 'Connected');
       // Clear failed connection indicator on success
@@ -331,9 +283,13 @@ export class ConnectionManager {
     } catch (error) {
       // Fail activity tracking
       activityService.failActivity(activityId, (error as Error).message);
-      // Save failed connection attempt for indicator
-      await this.saveLastConnectionAttempt(host.id, false, error as Error);
-      this._connections.delete(connectionId);
+      // Save failed connection attempt for indicator (the user stopping it is not a failure)
+      if (!isCancelled(error)) {
+        await this.saveLastConnectionAttempt(host.id, false, error as Error);
+      }
+      if (this._connections.get(connectionId) === connection) {
+        this._connections.delete(connectionId);
+      }
       this._onDidChangeConnections.fire();
       throw error;
     }
@@ -454,16 +410,16 @@ export class ConnectionManager {
 
       // Try to reconnect
       if (info.credential) {
-        await this.connectWithCredential(info.host, info.credential);
+        await this.openConnection(info.host, info.credential, true);
       } else {
         // Try to find a saved credential
         const credService = CredentialService.getInstance();
         const credentials = credService.listCredentials(info.host.id);
         if (credentials.length === 1) {
           info.credential = credentials[0];
-          await this.connectWithCredential(info.host, info.credential);
+          await this.openConnection(info.host, info.credential, true);
         } else {
-          await this.connect(info.host);
+          await this.openConnection(info.host, undefined, true);
         }
       }
 
@@ -475,6 +431,11 @@ export class ConnectionManager {
       });
       this._activeReconnectAttempts.delete(connectionId);
       this.stopReconnect(connectionId);
+      if (this._connections.get(connectionId)?.state === ConnectionState.Disconnected) {
+        // Lost again before the attempt had ended: the state handler left that to this function
+        this.startReconnect(connectionId, info.host, info.credential);
+        return;
+      }
       vscode.window.setStatusBarMessage(
         `$(check) Reconnected to ${info.host.name}`,
         3000
@@ -489,6 +450,21 @@ export class ConnectionManager {
       });
 
     } catch (error) {
+      if (this._disconnectedConnections.get(connectionId) !== info) {
+        infoLog('connection-manager', 'reconnect/stopped-during-attempt', { connectionId });
+        return;
+      }
+      if (isCancelled(error)) {
+        // The user dismissed the login question: asking again every few seconds would be worse
+        infoLog('connection-manager', 'reconnect/cancelled-by-user', { connectionId });
+        this._activeReconnectAttempts.delete(connectionId);
+        this.stopReconnect(connectionId);
+        void vscode.window.showWarningMessage(
+          `Stopped reconnecting to ${info.host.name}: the login question was closed without an answer.`
+        );
+        return;
+      }
+
       // Classify error: non-recoverable (stop) vs transient (retry)
       const errorMsg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
 
@@ -508,7 +484,10 @@ export class ConnectionManager {
         errorMsg.includes('enotfound') ||
         errorMsg.includes('getaddrinfo');
 
-      const isNonRecoverable = isAuthError || isDnsError;
+      // The user was asked about the server's key and said no: do not ask again every few seconds
+      const isKeyRejected = errorMsg.includes('host denied');
+
+      const isNonRecoverable = isAuthError || isDnsError || isKeyRejected;
 
       infoLog('connection-manager', 'reconnect-failed', {
         connectionId,
@@ -522,16 +501,15 @@ export class ConnectionManager {
       });
 
       if (isNonRecoverable) {
-        // Stop reconnecting. Keep _activeReconnectAttempts set briefly so the
-        // async SSH2 'close' event (which fires after connect() rejects) sees
-        // the guard and doesn't restart a new reconnect cycle.
+        // Late events of the failed connection are ignored: it is no longer in _connections
+        this._activeReconnectAttempts.delete(connectionId);
         this.stopReconnect(connectionId);
-        const reason = isAuthError
+        const reason = isKeyRejected
+          ? 'The host key of the server was not accepted.'
+          : isAuthError
           ? 'Authentication failed. Please reconnect manually with correct credentials.'
           : `Host not found (${info.host.host}). Please check the hostname and try again.`;
         vscode.window.showErrorMessage(`Cannot reconnect to ${info.host.name}: ${reason}`);
-        // Delay clearing the active flag to let async close event be ignored
-        setTimeout(() => this._activeReconnectAttempts.delete(connectionId), 500);
         return;
       }
 
@@ -551,6 +529,15 @@ export class ConnectionManager {
    * Stop auto-reconnect for a connection
    */
   stopReconnect(connectionId: string): void {
+    // An attempt that is already running must not bring the connection back
+    if (this._activeReconnectAttempts.delete(connectionId)) {
+      const connection = this._connections.get(connectionId);
+      infoLog('connection-manager', 'reconnect/cancel-attempt', { connectionId });
+      this._connections.delete(connectionId);
+      this._pendingConnects.delete(connectionId);
+      void connection?.disconnect();
+    }
+
     const info = this._disconnectedConnections.get(connectionId);
     if (info) {
       if (info.reconnectTimer) {
@@ -566,6 +553,7 @@ export class ConnectionManager {
         attempt: info.reconnectAttempts,
         isReconnecting: false,
       });
+      this._onDidChangeConnections.fire();
     }
   }
 
@@ -611,12 +599,23 @@ export class ConnectionManager {
   async disconnect(connectionId: string): Promise<void> {
     infoLog('connection-manager', 'disconnect-requested', { connectionId });
 
+    // A connect still in progress is cancelled by connection.disconnect() below;
+    // a new connect must not wait for it
+    this._activeReconnectAttempts.delete(connectionId);
+    this._pendingConnects.delete(connectionId);
+
+    const connection = this._connections.get(connectionId);
+    if (!connection) {
+      this.stopReconnect(connectionId);
+      return;
+    }
+
     // Mark as manual disconnect to prevent auto-reconnect
     // IMPORTANT: Set this BEFORE calling connection.disconnect() so the state change
     // handler can see it. Do NOT call stopReconnect() before disconnect() because
     // stopReconnect() deletes the entry from _disconnectedConnections.
     const disconnectInfo = this._disconnectedConnections.get(connectionId) || {
-      host: this._connections.get(connectionId)?.host as IHostConfig,
+      host: connection.host,
       reconnectAttempts: 0,
       isManualDisconnect: true,
     };
@@ -631,74 +630,45 @@ export class ConnectionManager {
     this._disconnectedConnections.set(connectionId, disconnectInfo);
     diagLog('connection-manager', 'manual-flag-set', { connectionId });
 
-    const connection = this._connections.get(connectionId);
-    if (connection) {
-      // Track disconnect activity
-      const activityService = ActivityService.getInstance();
-      const activityId = activityService.startActivity(
-        'disconnect',
-        connectionId,
-        connection.host.name,
-        `Disconnect: ${connection.host.name}`,
-        { detail: `${connection.host.username}@${connection.host.host}:${connection.host.port}` }
-      );
+    // Track disconnect activity
+    const activityService = ActivityService.getInstance();
+    const activityId = activityService.startActivity(
+      'disconnect',
+      connectionId,
+      connection.host.name,
+      `Disconnect: ${connection.host.name}`,
+      { detail: `${connection.host.username}@${connection.host.host}:${connection.host.port}` }
+    );
 
-      diagLog('connection-manager', 'calling-connection-disconnect', { connectionId });
-      await connection.disconnect();
-      diagLog('connection-manager', 'connection-disconnect-returned', { connectionId });
+    diagLog('connection-manager', 'calling-connection-disconnect', { connectionId });
+    await connection.disconnect();
+    diagLog('connection-manager', 'connection-disconnect-returned', { connectionId });
 
-      // Complete activity tracking
-      activityService.completeActivity(activityId, 'Disconnected');
+    // Complete activity tracking
+    activityService.completeActivity(activityId, 'Disconnected');
 
-      // NOTE: Do NOT delete from _disconnectedConnections here!
-      // The SSH2 'close' event fires asynchronously AFTER this method returns.
-      // If we delete the entry now, the state handler won't see isManualDisconnect=true
-      // and will trigger auto-reconnect. The state handler will clean up when
-      // the 'close' event fires and it sees isManualDisconnect=true.
-
-      // Only fire connection change event - state handler will clean up maps
-      this._onDidChangeConnections.fire();
-      // Update context for VS Code when clauses
-      await vscode.commands.executeCommand(
-        'setContext',
-        'sshLite.hasConnections',
-        this._connections.size > 0
-      );
+    // Normally done by the state handler. A connection made in the meantime is left alone.
+    if (this._connections.get(connectionId) === connection) {
+      this._connections.delete(connectionId);
     }
+    if (this._disconnectedConnections.get(connectionId) === disconnectInfo) {
+      this._disconnectedConnections.delete(connectionId);
+    }
+
+    this._onDidChangeConnections.fire();
+    // Update context for VS Code when clauses
+    await vscode.commands.executeCommand(
+      'setContext',
+      'sshLite.hasConnections',
+      this._connections.size > 0
+    );
   }
 
   /**
    * Disconnect all connections
    */
   async disconnectAll(): Promise<void> {
-    // Mark all as manual disconnect (but don't delete entries yet)
-    for (const connectionId of this._connections.keys()) {
-      const disconnectInfo = this._disconnectedConnections.get(connectionId) || {
-        host: this._connections.get(connectionId)?.host as IHostConfig,
-        reconnectAttempts: 0,
-        isManualDisconnect: true,
-      };
-      disconnectInfo.isManualDisconnect = true;
-
-      // Clear timer but don't delete entry
-      if (disconnectInfo.reconnectTimer) {
-        clearTimeout(disconnectInfo.reconnectTimer);
-        disconnectInfo.reconnectTimer = undefined;
-      }
-
-      this._disconnectedConnections.set(connectionId, disconnectInfo);
-    }
-
-    const disconnectPromises = Array.from(this._connections.values()).map((conn) =>
-      conn.disconnect()
-    );
-    await Promise.all(disconnectPromises);
-
-    // NOTE: Do NOT clear _disconnectedConnections or _connections here!
-    // The SSH2 'close' events fire asynchronously AFTER disconnect() returns.
-    // Each state handler will clean up its own entry when it sees isManualDisconnect=true.
-
-    this._onDidChangeConnections.fire();
+    await Promise.all(Array.from(this._connections.keys()).map((id) => this.disconnect(id)));
     await vscode.commands.executeCommand('setContext', 'sshLite.hasConnections', false);
   }
 

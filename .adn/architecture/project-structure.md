@@ -86,6 +86,7 @@ SSHLite/
       batchAndScriptCommands.ts           # Batch run + local-script runner handlers
       keyCommands.ts                      # Generate + push SSH key handlers
       diffCommand.ts                      # Diff-with-local handler
+      hostAccounts.ts                     # Edit/remove/clear accounts together with their saved credentials
     providers/
       HostTreeProvider.ts                 # SSH hosts tree (Server > User > PinnedFolder)
       HostTreeProvider.test.ts            # Host tree tests
@@ -115,12 +116,17 @@ SSHLite/
       helpers.ts                          # formatFileSize, formatRelativeTime, normalizeLocalPath
       helpers.test.ts                     # Helper tests
       connectionPrefix.ts                 # Connection ID prefix utilities
+      remoteShell.ts                      # quoteForAnyShell: one argument, safe in sh, bash, zsh, fish and csh
+      loginQuestions.ts                   # Asks login questions one at a time
       extensionHelpers.ts                 # parseHostInfoFromPath, isInSshTempDir, hasSshPrefix
     __mocks__/
       vscode.ts                           # Mock VS Code API for tests
       testHelpers.ts                      # Factory functions for test data
+      hostsPanel.ts                       # Activates the real extension for Hosts panel tests
+      webviewDom.ts                       # Small page model for webview script tests
     integration/
       docker-ssh.test.ts                  # Docker-based SSH integration tests
+      docker-hosts-*.test.ts              # Hosts panel features on real servers (crud, connection, files, monitor, tools, search)
       docker-ftp-fileops.test.ts          # FTP smoke: file round-trip vs vsftpd (issue #9)
       docker-ftp-servers.test.ts          # FTPConnection matrix: vsftpd + pure-ftpd + FTPS/TLS (issue #9)
       docker-ftp-fileservice.test.ts      # Real FileService vs live FTP: openRemoteFile/delete/cross-host (issue #9)

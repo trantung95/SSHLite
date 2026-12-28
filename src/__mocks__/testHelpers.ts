@@ -7,6 +7,19 @@ import { IHostConfig, IRemoteFile, IPortForward, ConnectionState } from '../type
 import { SavedCredential, PinnedFolder } from '../services/CredentialService';
 import { setDiagOutputChannel, refreshDiagEnabled } from '../utils/diagnosticLog';
 import * as vscode from 'vscode';
+import { utils } from 'ssh2';
+
+/** An ed25519 key pair that works: about 1 in 290 pairs of ssh2 lacks a byte, and every login with it fails. */
+export function newKeyPair(options: { passphrase?: string } = {}): { private: string; public: string } {
+  const encryption = options.passphrase ? { passphrase: options.passphrase, cipher: 'aes256-ctr', rounds: 4 } : {};
+  for (;;) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const pair = (utils as any).generateKeyPairSync('ed25519', encryption);
+    if (!(utils.parseKey(pair.private, options.passphrase) instanceof Error) && !(utils.parseKey(pair.public) instanceof Error)) {
+      return pair;
+    }
+  }
+}
 
 /**
  * Captured log line shape, parsed from `[ts] [LEVEL/category] message  k1=v1 k2=v2` format.

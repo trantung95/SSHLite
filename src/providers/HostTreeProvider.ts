@@ -6,6 +6,7 @@ import { CredentialService, SavedCredential, PinnedFolder } from '../services/Cr
 import { IHostConfig, ILastConnectionAttempt, ConnectionType } from '../types';
 import { formatRelativeTime } from '../utils/helpers';
 import { isEndpointHost } from '../utils/hostId';
+import { infoLog } from '../utils/diagnosticLog';
 
 // Get extension path for custom icons
 let extensionPath: string = '';
@@ -46,8 +47,10 @@ export class ServerTreeItem extends vscode.TreeItem {
     this.isConnected = isConnected;
 
     // Stable ID - don't include connection state to preserve expansion state
-    // VS Code uses ID to track tree item identity; changing ID resets expansion
-    this.id = `server:${serverKey}`;
+    // VS Code uses ID to track tree item identity; changing ID resets expansion.
+    // An SSH and an FTP server can share one host:port, so FTP rows carry the protocol.
+    const isFtp = hosts.some(h => h.connectionType === 'ftp');
+    this.id = `server:${isFtp ? 'ftp:' : ''}${serverKey}`;
 
     // Description shows host:port only (no username)
     this.description = serverKey;
@@ -62,7 +65,6 @@ export class ServerTreeItem extends vscode.TreeItem {
     // FTP servers get a `.ftp` marker immediately after `connectedServer` so the
     // shell-only `when` clauses (terminal, monitor, tools, backups, sudo) can
     // exclude them via a `(?!\.ftp)` lookahead. Sudo never applies to FTP.
-    const isFtp = hosts.some(h => h.connectionType === 'ftp');
     const ftpMark = isFtp ? '.ftp' : '';
 
     const stateColor = isReconnecting
@@ -151,6 +153,21 @@ export class NoHostsTreeItem extends vscode.TreeItem {
 }
 
 /**
+ * Root item shown when the filter hides every host, so the panel does not look empty.
+ */
+export class NoMatchingHostsTreeItem extends vscode.TreeItem {
+  readonly contextValue = 'noMatchingHosts';
+
+  constructor(filter: string) {
+    super(`No hosts match "${filter}"`, vscode.TreeItemCollapsibleState.None);
+    this.id = 'hosts:noMatch';
+    this.iconPath = new vscode.ThemeIcon('filter');
+    this.description = 'Click to clear the filter';
+    this.command = { command: 'sshLite.clearHostFilter', title: 'Clear Host Filter' };
+  }
+}
+
+/**
  * Tree item representing a username/credential for a server
  */
 export class UserCredentialTreeItem extends vscode.TreeItem {
@@ -158,7 +175,8 @@ export class UserCredentialTreeItem extends vscode.TreeItem {
     public readonly hostConfig: IHostConfig,
     public readonly credential: SavedCredential | null, // null if no saved credential
     public readonly isConnected: boolean,
-    hasPinnedFolders: boolean = false
+    hasPinnedFolders: boolean = false,
+    passwordMissing: boolean = false // the account is saved, its password is not
   ) {
     // Show username as label
     super(
@@ -168,10 +186,10 @@ export class UserCredentialTreeItem extends vscode.TreeItem {
 
     // Stable, unique id so two accounts (or a future blank label) never collapse
     // to the same implicit label-based id and hide one another.
-    this.id = `credential:${hostConfig.id}`;
+    this.id = `credential:${hostConfig.connectionType === 'ftp' ? 'ftp:' : ''}${hostConfig.id}`;
 
     // Description shows credential type if saved
-    if (credential) {
+    if (credential && !passwordMissing) {
       this.description = credential.type === 'password' ? 'Password saved' : 'Private Key';
     } else {
       this.description = 'No password saved';
@@ -180,7 +198,7 @@ export class UserCredentialTreeItem extends vscode.TreeItem {
     this.contextValue = isConnected ? 'credentialConnected' : 'credential';
 
     // Icon based on credential status
-    if (credential) {
+    if (credential && !passwordMissing) {
       this.iconPath = new vscode.ThemeIcon('key');
     } else {
       this.iconPath = new vscode.ThemeIcon('person');
@@ -288,7 +306,7 @@ export class CredentialTreeItem extends UserCredentialTreeItem {
   }
 }
 
-type TreeItemType = NoHostsTreeItem | ProtocolGroupTreeItem | ServerTreeItem | UserCredentialTreeItem | AddCredentialTreeItem | PinnedFolderTreeItem;
+type TreeItemType = NoHostsTreeItem | NoMatchingHostsTreeItem | ProtocolGroupTreeItem | ServerTreeItem | UserCredentialTreeItem | AddCredentialTreeItem | PinnedFolderTreeItem;
 
 /**
  * Tree data provider for SSH hosts
@@ -334,7 +352,7 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
    * Empty string clears the filter.
    */
   setFilter(pattern: string): void {
-    this.filterPattern = pattern.toLowerCase();
+    this.filterPattern = pattern;
     this.refresh();
   }
 
@@ -380,7 +398,7 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
       return true; // No filter, show all
     }
 
-    const pattern = this.filterPattern;
+    const pattern = this.filterPattern.toLowerCase();
     const hasGlobWildcards = pattern.includes('*') || pattern.includes('?');
 
     // Collect all searchable strings for this server
@@ -430,13 +448,17 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
       if (allHosts.length === 0) {
         return [new NoHostsTreeItem()];
       }
+      const servers = this.getServerItems(undefined, allHosts);
+      if (servers.length === 0) {
+        return [new NoMatchingHostsTreeItem(this.filterPattern)];
+      }
       if (this.grouped) {
         return [
           new ProtocolGroupTreeItem('ssh', this.getServerItems('ssh', allHosts).length),
           new ProtocolGroupTreeItem('ftp', this.getServerItems('ftp', allHosts).length),
         ];
       }
-      return this.getServerItems(undefined, allHosts);
+      return servers;
     }
 
     // Protocol group level: servers of that protocol.
@@ -477,19 +499,24 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
       this.connectionManager.getReconnectingConnections().map(r => r.connectionId)
     );
 
-    // Group hosts by server key (host:port)
-    const serverMap = new Map<string, IHostConfig[]>();
+    // Group hosts by server key (host:port), SSH and FTP apart
+    const serversByProtocol = { ssh: new Map<string, IHostConfig[]>(), ftp: new Map<string, IHostConfig[]>() };
+    const servers: Array<[string, IHostConfig[]]> = [];
     for (const host of hosts) {
       const key = getServerKey(host);
-      if (!serverMap.has(key)) {
-        serverMap.set(key, []);
+      const serverMap = serversByProtocol[host.connectionType === 'ftp' ? 'ftp' : 'ssh'];
+      let serverHosts = serverMap.get(key);
+      if (!serverHosts) {
+        serverHosts = [];
+        serverMap.set(key, serverHosts);
+        servers.push([key, serverHosts]);
       }
-      serverMap.get(key)!.push(host);
+      serverHosts.push(host);
     }
 
     // Create server items (applying filter if active)
     const items: ServerTreeItem[] = [];
-    for (const [serverKey, serverHosts] of serverMap) {
+    for (const [serverKey, serverHosts] of servers) {
       // Apply filter
       if (!this.matchesFilter(serverKey, serverHosts)) {
         continue;
@@ -529,6 +556,27 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
     return items;
   }
 
+  /** Accounts whose saved credential has no password: imported, rejected by the server, or cleared. */
+  private readonly missingPasswords = new Set<string>();
+
+  /** Look up whether a password is stored, and redraw only when that differs from what is shown. */
+  private async checkPassword(hostId: string): Promise<void> {
+    try {
+      const missing = !(await this.credentialService.hasPassword(hostId));
+      if (missing === this.missingPasswords.has(hostId)) {
+        return;
+      }
+      if (missing) {
+        this.missingPasswords.add(hostId);
+      } else {
+        this.missingPasswords.delete(hostId);
+      }
+      this._onDidChangeTreeData.fire();
+    } catch (error) {
+      infoLog('host-tree', 'password-check-failed', { hostId, errorMessage: (error as Error).message });
+    }
+  }
+
   /**
    * Get user credential items for a server
    */
@@ -551,7 +599,12 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
       const primaryCredential = credentials.length > 0 ? credentials[0] : null;
       const hasPinnedFolders = primaryCredential?.pinnedFolders?.length ? primaryCredential.pinnedFolders.length > 0 : false;
 
-      items.push(new UserCredentialTreeItem(host, primaryCredential, isConnected, hasPinnedFolders));
+      const checksPassword = primaryCredential?.type === 'password';
+      if (checksPassword) {
+        void this.checkPassword(host.id);
+      }
+      items.push(new UserCredentialTreeItem(
+        host, primaryCredential, isConnected, hasPinnedFolders, checksPassword && this.missingPasswords.has(host.id)));
     }
 
     // Add "Add User" item

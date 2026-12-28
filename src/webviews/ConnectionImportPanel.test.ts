@@ -106,4 +106,44 @@ describe('ConnectionImportPanel', () => {
     lastPanel()._fireMessage({ type: 'cancel' });
     return p;
   });
+
+  it('keeps the rows set to "current" when the tab is hidden and shown again (S6)', () => {
+    const p = ConnectionImportPanel.pick(rows, { title: 't', sourceLabel: 'f' });
+    const script = /<script[^>]*>([\s\S]*?)<\/script>/.exec(html())![1];
+    let state: unknown;
+    /** Load the page as VS Code does each time the tab is shown; returns its controls. */
+    const load = () => {
+      const listeners = new Map<object, () => void>();
+      const element = (attributes: Record<string, string> = {}) => ({
+        checked: false,
+        textContent: '',
+        style: {},
+        classList: { toggle: () => undefined, add: () => undefined, remove: () => undefined },
+        getAttribute: (name: string) => attributes[name],
+        closest: () => element(),
+        querySelector: () => element(),
+        querySelectorAll: () => [],
+        addEventListener(_: string, listener: () => void) { listeners.set(this, listener); },
+      });
+      const file = rows.map((r) => ({ ...element({ 'data-id': r.id, 'data-side': 'file' }), checked: true }));
+      const local = [element({ 'data-id': CONFLICT_ROW.id, 'data-side': 'local' })];
+      const byId = new Map<string, any>();
+      const document = {
+        querySelectorAll: (s: string) => (s.includes('file') ? file : s.includes('local') ? local : [...file, ...local]),
+        querySelector: () => element(),
+        getElementById: (id: string) => byId.get(id) ?? byId.set(id, element()).get(id),
+        addEventListener: () => undefined,
+      };
+      const api = { postMessage: () => undefined, getState: () => state, setState: (s: unknown) => { state = s; } };
+      new Function('document', 'window', 'acquireVsCodeApi', script)(document, { addEventListener: () => undefined }, () => api);
+      return { local: local[0], change: () => [...listeners.values()].forEach((l) => l.call(undefined)), listeners };
+    };
+
+    const first = load();
+    first.local.checked = true;
+    first.listeners.get(first.local)!();
+    expect(load().local.checked).toBe(true);
+    lastPanel()._fireMessage({ type: 'cancel' });
+    return p;
+  });
 });

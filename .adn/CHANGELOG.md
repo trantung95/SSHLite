@@ -1,5 +1,99 @@
 # Changelog
 
+## v1.0.8 - Every button of the Hosts panel, checked on real servers
+
+Every feature that starts in the Hosts panel was traced and run against real Secure Shell (SSH) and File Transfer Protocol (FTP) servers: Alpine, Ubuntu, Debian, Fedora, Rocky and a bare BusyBox system.
+
+### Security
+
+- **Open Terminal Here** no longer runs a command hidden in a folder name, such as `$(...)`.
+- **Server Monitor** shows process names and mount points as text; they could inject markup into the panel.
+- **Server backups are private.** They were kept in one shared folder in `/tmp` that every account on the server could read. Each account now has its own folder. Its older backups are still listed and can be restored.
+- **A key passphrase is no longer sent to the server as a password**, nor saved as one. One-time code questions are shown instead of being answered with the password.
+- **Push Public Key** accepts only one valid public key, and no longer joins it to the last line of `authorized_keys` when that line has no line break.
+
+### No more lost data
+
+- **A rejected login** removes only the password that was rejected. It used to delete every saved password, key and pinned folder of the account.
+- **Clear Temp Files and Clear Cache** upload a pending edit first, and keep files that are open or could not be uploaded, also those of another window or an earlier session. Disconnecting keeps such edits too, and the cleanup by age also keeps open files.
+- **Refreshing one file no longer deletes text typed in another.** When a file in a background tab changed on the server, the automatic refresh and the Refresh button threw away the unsaved changes of the active tab. "Save as Root", a failed download and the reconnect of a file could do the same.
+- **A saved edit that never reached the server** is no longer replaced when the file is opened, preloaded, refreshed or restored later. The editor shows your text, says so, and offers the server version.
+- **Files over 500 KB that changed near the top** are read again in full. When such a file had also grown, only its end was fetched, so the editor showed a mix of old and new text, and saving uploaded the mix. A growing log no longer repeats lines.
+- **A tab left open while the server was disconnected** shows the current version after the reconnect. It kept the old text, and saving replaced the newer file. Text typed or saved meanwhile stays, and you are told.
+- **An unanswered "Permission denied" question** no longer blocks later saves of the file.
+- Refresh, large downloads, "Save as Root" and the cleanup by age no longer replace newer text or drop a file that is still open.
+- **"Save as Root"** is no longer undone by an earlier save that was still waiting, and does not replace a text saved while the password was asked.
+- A save stopped by a disconnect is reported when the file is opened again, and the file is refreshed again. Its tab showed "uploading" until the next save.
+- Two files whose names differ only in case (`README`, `readme`) no longer share one local copy on Windows and macOS.
+- An edit that never reached the server is offered again after the file was renamed in its folder, or got a new tab label.
+- An SVG image edited in the text editor is uploaded.
+- **Reconnect to Server** works again, and its button is back on the tabs of files that have lost their server.
+- Files saved in another encoding, or with a byte order mark, are recognized as uploaded. Two windows no longer damage each other's records of the temp files.
+- **Crontab editor:** typing works, a crontab that could not be read cannot be saved over the real one, and a change made on the server meanwhile is not replaced without a question. Auto Save does not install a crontab, because an unfinished line could run.
+- **Restoring a folder backup under another name** no longer overwrites the original folder. A backup returns to its original place. Text typed while a restored file is loaded is kept.
+- **Edit Host** keeps passwords, pinned folders and port forwards when the address, port or user name changes, and does not replace another account.
+- **Export and import** keep servers that have no account yet.
+
+### Connecting
+
+- A double click opens one connection. Disconnect works at once, also on a frozen server and while connecting.
+- A first login that fails is not repeated every 3 seconds. A server key you did not accept ends the reconnect.
+- Clicking an account tries the SSH agent and the default keys before it asks for a password, on Windows too. A default key with a passphrase asks for it, and a damaged default key no longer blocks a password login.
+- An SSH agent with more keys than the server allows tries no longer blocks a password login.
+- A saved password is used as the second step of a server that wants a key and a password.
+- A saved password is tried before the passphrase of a default key is asked for. A mistyped passphrase is asked for again.
+- An account without a saved password logs in with the key or the SSH agent, also in a reconnect.
+- A password that has expired is reported, instead of a login that waits for the time limit.
+- A connection that drops again right after a reconnect is reconnected.
+- Two logins at the same time ask one after the other. The second question used to close the first.
+- Connecting to an FTP server from its row uses the saved password, and an anonymous FTP account is not asked for one.
+- The account row says "No password saved" when the password is gone.
+- A command cut off by a lost connection is reported as failed, not as done.
+
+### Hosts panel
+
+- One `Host a b` line in the SSH configuration file no longer empties the panel. Keywords are read in any letter case.
+- The connect button that appears on hover works. Copy Host works on an account row.
+- Add User works for FTP servers and for Internet Protocol version 6 (IPv6) addresses.
+- Remove Host and Remove User end the connection, and remove the saved passwords unless the account is still in the SSH configuration file.
+- The filter says so when no host matches.
+- Renaming a connected host changes its name in Remote Files at once.
+
+### Search
+
+- The same query gives the same rows on every server, with any number of workers, and with or without ripgrep, fd or the file name index.
+- Search works on BusyBox systems and when the login shell is fish or tcsh.
+- Links to files are searched. Loops made by links to folders no longer repeat results.
+- Include and exclude patterns with a path or `{a,b}` work.
+- Regular expressions follow one set of rules on every server. An expression the server cannot use is reported instead of finding nothing. `\|` is now a plain `|`, also on servers without ripgrep, where it used to mean "or".
+- Folders that are missing or that the account may not read are reported. A search from `/` leaves out `/proc`, `/sys` and `/dev`, which never ended, and says so.
+- A search that loses its connection is reported as failed. It used to show the rows found so far as the whole result.
+- A search that was cut short on the server, for example because memory ran out, says that results can be missing.
+- Large binary files no longer use up the server's memory. On servers with GNU grep a search takes slightly longer in return.
+- Files whose name is not in Unicode or holds a line break are found. `*` in an include list means every file.
+- Search works on servers without the `C.UTF-8` language setting, and with login scripts that print text.
+- Many files with quotes in their names no longer fail with "Argument list too long". `?` and `[...]` in file filters match accented letters and emoji.
+- The server's file name index no longer misses folders that it leaves out.
+- A maximum of 0 results means unlimited, for `sshLite.searchMaxResults` and `sshLite.filenameIndexMaxEntries`.
+- Results in files with quotes or colons in their name open correctly, at the match.
+- Closing the panel ends the search on the server, except for a login as root, where a running command goes on to its end. A new search no longer disconnects a server it uses.
+- Kept result tabs keep their results and options.
+
+### Sudo Mode
+
+- The password is checked before Sudo Mode is turned on.
+- Delete, create, rename, move, copy, open and save use it without asking again, and a folder only root may read opens in the file explorer. An open file that only root may read is checked for changes, at most every 10 seconds.
+- Long operations with administrator rights are no longer stopped after 60 seconds.
+
+### Processes, services, snippets and scripts
+
+- The process list is sorted by processor use before it is cut to 100 rows. Services that are stopped and not enabled are listed.
+- They also work when the login shell is fish or tcsh, and for root on a server without sudo.
+- Generate SSH Key checks each new key. About 1 in 256 generated ed25519 keys could not be used.
+- A snippet shows its exit code and error output. Two windows no longer overwrite each other's snippets.
+- A local script runs with the interpreter of its file type, or with bash when it has no `#!` line and the server has bash, and files that are not in Unicode are not damaged.
+- Server Monitor works on BusyBox systems, and after a reconnect.
+
 ## v1.0.7 - Reliable move, rename, paste and Expand All (issues #14, #16, #18)
 
 - **#16 - Expand All now expands.** It opened only the first level, because the built-in command it relied on does not exist in any VS Code version. It now opens every folder that is already loaded, without listing more folders on the server.

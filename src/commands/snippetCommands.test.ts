@@ -52,7 +52,7 @@ function makeContext(outputChannel = makeOutputChannel()): ToolsContext {
   return { log: jest.fn(), logResult: jest.fn(), envProvider: {} as any, cronProvider: {} as any, outputChannel };
 }
 function makeConn(id: string, name: string, execResult = '') {
-  return { id, state: 'connected', host: { name, host: name, port: 22, username: 'u' }, exec: jest.fn().mockResolvedValue(execResult) };
+  return { id, state: 'connected', host: { name, host: name, port: 22, username: 'u' }, exec: jest.fn(), execWithExitCode: jest.fn().mockResolvedValue({ stdout: execResult, stderr: '', code: 0 }) };
 }
 
 describe('runSnippet', () => {
@@ -74,7 +74,7 @@ describe('runSnippet', () => {
     mockGetAll.mockReturnValue([{ id: 'b1', name: 'Disk', command: 'df -h', builtin: true }]);
     (vscode.window.showQuickPick as jest.Mock).mockResolvedValueOnce(undefined);
     await vscode.commands.executeCommand('sshLite.runSnippet');
-    expect(conn.exec).not.toHaveBeenCalled();
+    expect(conn.execWithExitCode).not.toHaveBeenCalled();
   });
 
   it('executes snippet and shows output', async () => {
@@ -84,20 +84,52 @@ describe('runSnippet', () => {
     mockGetAll.mockReturnValue([snip]);
     (vscode.window.showQuickPick as jest.Mock).mockResolvedValueOnce({ snip });
     await vscode.commands.executeCommand('sshLite.runSnippet');
-    expect(conn.exec).toHaveBeenCalledWith('df -h');
+    expect(conn.execWithExitCode).toHaveBeenCalledWith("sh -c 'df -h'");
     expect(ctx.outputChannel.show).toHaveBeenCalled();
     expect(ctx.logResult).toHaveBeenCalledWith('runSnippet', true, snip.name);
   });
 
   it('shows error message on exec failure', async () => {
     const conn = makeConn('a', 'A');
-    conn.exec.mockRejectedValueOnce(new Error('connection lost'));
+    conn.execWithExitCode.mockRejectedValueOnce(new Error('connection lost'));
     mockGetAllConnections.mockReturnValue([conn]);
     const snip = { id: 'b1', name: 'Disk', command: 'df', builtin: true };
     mockGetAll.mockReturnValue([snip]);
     (vscode.window.showQuickPick as jest.Mock).mockResolvedValueOnce({ snip });
     await vscode.commands.executeCommand('sshLite.runSnippet');
     expect(vscode.window.showErrorMessage).toHaveBeenCalled();
+  });
+});
+
+describe('runSnippet result', () => {
+  let ctx: ToolsContext;
+  let disposables: vscode.Disposable[];
+  beforeEach(() => { jest.clearAllMocks(); ctx = makeContext(); disposables = registerSnippetCommands(ctx); });
+  afterEach(() => disposables.forEach((d) => d.dispose()));
+
+  async function run(result: { stdout: string; stderr: string; code: number }) {
+    const conn = makeConn('a', 'A');
+    conn.execWithExitCode.mockResolvedValue(result);
+    mockGetAllConnections.mockReturnValue([conn]);
+    (vscode.window.showQuickPick as jest.Mock).mockResolvedValueOnce({ snip: { id: 'user-1', name: 'Mine', command: 'set x 1' } });
+    await vscode.commands.executeCommand('sshLite.runSnippet');
+    return { conn, text: (ctx.outputChannel.appendLine as jest.Mock).mock.calls.map((c) => String(c[0])).join('\n') };
+  }
+
+  it.each(['no such file\n', ''])('shows a failing snippet as a failure with its exit code (stderr "%s")', async (stderr) => {
+    const { text } = await run({ stdout: 'partial', stderr, code: 2 });
+    expect(text).toContain('partial');
+    expect(text).toContain(stderr.trim());
+    expect(text).toContain('[exit code 2]');
+    expect(ctx.logResult).toHaveBeenCalledWith('runSnippet', false, expect.stringContaining('2'));
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('exit code 2'));
+  });
+
+  it('shows error output of a successful snippet and runs it in the login shell', async () => {
+    const { conn, text } = await run({ stdout: 'ok', stderr: 'a warning\n', code: 0 });
+    expect(text).toContain('a warning');
+    expect(conn.execWithExitCode).toHaveBeenCalledWith('set x 1');
+    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
   });
 });
 

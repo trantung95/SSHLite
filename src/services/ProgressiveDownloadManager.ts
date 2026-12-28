@@ -132,11 +132,14 @@ export class ProgressiveDownloadManager {
    * Start progressive download for a file
    * Returns immediately after showing preview, downloads in background.
    * `localPath` overrides the default local copy when that one is in use.
+   * `mayWrite` is asked right before the local copy is written, with the text of the server:
+   * when it says no, the local copy stays, and everything else goes on.
    */
   public async startProgressiveDownload(
     connection: SSHConnection,
     remoteFile: IRemoteFile,
-    localPath?: string
+    localPath?: string,
+    mayWrite?: (content: Buffer) => boolean
   ): Promise<void> {
     // Chunked download uses SSH-only readFileChunked (dd/tail over exec). FTP
     // callers must use the plain readFile path; openRemoteFile already routes
@@ -183,7 +186,7 @@ export class ProgressiveDownloadManager {
       await this.showPreview(connection, remoteFile, state);
 
       // Phase 2: Download full file in background
-      await this.downloadInBackground(connection, remoteFile, state);
+      await this.downloadInBackground(connection, remoteFile, state, mayWrite);
     } catch (error) {
       this.handleDownloadError(state, error as Error);
     }
@@ -224,7 +227,8 @@ export class ProgressiveDownloadManager {
   private async downloadInBackground(
     connection: SSHConnection,
     remoteFile: IRemoteFile,
-    state: DownloadState
+    state: DownloadState,
+    mayWrite?: (content: Buffer) => boolean
   ): Promise<void> {
     const localPath = state.localPath ?? this.getLocalFilePath(connection.id, remoteFile.path);
     state.localPath = localPath;
@@ -295,7 +299,9 @@ export class ProgressiveDownloadManager {
 
           // Write to disk
           this.ensureTempDir();
-          fs.writeFileSync(localPath, content);
+          if (!mayWrite || mayWrite(content)) {
+            fs.writeFileSync(localPath, content);
+          }
 
           // Mark download complete
           state.status = 'completed';

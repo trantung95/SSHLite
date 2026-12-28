@@ -41,6 +41,7 @@ jest.mock('../services/CredentialService', () => ({
       updateCredentialPassword: jest.fn(),
       setSessionCredential: jest.fn(),
       deleteAll: jest.fn(),
+      forgetRejectedPassword: jest.fn().mockResolvedValue(false),
     }),
   },
 }));

@@ -771,6 +771,51 @@ describe('FileService - Sudo E2E Flows', () => {
     });
   });
 
+  describe('Sudo mode on: a refused operation is retried with the held password, without a question', () => {
+    const denied = new Error('Permission denied');
+    const file = createMockRemoteFile('z.conf', { path: '/etc/z.conf' });
+
+    beforeEach(() => {
+      _sudoMode = true;
+      _sudoPassword = 'held';
+      (vscode.window.showWarningMessage as jest.Mock).mockResolvedValue('Delete Permanently');
+      (vscode.window.showErrorMessage as jest.Mock).mockResolvedValue(undefined);
+    });
+
+    it('deletes, creates and copies through sudo', async () => {
+      mockDeleteFile.mockRejectedValueOnce(denied);
+      expect(await service.deleteRemote(mockConnection as any, file)).toBe(true);
+      expect(mockSudoDeleteFile).toHaveBeenCalledWith('/etc/z.conf', 'held', false);
+
+      (vscode.window.showInputBox as jest.Mock).mockResolvedValue('new');
+      mockMkdir.mockRejectedValueOnce(denied);
+      expect(await service.createFolder(mockConnection as any, '/etc')).toBe('/etc/new');
+
+      mockExec.mockRejectedValueOnce(denied);
+      await service.copyRemoteSameHost(mockConnection as any, '/etc/d', '/etc/d (copy)', true);
+      expect(mockSudoExec).toHaveBeenLastCalledWith(expect.stringContaining("cp -r -- '/etc/d/.' '/etc/d (copy)'"), 'held');
+
+      expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+      expect(_sudoMode).toBe(true);
+    });
+
+    it('a held password that is refused turns the mode off and says so', async () => {
+      mockDeleteFile.mockRejectedValueOnce(denied);
+      mockSudoDeleteFile.mockRejectedValueOnce(new Error('Incorrect password'));
+      expect(await service.deleteRemote(mockConnection as any, file)).toBe(false);
+      expect(_sudoMode).toBe(false);
+      expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining('Incorrect sudo password'), 'Try Again', 'Cancel');
+    });
+
+    it('any other failure leaves the mode on', async () => {
+      mockDeleteFile.mockRejectedValueOnce(denied);
+      mockSudoDeleteFile.mockRejectedValueOnce(new Error('No space left on device'));
+      expect(await service.deleteRemote(mockConnection as any, file)).toBe(false);
+      expect(_sudoMode).toBe(true);
+    });
+  });
+
   describe('Multiple operations with "Sudo Once" — each prompts independently', () => {
     it('should prompt for sudo on each permission-denied failure', async () => {
       // Delete 1 — permission denied → Sudo Once

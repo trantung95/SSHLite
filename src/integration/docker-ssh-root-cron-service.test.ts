@@ -11,8 +11,8 @@
  *     never appears in the output channel, user-facing messages, the file, or temp files.
  *  2. saveCrontab (reached through the real `sshLite.saveRemoteCron` command): `crontab -l`
  *     equals the saved text exactly (incl. `%`, quotes, empty); the /tmp/sshlite-cron-* temp
- *     file is removed on success and on failure. Alpine/busybox crontab is not setuid, so a
- *     non-root user gets a REAL "must be suid" failure, which is how the failure path is driven.
+ *     file is removed. Alpine/busybox crontab is not setuid, so a non-root user gets a REAL
+ *     "must be suid" failure when the current crontab is read: nothing is uploaded then.
  *  3. SystemToolsService.killProcess / runServiceAction: injection-shaped signals and service
  *     names are rejected before any remote command; sudo kill really kills a root-owned
  *     `sleep`; the container has no systemd, so service actions fail gracefully.
@@ -30,7 +30,7 @@ import { FileService } from '../services/FileService';
 import { SystemToolsService } from '../services/SystemToolsService';
 import { CredentialService, SavedCredential } from '../services/CredentialService';
 import { registerEnvAndCronCommands } from '../commands/envAndCronCommands';
-import { CRON_SCHEME, buildUri } from '../providers/VirtualDocProviders';
+import { CRON_SCHEME, RemoteCronDocumentProvider, buildUri } from '../providers/VirtualDocProviders';
 import { setDiagOutputChannel } from '../utils/diagnosticLog';
 import { IHostConfig } from '../types';
 
@@ -41,7 +41,7 @@ var DIR = '/tmp/sshlite-it-root';
 type U = { id: string; username: string; password: string; port: number };
 var ROOT: U = { id: 'rcs-root', username: 'root', password: 'rootpw', port: SUDO_PORT };
 var NOPW: U = { id: 'rcs-nopw', username: 'usernopasswd', password: 'nopw', port: SUDO_PORT };
-var PW: U = { id: 'rcs-pw', username: 'userpasswd', password: 'pwsecret', port: SUDO_PORT };
+var PW: U = { id: 'rcs-pw', username: 'pwcron', password: 'pwsecret', port: SUDO_PORT };
 var ADMIN: U = { id: 'rcs-admin', username: 'admin', password: 'adminpass', port: 2203 };
 
 var _knownHosts: Record<string, unknown> = {};
@@ -235,10 +235,12 @@ describe('saveCrontab via sshLite.saveRemoteCron (real crontab)', () => {
   var disposables: vscode.Disposable[] = [];
   var current: { conn: SSHConnection; text: string } | undefined;
   var getConnSpy: jest.SpyInstance;
+  var provider = new RemoteCronDocumentProvider();
+  var saveErrors: string[] = [];
 
   beforeAll(() => {
     disposables = registerEnvAndCronCommands({
-      log: () => undefined, logResult: () => undefined, envProvider: {} as any, cronProvider: {} as any,
+      log: () => undefined, logResult: () => undefined, envProvider: {} as any, cronProvider: provider,
       outputChannel: { appendLine: () => undefined } as any,
     });
     getConnSpy = jest.spyOn(ConnectionManager.getInstance(), 'getConnection').mockImplementation((id: string) =>
@@ -252,8 +254,18 @@ describe('saveCrontab via sshLite.saveRemoteCron (real crontab)', () => {
 
   async function save(conn: SSHConnection, text: string): Promise<string[]> {
     current = { conn, text };
+    const uri = buildUri(CRON_SCHEME, conn.id, 'crontab-x.cron');
+    saveErrors = [];
+    // Like the editor: open the file, change it, save it through the file system provider.
+    await provider.load(uri).then(() => provider.readFile(uri), () => undefined);
     (vscode.window as any).activeTextEditor = {
-      document: { uri: buildUri(CRON_SCHEME, conn.id, 'crontab-x.cron'), getText: () => text },
+      document: {
+        uri, isDirty: true,
+        save: () => {
+          provider.willSave({ document: { uri }, reason: 1 } as vscode.TextDocumentWillSaveEvent); // by hand, as VS Code announces it
+          return provider.writeFile(uri, Buffer.from(text, 'utf8')).then(() => true, (e: Error) => { saveErrors.push(e.message); return false; });
+        },
+      },
     };
     const tmpPaths: string[] = [];
     const orig = conn.writeFile.bind(conn);
@@ -279,7 +291,7 @@ describe('saveCrontab via sshLite.saveRemoteCron (real crontab)', () => {
       '',
     ].join('\n');
     const tmps = await save(root, text);
-    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    expect(saveErrors).toEqual([]);
     expect(await crontabL()).toBe(text);
     expect(tmps).toHaveLength(1);
     expect(await exists(tmps[0])).toBe(false);
@@ -288,27 +300,26 @@ describe('saveCrontab via sshLite.saveRemoteCron (real crontab)', () => {
   it('saving an empty buffer leaves an empty crontab and no temp file', async () => {
     await save(root, '* * * * * true\n');
     const tmps = await save(root, '');
-    expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    expect(saveErrors).toEqual([]);
     expect(await crontabL()).toBe('');
     expect(await exists(tmps[0])).toBe(false);
   }, 30000);
 
-  it('crontab failure (non-setuid busybox for a normal user): error shown, temp file removed', async () => {
+  it('crontab failure (non-setuid busybox for a normal user): save fails, nothing uploaded', async () => {
     const before = await crontabL();
     const tmps = await save(nopw, '* * * * * true\n');
-    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('Failed to save crontab'));
-    expect(tmps).toHaveLength(1);
-    expect(await exists(tmps[0])).toBe(false);
+    expect(saveErrors).toEqual([expect.stringMatching(/crontab of usernopasswd@.*was not changed.*suid/)]);
+    expect(tmps).toEqual([]);
     expect(await crontabL()).toBe(before); // root's crontab untouched
   }, 30000);
 
-  it('crontab failure on the plain sshd server (2203) also cleans up the temp file', async () => {
+  it('crontab failure on the plain sshd server (2203) also leaves no temp file', async () => {
     const admin = await mkConn(ADMIN);
     try {
       const tmps = await save(admin, '* * * * * true\n');
-      expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining('Failed to save crontab'));
-      expect(tmps).toHaveLength(1);
-      expect((await sh(admin, `test -e '${tmps[0]}' && echo yes || echo no`)).trim()).toBe('no');
+      expect(saveErrors).toEqual([expect.stringMatching(/was not changed/)]);
+      expect(tmps).toEqual([]);
+      expect((await sh(admin, 'ls -d /tmp/sshlite-cron-* 2>/dev/null; true')).trim()).toBe('');
     } finally { await admin.disconnect(); }
   }, 30000);
 });

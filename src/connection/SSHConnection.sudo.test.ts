@@ -317,5 +317,34 @@ describe('SSHConnection._sudoExecRaw — stderr-sync state machine', () => {
       expect(channel.destroyed).toBe(true);
       jest.useRealTimers();
     });
+
+    it('M4: the limit is for the login only, a transfer may take longer', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+      const promise = call('cat /var/big');
+      await flush();
+      channel.stderr.emit('data', Buffer.from(`SSHLITE_SUDO_READY:${extractNonce(capturedCommand)}:`));
+      channel.emit('data', Buffer.from('first'));
+      jest.advanceTimersByTime(10 * 60_000);
+      channel.emit('data', Buffer.from(' last'));
+      channel.emit('close', 0);
+      jest.useRealTimers();
+      expect((await promise).stdout.toString()).toBe('first last');
+      expect(channel.destroyed).toBe(false);
+    });
+  });
+
+  describe('M3: a channel closed without exit code', () => {
+    const run = async (operation: Promise<unknown>, signal?: string): Promise<void> => {
+      await flush();
+      channel.stderr.emit('data', Buffer.from(`SSHLITE_SUDO_READY:${extractNonce(capturedCommand)}:`));
+      channel.emit('data', Buffer.from('half'));
+      if (!signal) { connection.state = ConnectionState.Disconnected; }
+      channel.emit('close', undefined, signal);
+      await expect(operation).rejects.toThrow(signal ? /exit code 255|failed/i : /Connection lost/);
+    };
+
+    it('a cut read is not returned as the whole file', () => run(connection.sudoReadFile('/etc/big', PASSWORD)));
+    it('a cut write is not reported as saved', () => run(connection.sudoWriteFile('/etc/x', Buffer.from('data'), PASSWORD)));
+    it('a killed command is a failure', () => run(connection.sudoMkdir('/etc/x', PASSWORD), 'KILL'));
   });
 });

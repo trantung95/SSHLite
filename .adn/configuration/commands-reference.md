@@ -116,7 +116,7 @@ Backed by `RemoteClipboardService` (in-memory singleton). Paste handles same-hos
 | `sshLite.pushPubKeyToHost` | Push Public Key to Host | Host context (connected) / Palette |
 | `sshLite.diffWithLocal` | Diff with Local File | File tree context |
 
-Backing services: `SystemToolsService` (processes + systemctl), `SnippetService` (globalState), `SshKeyService` (local `ssh-keygen` + remote `authorized_keys`), `RemoteDiffService` (SFTP read → temp file → `vscode.diff`). Virtual documents use the `sshlite-env://` and `sshlite-cron://` schemes.
+Backing services: `SystemToolsService` (processes + systemctl), `SnippetService` (globalState), `SshKeyService` (keys made with ssh2 + remote `authorized_keys`), `RemoteDiffService` (SFTP read → temp file → `vscode.diff`). Virtual documents use the `sshlite-env://` and `sshlite-cron://` schemes.
 
 ### Pinned Folders
 

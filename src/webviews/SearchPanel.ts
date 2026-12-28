@@ -8,10 +8,28 @@ import { SavedCredential } from '../services/CredentialService';
 import { formatFileSize, formatRelativeTime } from '../utils/helpers';
 import { ActivityService } from '../services/ActivityService';
 import { FilenameIndexService } from '../services/FilenameIndexService';
+import { createPathFilter, escapeForSingleQuotes } from '../connection/searchCommandBuilder';
+import { quoteForAnyShell } from '../utils/remoteShell';
 import { infoLog, diagLog, isDiagEnabled } from '../utils/diagnosticLog';
 
 /** Default exclude patterns matching VS Code's files.exclude + search.exclude defaults */
 const DEFAULT_SEARCH_EXCLUDES = '.git,.svn,.hg,CVS,.DS_Store,node_modules,bower_components,*.code-search';
+
+/**
+ * Folders of the running system, not of the disk: reading them never ends. A search that
+ * starts at "/" leaves them out, unless the user picked one of them.
+ */
+const SYSTEM_FOLDERS = ['/proc', '/sys', '/dev'];
+
+function isSystemFolder(folder: string): boolean {
+  return SYSTEM_FOLDERS.some((f) => folder === f || folder.startsWith(f + '/'));
+}
+
+/** "a; b; c and 7 more" */
+function firstFew(items: string[], separator: string): string {
+  const shown = items.slice(0, 3).map((s) => (s.length > 200 ? s.slice(0, 200) + '...' : s)).join(separator);
+  return items.length > 3 ? `${shown} and ${items.length - 3} more` : shown;
+}
 
 /** Human "X ago" for the indexed-search staleness hint, given an age in ms. */
 function formatIndexAge(ageMs: number): string {
@@ -87,7 +105,7 @@ type WebviewMessage =
   | { type: 'search'; query: string; include: string; exclude: string; caseSensitive: boolean; regex: boolean; findFiles?: boolean; wholeWord?: boolean; useIndex?: boolean }
   | { type: 'removeScope'; index: number }
   | { type: 'clearScopes' }
-  | { type: 'openResult'; result: WebviewSearchResult; line?: number }
+  | { type: 'openResult'; result: WebviewSearchResult; line?: number; query?: string }
   | { type: 'revealInTree'; result: WebviewSearchResult }
   | { type: 'increaseLimit' }
   | { type: 'cancelSearch'; searchId?: number }
@@ -124,7 +142,13 @@ export class SearchPanel {
     abortController: AbortController;
     activityIds: string[];
     kept: boolean; // true after "Keep Results" — don't abort when new search starts
+    serverIds: Set<string>;
   }> = new Map();
+
+  // Servers a search connected itself and found nothing on so far. They belong to the panel,
+  // not to one search: the last search that uses such a server disconnects it.
+  private autoConnectedIds: Set<string> = new Set();
+  private autoDisconnects: Map<string, Promise<void>> = new Map();
 
   // Hard global cap on simultaneously-active search workers across ALL servers and
   // ALL active searches. With per-server worker pools, a user with 5 servers and
@@ -152,7 +176,8 @@ export class SearchPanel {
     desiredWorkerCount: number;
     fullWorkerCount: number;       // Unthrottled target (before priority/multi-search division)
     activeWorkerCount: number;
-    addWorker: () => void;
+    /** false: there was nothing to do for one more worker */
+    addWorker: () => boolean;
   }> = new Map();
 
   // Pool metadata: maps poolKey → connectionId and poolKey → searchId
@@ -180,6 +205,10 @@ export class SearchPanel {
   /** Whether any search is currently running */
   private get isSearching(): boolean {
     return this.activeSearches.size > 0;
+  }
+
+  private isServerInUse(serverId: string): boolean {
+    return [...this.activeSearches.values()].some((s) => s.serverIds.has(serverId));
   }
 
   /**
@@ -261,6 +290,7 @@ export class SearchPanel {
     const server = this.serverList.find((s) => s.id === connectionId);
     if (server) {
       server.connected = connected;
+      server.disabled = !connected && server.credential === null;
       if (connected) {
         server.status = undefined;
         server.error = undefined;
@@ -346,6 +376,7 @@ export class SearchPanel {
     this.panel.onDidDispose(
       () => {
         this.panel = undefined;
+        this.cancelSearch();
         this.disposables.forEach((d) => d.dispose());
         this.disposables = [];
       },
@@ -494,7 +525,7 @@ export class SearchPanel {
               pool.activeWorkerCount < effectiveCount &&
               this.totalActiveSearchWorkers() < SearchPanel.MAX_GLOBAL_SEARCH_WORKERS
             ) {
-              pool.addWorker();
+              if (!pool.addWorker()) break;
             }
           }
           // If decreasing, workers self-terminate via the guard check
@@ -517,34 +548,21 @@ export class SearchPanel {
    */
   public cancelSearch(searchId?: number): void {
     const activityService = ActivityService.getInstance();
-    const wasSearching = this.isSearching;
+    const ids = searchId === undefined ? [...this.activeSearches.keys()] : [searchId];
+    let cancelled = false;
 
-    if (searchId !== undefined) {
-      // Cancel a specific (kept) search
-      const search = this.activeSearches.get(searchId);
-      if (search) {
-        search.abortController.abort();
-        for (const id of search.activityIds) activityService.cancelActivity(id);
-        this.activeSearches.delete(searchId);
-      }
-      // Clean up pools owned by this search
-      for (const [key, sid] of [...this.searchPoolMap]) {
-        if (sid === searchId) {
-          this.activeWorkerPools.delete(key);
-          this.poolConnectionMap.delete(key);
-          this.searchPoolMap.delete(key);
-        }
-      }
-    } else {
-      // Cancel ALL active searches
-      for (const [, search] of this.activeSearches) {
-        search.abortController.abort();
-        for (const id of search.activityIds) activityService.cancelActivity(id);
-      }
-      this.activeSearches.clear();
-      this.activeWorkerPools.clear();
-      this.poolConnectionMap.clear();
-      this.searchPoolMap.clear();
+    for (const id of ids) {
+      const search = this.activeSearches.get(id);
+      if (!search) continue;
+      cancelled = true;
+      // Removed first: cancelling an activity calls back into this method
+      this.activeSearches.delete(id);
+      search.abortController.abort();
+      for (const activityId of search.activityIds) activityService.cancelActivity(activityId);
+      this.removePools(id);
+    }
+    for (const server of this.serverList) {
+      if (server.status === 'connecting' && !this.isServerInUse(server.id)) server.status = undefined;
     }
 
     // Recalculate priority after pool changes
@@ -557,10 +575,21 @@ export class SearchPanel {
       this._updateSearchPriority = null;
     }
 
-    if (wasSearching && !this.isSearching) {
+    if (cancelled) {
       this.sendState();
-      this.postMessage({ type: 'searchCancelled' });
+      this.postMessage(searchId === undefined ? { type: 'searchCancelled' } : { type: 'searchCancelled', searchId });
       vscode.window.setStatusBarMessage('$(x) Search cancelled', 2000);
+    }
+  }
+
+  /** Forget the worker pools of one search */
+  private removePools(searchId: number): void {
+    for (const [key, sid] of [...this.searchPoolMap]) {
+      if (sid === searchId) {
+        this.activeWorkerPools.delete(key);
+        this.poolConnectionMap.delete(key);
+        this.searchPoolMap.delete(key);
+      }
     }
   }
 
@@ -575,7 +604,12 @@ export class SearchPanel {
    * Check if any scopes exist (checks both legacy scopes and serverList)
    */
   public hasScopes(): boolean {
-    return this.searchScopes.length > 0 || this.serverList.some((s) => s.checked && !s.disabled);
+    return this.getLegacyScopes().length > 0 || this.serverList.some((s) => s.checked && !s.disabled);
+  }
+
+  /** Scopes of servers that are not in the server list; the list decides about its own servers. */
+  private getLegacyScopes(): SearchScope[] {
+    return this.searchScopes.filter((scope) => !this.serverList.some((s) => s.id === scope.connection.id));
   }
 
   /**
@@ -635,7 +669,8 @@ export class SearchPanel {
         hasCredential: s.credential !== null,
         maxSearchProcesses: s.maxSearchProcesses,
       })),
-      isSearching: this.isSearching,
+      // A kept search runs on in its own tab; the search button belongs to the current one
+      isSearching: [...this.activeSearches.values()].some((s) => !s.kept),
       findFilesMode: this.findFilesMode,
       wholeWord: this.lastWholeWord,
       sortOrder: this.sortOrder,
@@ -684,7 +719,7 @@ export class SearchPanel {
 
       case 'openResult':
         if (this.openFileCallback) {
-          await this.openFileCallback(message.result.connectionId, message.result.path, message.line, this.lastSearchQuery);
+          await this.openFileCallback(message.result.connectionId, message.result.path, message.line, message.query ?? this.lastSearchQuery);
         }
         break;
 
@@ -772,7 +807,7 @@ export class SearchPanel {
             ?? vscode.workspace.getConfiguration('sshLite').get<number>('searchParallelProcesses', 5);
           const clampedCount = Math.max(1, newCount);
           for (const [poolKey, pool] of this.activeWorkerPools) {
-            if (poolKey.startsWith(message.serverId + ':')) {
+            if (this.poolConnectionMap.get(poolKey) === message.serverId) {
               pool.fullWorkerCount = clampedCount;
             }
           }
@@ -792,12 +827,12 @@ export class SearchPanel {
     const currentLimit = config.get<number>('searchMaxResults', 2000);
 
     const newLimit = await vscode.window.showInputBox({
-      prompt: `Enter new search result limit (current: ${currentLimit})`,
+      prompt: `Enter new search result limit (current: ${currentLimit}, 0 = no limit)`,
       value: String(currentLimit * 2),
       validateInput: (value) => {
         const num = parseInt(value, 10);
-        if (isNaN(num) || num < 1) {
-          return 'Please enter a positive number';
+        if (isNaN(num) || num < 0) {
+          return 'Please enter a positive number, or 0 for no limit';
         }
         return null;
       },
@@ -806,7 +841,7 @@ export class SearchPanel {
     if (newLimit) {
       const limit = parseInt(newLimit, 10);
       await config.update('searchMaxResults', limit, vscode.ConfigurationTarget.Global);
-      vscode.window.showInformationMessage(`Search limit increased to ${limit}. Re-run your search to see more results.`);
+      vscode.window.showInformationMessage(`Search limit set to ${limit || 'no limit'}. Re-run your search to see more results.`);
     }
   }
 
@@ -830,7 +865,9 @@ export class SearchPanel {
     const checkedServers = this.serverList.filter((s) => s.checked && !s.disabled);
     const useServerList = checkedServers.length > 0;
 
-    if (!query.trim() || (!useServerList && this.searchScopes.length === 0)) {
+    const legacyScopes = this.getLegacyScopes();
+
+    if (!query.trim() || (!useServerList && legacyScopes.length === 0)) {
       this.postMessage({ type: 'results', results: [], query: '' });
       return;
     }
@@ -838,15 +875,18 @@ export class SearchPanel {
     // Cancel any un-kept current search (kept searches continue in background)
     for (const [id, search] of [...this.activeSearches]) {
       if (!search.kept) {
-        search.abortController.abort();
         this.activeSearches.delete(id);
+        search.abortController.abort();
       }
     }
 
     const abortController = new AbortController();
     const signal = abortController.signal;
     const searchId = ++this.currentSearchId;
-    this.activeSearches.set(searchId, { abortController, activityIds: [], kept: false });
+    this.activeSearches.set(searchId, {
+      abortController, activityIds: [], kept: false,
+      serverIds: new Set(useServerList ? checkedServers.map((s) => s.id) : []),
+    });
     const searchActivityIds = this.activeSearches.get(searchId)!.activityIds;
 
     // Start priority throttling if not already running (shared across concurrent searches)
@@ -871,8 +911,8 @@ export class SearchPanel {
     this.postMessage({ type: 'searching', query, scopeServers, searchId });
 
     const config = vscode.workspace.getConfiguration('sshLite');
-    const maxResults = config.get<number>('searchMaxResults', 2000);
-    const connectionTimeout = config.get<number>('connectionTimeout', 30000);
+    const limit = Math.max(0, config.get<number>('searchMaxResults', 2000)); // 0 = no limit
+    const maxResults = limit || Infinity;
     // 'auto' lets each connection probe for ripgrep/fd/parallel-grep and use the
     // fastest tool with automatic grep/find fallback; 'off' forces grep/find.
     const nativeTools = config.get<'auto' | 'off'>('searchNativeTools', 'auto');
@@ -884,26 +924,136 @@ export class SearchPanel {
       : excludePattern;
 
     const activityService = ActivityService.getInstance();
-    const autoConnectedIds = new Set<string>();
-    const serverResults = new Map<string, number>(); // connectionId -> result count
+
+    const failures: string[] = [];
+    const addFailure = (where: string, reason: string) => {
+      const text = `${where}: ${reason}`;
+      if (!failures.includes(text)) failures.push(text);
+    };
+    const showFailures = () => {
+      if (failures.length > 0) {
+        vscode.window.showWarningMessage(`Search failed for ${failures.length} scope(s): ${firstFew(failures, '; ')}`);
+      }
+    };
+
+    // What was left out, per server
+    const skipped = new Map<string, { system: boolean; missing: Set<string>; unreadable: Set<string>; failed?: string }>();
+    const skippedOn = (server: string) => {
+      let entry = skipped.get(server);
+      if (!entry) skipped.set(server, entry = { system: false, missing: new Set(), unreadable: new Set() });
+      return entry;
+    };
+    const postNotices = () => {
+      const notices: string[] = [];
+      for (const [server, { system, missing, unreadable, failed }] of skipped) {
+        if (failed) notices.push(`${server}: the search was cut short, so results can be missing: ${failed}`);
+        if (missing.size > 0) notices.push(`${server}: folder not found: ${firstFew([...missing], ', ')}`);
+        if (unreadable.size > 0) {
+          const example = [...unreadable].sort()[0];
+          notices.push(`${server}: no permission to read ${unreadable.size === 1 ? example : `${unreadable.size} files or folders, for example ${example}`}`);
+        }
+        if (system) notices.push(`${server}: /proc, /sys and /dev were skipped. To search one of them, add it as a folder.`);
+      }
+      if (notices.length > 0) this.postMessage({ type: 'searchNotice', searchId, notices });
+    };
+
+    /** The folder as the server knows it: a leading ~ and a relative path start at the home folder. */
+    const resolveFolder = async (connection: SSHConnection, folder: string): Promise<string> => {
+      let full = folder;
+      if (!folder.startsWith('/')) {
+        const home = (await connection.resolveHomePath()).replace(/\/+$/, '');
+        full = folder === '~' ? home : `${home}/${folder.replace(/^~\//, '')}`;
+      }
+      return full.replace(/\/+$/, '') || '/';
+    };
+    const excludesFor = (folder: string, server: string): string => {
+      if (folder !== '/') return effectiveExcludePattern;
+      skippedOn(server).system = true;
+      return [effectiveExcludePattern, ...SYSTEM_FOLDERS].filter(Boolean).join(',');
+    };
+
+    const runSearchFiles = async (
+      connection: SSHConnection, server: string, paths: string | string[], include: string, exclude: string,
+      patternRoot?: string,
+    ): Promise<WebviewSearchResult[]> => {
+      const results = await connection.searchFiles(paths, query, {
+        searchContent: !findFiles,
+        caseSensitive,
+        regex,
+        wholeWord: !!wholeWord,
+        filePattern: include || '*',
+        excludePattern: exclude || undefined,
+        maxResults: limit,
+        signal,
+        nativeTools,
+        fileList: Array.isArray(paths),
+        patternRoot,
+        onSkipped: ({ missing, unreadable, failed }) => {
+          if (failed) skippedOn(server).failed = failed;
+          // A file of a batch that is gone was deleted during the search
+          if (!Array.isArray(paths)) missing.forEach((m) => skippedOn(server).missing.add(m));
+          unreadable.forEach((u) => skippedOn(server).unreadable.add(u));
+        },
+      });
+      return toWebviewResults(connection, results);
+    };
+    const toWebviewResults = (
+      connection: SSHConnection, results: Awaited<ReturnType<SSHConnection['searchFiles']>>,
+    ): WebviewSearchResult[] => results.map((r) => ({
+      ...r,
+      modified: r.modified ? r.modified.getTime() : undefined,
+      connectionId: connection.id,
+      connectionName: connection.host.name,
+    }));
+    const activityLabel = `${findFiles ? 'Find' : 'Search'}: "${query.substring(0, 30)}${query.length > 30 ? '...' : ''}"`;
+    const startSearchActivity = (connection: SSHConnection, detail: string): string => {
+      const id = activityService.startActivity('search', connection.id, connection.host.name, activityLabel, {
+        detail,
+        cancellable: true,
+        onCancel: () => this.cancelSearch(searchId),
+      });
+      searchActivityIds.push(id);
+      return id;
+    };
 
     try {
       if (useServerList) {
         // === New serverList-based search ===
         infoLog('search', 'begin', { mode: findFiles ? 'findFiles' : 'content', query: query.slice(0, 80), servers: checkedServers.length });
 
-        const failedScopes: string[] = [];
+        const labelOf = (server: ServerSearchEntry) => `${server.hostConfig.name} (${server.hostConfig.username})`;
 
         // Phase 1: Resolve connections (auto-connect if needed) using Promise.allSettled
         const connectionMap = new Map<string, SSHConnection>();
+        const foldersMap = new Map<string, SearchPath[]>();
+        const addServer = async (server: ServerSearchEntry, connection: SSHConnection) => {
+          // Backstop: remote search needs find/grep over a shell. FTP scopes are
+          // already excluded at entry, but never call searchFiles on one.
+          if (!hasCapability(connection, 'supportsSearch')) return;
+          // Filter out redundant child paths (already covered by parent)
+          // Default to / if no paths specified (user checked server without adding paths)
+          const folders = server.searchPaths.length > 0
+            ? server.searchPaths.filter((sp) => !sp.redundantOf)
+            : [{ path: '/' }];
+          try {
+            foldersMap.set(server.id, await Promise.all(
+              folders.map(async (sp) => ({ ...sp, path: await resolveFolder(connection, sp.path) }))
+            ));
+            connectionMap.set(server.id, connection);
+          } catch (error) {
+            addFailure(labelOf(server), (error as Error).message);
+          }
+        };
         const connectPromises = checkedServers.map(async (server) => {
+          const closing = this.autoDisconnects.get(server.id);
+          if (closing) await closing;
           if (signal.aborted) return;
 
           // Try to resolve existing connection
           let connection = this.connectionResolver?.(server.id);
 
           if (connection) {
-            connectionMap.set(server.id, connection);
+            await addServer(server, connection);
             return;
           }
 
@@ -914,31 +1064,36 @@ export class SearchPanel {
 
             try {
               connection = await this.autoConnectCallback(server.hostConfig, server.credential);
-              if (signal.aborted) return; // cancelled during connect
-
               if (connection) {
-                connectionMap.set(server.id, connection);
-                autoConnectedIds.add(server.id);
+                // Also when cancelled during the connect: the cleanup must know the connection
+                this.autoConnectedIds.add(server.id);
                 server.connected = true;
                 server.status = undefined;
                 server.error = undefined;
+              }
+              if (signal.aborted) return;
+
+              if (connection) {
+                await addServer(server, connection);
               } else {
                 server.status = 'failed';
                 server.error = 'Connection returned undefined';
-                failedScopes.push(`${server.hostConfig.name} (${server.hostConfig.username}): Connection failed`);
+                addFailure(labelOf(server), 'Connection failed');
               }
             } catch (error) {
               if (signal.aborted) return;
               server.status = 'failed';
               server.error = (error as Error).message;
-              failedScopes.push(`${server.hostConfig.name} (${server.hostConfig.username}): ${(error as Error).message}`);
+              addFailure(labelOf(server), (error as Error).message);
             }
             this.sendState();
           } else if (!server.connected) {
             server.status = 'failed';
             server.error = 'No credentials available';
-            failedScopes.push(`${server.hostConfig.name} (${server.hostConfig.username}): No credentials`);
+            addFailure(labelOf(server), 'No credentials');
             this.sendState();
+          } else {
+            addFailure(labelOf(server), 'The connection was lost and is reconnecting. Search again when it is back.');
           }
         });
 
@@ -960,145 +1115,110 @@ export class SearchPanel {
         // symptom on wide queries against large servers. SIGTERM is wired to
         // the abortController in each worker's grep stream so remote grep
         // processes exit cleanly.
-        let limitAbortFired = false;
+        let limitReached = false;
         const maybeAbortOnLimit = () => {
-          if (limitAbortFired) return;
+          if (limitReached) return;
           if (globalSeen.size < maxResults) return;
-          limitAbortFired = true;
+          limitReached = true;
           infoLog('search', 'limit-reached-abort', {
             searchId, totalResults: globalSeen.size, limit: maxResults,
           });
           try { abortController.abort(); } catch { /* ignore */ }
         };
 
+        const stopActivity = (activityId: string) => {
+          if (limitReached) activityService.completeActivity(activityId, 'stopped: result limit reached');
+          else activityService.cancelActivity(activityId);
+        };
+
+        let doneSent = false;
+        const postBatch = async (results: WebviewSearchResult[], done: boolean) => {
+          if (!this.activeSearches.has(searchId)) return; // cancelled
+          if (done) doneSent = true;
+          await this.postSearchBatchChunked({
+            searchId, results, totalResults: globalSeen.size, completedCount, totalCount,
+            hitLimit: globalSeen.size >= maxResults, limit, done,
+          });
+        };
+
         const globalParallelProcesses = config.get<number>('searchParallelProcesses', 5);
 
-        // Build search tasks with metadata
-        interface SearchTask {
-          serverId: string;
-          displayName: string;
-          activityId: string;
-          promise: Promise<WebviewSearchResult[]>;
-        }
-        const searchTasks: SearchTask[] = [];
-        const workerPoolPromises: Promise<void>[] = [];
+        // Servers whose tools refuse the regular expression: every further command would fail too
+        const regexRefusedBy = new Set<string>();
 
-        // Helper to create a search task
-        const createSearchTask = (
+        /** Run one search command, and send its results to the panel. */
+        const searchPart = async (
           server: ServerSearchEntry,
-          connection: SSHConnection,
-          searchPathArg: string | string[],
           label: string,
-        ): SearchTask => {
-          const displayName = `${server.hostConfig.name} (${server.hostConfig.username}): ${label}`;
-          const activityId = activityService.startActivity(
-            'search',
-            connection.id,
-            connection.host.name,
-            `${findFiles ? 'Find' : 'Search'}: "${query.substring(0, 30)}${query.length > 30 ? '...' : ''}"`,
-            {
-              detail: `in ${label}`,
-              cancellable: true,
-              onCancel: () => { abortController.abort(); },
+          connection: SSHConnection,
+          detail: string,
+          search: () => Promise<{ results: WebviewSearchResult[]; note?: string }>,
+          isDone: () => boolean,
+        ): Promise<void> => {
+          if (signal.aborted) return;
+          const activityId = startSearchActivity(connection, detail);
+          let unique: WebviewSearchResult[] = [];
+          try {
+            const { results, note = '' } = await search();
+            if (signal.aborted) {
+              stopActivity(activityId);
+              return;
             }
-          );
-          searchActivityIds.push(activityId);
-
-          const searchPromise = (async (): Promise<WebviewSearchResult[]> => {
-            if (signal.aborted) return [];
-            try {
-              let results: Awaited<ReturnType<SSHConnection['searchFiles']>> | undefined;
-              let indexNote = '';
-
-              // Opt-in indexed filename search. Single-path only. Precedence:
-              // (1) client snapshot (instant, 0 round-trips, any server) →
-              // (2) server plocate/locate → (3) live find. Falls through on miss.
-              if (useIndex && findFiles && typeof searchPathArg === 'string') {
-                const snap = FilenameIndexService.getInstance().search(connection, searchPathArg, query, caseSensitive, maxResults);
-                if (snap) {
-                  results = snap.results;
-                  indexNote = ` [client index, ${formatIndexAge(Date.now() - snap.timestamp)}]`;
-                } else {
-                  const indexed = await connection.searchIndexed(searchPathArg, query, { caseSensitive, maxResults, signal });
-                  if (signal.aborted) { activityService.cancelActivity(activityId); return []; }
-                  if (indexed) {
-                    results = indexed.results;
-                    const age = indexed.dbMTimeMs ? formatIndexAge(Date.now() - indexed.dbMTimeMs) : 'unknown age';
-                    indexNote = ` [${indexed.tool} index, ${age}]`;
-                  } else {
-                    indexNote = ' [no file index — used live find]';
-                  }
-                }
-              }
-
-              if (!results) {
-                results = await connection.searchFiles(searchPathArg, query, {
-                  searchContent: !findFiles,
-                  caseSensitive,
-                  regex,
-                  wholeWord: !!wholeWord,
-                  filePattern: includePattern || '*',
-                  excludePattern: effectiveExcludePattern || undefined,
-                  maxResults,
-                  signal,
-                  nativeTools,
-                });
-              }
-
-              if (signal.aborted) {
-                activityService.cancelActivity(activityId);
-                return [];
-              }
-
-              const mapped = results.map((r) => ({
-                ...r,
-                modified: r.modified ? r.modified.getTime() : undefined,
-                connectionId: connection.id,
-                connectionName: connection.host.name,
-              }));
-
-              diagLog('search', 'server-result', { server: displayName, count: mapped.length, indexNote });
-              activityService.completeActivity(activityId, `${mapped.length} results${indexNote}`);
-
-              serverResults.set(server.id, (serverResults.get(server.id) || 0) + mapped.length);
-              return mapped;
-            } catch (error) {
-              infoLog('search', 'server-failed', { server: displayName, errorMessage: (error as Error).message });
-              activityService.failActivity(activityId, (error as Error).message);
-              failedScopes.push(`${displayName}: ${(error as Error).message}`);
-              return [];
+            diagLog('search', 'server-result', { server: label, count: results.length, note });
+            activityService.completeActivity(activityId, `${results.length} results${note}`);
+            if (results.length > 0) this.autoConnectedIds.delete(server.id);
+            unique = results.filter((r) => {
+              const key = `${r.connectionId}:${r.path}:${r.line || 0}`;
+              if (globalSeen.has(key)) return false;
+              globalSeen.add(key);
+              return true;
+            });
+            maybeAbortOnLimit();
+          } catch (error) {
+            if (signal.aborted) {
+              stopActivity(activityId);
+              return;
             }
-          })();
-
-          return { serverId: server.id, displayName, activityId, promise: searchPromise };
+            const reason = (error as Error).message;
+            infoLog('search', 'server-failed', { server: label, errorMessage: reason });
+            activityService.failActivity(activityId, reason);
+            if (reason.startsWith('This regular expression')) {
+              regexRefusedBy.add(server.id);
+              addFailure(labelOf(server), reason);
+            } else {
+              addFailure(label, reason);
+            }
+          }
+          completedCount++;
+          await postBatch(unique, isDone());
         };
+
+        const partPromises: Promise<void>[] = [];
 
         for (const server of checkedServers) {
           const connection = connectionMap.get(server.id);
           if (!connection) continue; // failed to connect
-          // Backstop: remote search needs find/grep over a shell. FTP scopes are
-          // already excluded at entry, but never call searchFiles on one.
-          if (!hasCapability(connection, 'supportsSearch')) continue;
-
-          // Filter out redundant child paths (already covered by parent)
-          // Default to / if no paths specified (user checked server without adding paths)
-          const activePaths = server.searchPaths.length > 0
-            ? server.searchPaths.filter((sp) => !sp.redundantOf)
-            : [{ path: '/' }];
+          const activePaths = foldersMap.get(server.id) ?? [];
 
           // Per-server worker count (override or global default)
           const parallelProcesses = server.maxSearchProcesses ?? globalParallelProcesses;
 
           for (const sp of activePaths) {
             if (signal.aborted) break;
+            const label = `${labelOf(server)}: ${sp.path}`;
+            const excludePattern = excludesFor(sp.path, labelOf(server));
+            const indexed = !!useIndex && !!findFiles && !sp.isFile;
 
             // File-level worker pool: list entries per directory level, batch files to workers
-            if (parallelProcesses > 1 && !sp.isFile) {
+            if (parallelProcesses > 1 && !sp.isFile && !indexed) {
               // 32KB batch limit — safe across all server OS variants (Linux, macOS, FreeBSD, Solaris, AIX)
               const MAX_BATCH_BYTES = 32_000;
-              // Pass glob patterns to listEntries (supports comma-separated, but not brace expansion)
-              const listEntriesPattern = (includePattern && !/[{]/.test(includePattern))
+              // listEntries sees one folder only: it gets plain name patterns. pathFilter
+              // decides, from the path below the start folder.
+              const listEntriesPattern = (includePattern && !/[{/]/.test(includePattern))
                 ? includePattern : undefined;
+              const pathFilter = createPathFilter(includePattern, excludePattern);
+              const relativeStart = sp.path === '/' ? 1 : sp.path.length + 1;
 
               const poolPromise = (async () => {
                 const workQueue: Array<{ type: 'dir'; path: string } | { type: 'files'; filePaths: string[] }> = [];
@@ -1115,7 +1235,7 @@ export class SearchPanel {
                 let desiredWorkerCount = parallelProcesses;
                 let activeWorkerCount = 0;
                 const allWorkerPromises: Promise<void>[] = [];
-                const poolKey = `${server.id}:${sp.path}`;
+                const poolKey = JSON.stringify([searchId, server.id, sp.path]);
 
                 // Safe done check: only true when ALL work is complete (no pending dir listings, queue fully consumed)
                 const isDone = () => completedCount >= totalCount && pendingDirListings === 0 && workIndex >= workQueue.length;
@@ -1123,12 +1243,12 @@ export class SearchPanel {
                 const runWorker = async (): Promise<void> => {
                   activeWorkerCount++;
                   try {
-                  while (!signal.aborted && globalSeen.size < maxResults) {
+                  while (!signal.aborted && globalSeen.size < maxResults && !regexRefusedBy.has(server.id)) {
                     // Graceful shrink: if more workers than desired, exit (keep at least 1)
                     if (activeWorkerCount > desiredWorkerCount && activeWorkerCount > 1) return;
                     // Wait for in-flight dir listings before exiting — they may push new items
                     while (workIndex >= workQueue.length) {
-                      if (pendingDirListings === 0) return; // truly done — all dirs explored
+                      if (signal.aborted || pendingDirListings === 0) return; // truly done — all dirs explored
                       await new Promise(r => setTimeout(r, 50));
                     }
                     const item = workQueue[workIndex++];
@@ -1139,13 +1259,23 @@ export class SearchPanel {
                       try {
                         const entries = await connection.listEntries(item.path, listEntriesPattern);
                         if (signal.aborted) return;
+                        for (const u of entries.unreadable ?? []) {
+                          if (u === item.path || !pathFilter.excludes(u.slice(relativeStart))) skippedOn(labelOf(server)).unreadable.add(u);
+                        }
+                        if (entries.missing?.length && item.path === sp.path) skippedOn(labelOf(server)).missing.add(item.path);
+                        const files = entries.files.filter((f) => {
+                          const relative = f.slice(relativeStart);
+                          return pathFilter.includes(relative) && !pathFilter.excludes(relative);
+                        });
+                        const dirs = entries.dirs.filter((d) => !pathFilter.excludes(d.slice(relativeStart)));
 
                         // Batch files by byte size for cross-OS safety
                         const batches: string[][] = [];
                         let currentBatch: string[] = [];
                         let currentBytes = 0;
-                        for (const file of entries.files) {
-                          const fileBytes = file.length + 3; // +3 for quoting and space
+                        for (const file of files) {
+                          // As in the command: quoted for sh, then again for the login shell
+                          const fileBytes = Buffer.byteLength(quoteForAnyShell(`'${escapeForSingleQuotes(file)}'`));
                           if (currentBytes + fileBytes > MAX_BATCH_BYTES && currentBatch.length > 0) {
                             batches.push(currentBatch);
                             currentBatch = [];
@@ -1160,12 +1290,12 @@ export class SearchPanel {
                         for (const batch of batches) {
                           workQueue.push({ type: 'files', filePaths: batch });
                         }
-                        for (const dir of entries.dirs) {
+                        for (const dir of dirs) {
                           workQueue.push({ type: 'dir', path: dir });
                         }
 
                         // Update totalCount: add new items (file batches + subdirs) discovered by this dir
-                        const newItems = batches.length + entries.dirs.length;
+                        const newItems = batches.length + dirs.length;
                         totalCount += newItems;
 
                         // Ramp up workers as queue grows (initial queue may be small).
@@ -1176,120 +1306,26 @@ export class SearchPanel {
                           this.totalActiveSearchWorkers() < SearchPanel.MAX_GLOBAL_SEARCH_WORKERS &&
                           workQueue.length > workIndex
                         ) {
-                          addWorker();
+                          if (!addWorker()) break;
                         }
 
                         // Dir listing done — decrement pending BEFORE done check
                         pendingDirListings--;
                         completedCount++;
-                        if (!this.activeSearches.has(searchId)) return;
-                        this.postMessage({
-                          type: 'searchBatch', searchId, results: [],
-                          totalResults: globalSeen.size, completedCount: completedCount, totalCount: totalCount,
-                          hitLimit: false, limit: maxResults,
-                          done: isDone(),
-                        });
+                        await postBatch([], isDone());
                       } catch {
-                        // listEntries failed — fallback to recursive grep on this dir
+                        // listEntries failed — fallback to recursive grep on this dir, with the
+                        // patterns as they are written: for the start folder.
                         pendingDirListings--;
-                        const actId = activityService.startActivity(
-                          'search', connection.id, connection.host.name,
-                          `${findFiles ? 'Find' : 'Search'}: "${query.substring(0, 30)}${query.length > 30 ? '...' : ''}"`,
-                          { detail: `in ${item.path} (fallback)`, cancellable: true, onCancel: () => { abortController.abort(); } }
-                        );
-                        searchActivityIds.push(actId);
-                        try {
-                          const results = await connection.searchFiles(item.path, query, {
-                            searchContent: !findFiles, caseSensitive, regex, wholeWord: !!wholeWord,
-                            filePattern: includePattern || '*',
-                            excludePattern: effectiveExcludePattern || undefined,
-                            maxResults, signal, nativeTools,
-                          });
-                          if (signal.aborted) { activityService.cancelActivity(actId); return; }
-                          const mapped = results.map((r) => ({
-                            ...r, modified: r.modified ? r.modified.getTime() : undefined,
-                            connectionId: connection.id, connectionName: connection.host.name,
-                          }));
-                          activityService.completeActivity(actId, `${mapped.length} results`);
-                          serverResults.set(server.id, (serverResults.get(server.id) || 0) + mapped.length);
-                          const unique = mapped.filter((r) => {
-                            const key = `${r.connectionId}:${r.path}:${r.line || 0}`;
-                            if (globalSeen.has(key)) return false;
-                            globalSeen.add(key);
-                            return true;
-                          });
-                          maybeAbortOnLimit();
-                          completedCount++;
-                          if (!this.activeSearches.has(searchId)) return;
-                          await this.postSearchBatchChunked({
-                            searchId, results: unique,
-                            totalResults: globalSeen.size, completedCount, totalCount,
-                            hitLimit: globalSeen.size >= maxResults, limit: maxResults,
-                            done: isDone(),
-                          });
-                        } catch (error) {
-                          activityService.failActivity(actId, (error as Error).message);
-                          failedScopes.push(`${server.hostConfig.name}: ${(error as Error).message}`);
-                          completedCount++;
-                          if (!this.activeSearches.has(searchId)) return;
-                          this.postMessage({
-                            type: 'searchBatch', searchId, results: [],
-                            totalResults: globalSeen.size, completedCount: completedCount, totalCount: totalCount,
-                            hitLimit: false, limit: maxResults,
-                            done: isDone(),
-                          });
-                        }
+                        await searchPart(server, label, connection, `in ${item.path} (fallback)`, async () => ({
+                          results: await runSearchFiles(connection, labelOf(server), item.path, includePattern, excludePattern, sp.path),
+                        }), isDone);
                       }
                     } else if (item.type === 'files') {
-                      // SEARCH: grep this batch of files
-                      const actId = activityService.startActivity(
-                        'search', connection.id, connection.host.name,
-                        `${findFiles ? 'Find' : 'Search'}: "${query.substring(0, 30)}${query.length > 30 ? '...' : ''}"`,
-                        { detail: `${item.filePaths.length} files`, cancellable: true,
-                          onCancel: () => { abortController.abort(); } }
-                      );
-                      searchActivityIds.push(actId);
-                      try {
-                        const results = await connection.searchFiles(item.filePaths, query, {
-                          searchContent: !findFiles, caseSensitive, regex, wholeWord: !!wholeWord,
-                          filePattern: includePattern || '*',
-                          excludePattern: effectiveExcludePattern || undefined,
-                          maxResults, signal, nativeTools,
-                        });
-                        if (signal.aborted) { activityService.cancelActivity(actId); return; }
-                        const mapped = results.map((r) => ({
-                          ...r, modified: r.modified ? r.modified.getTime() : undefined,
-                          connectionId: connection.id, connectionName: connection.host.name,
-                        }));
-                        activityService.completeActivity(actId, `${mapped.length} results`);
-                        serverResults.set(server.id, (serverResults.get(server.id) || 0) + mapped.length);
-                        const unique = mapped.filter((r) => {
-                          const key = `${r.connectionId}:${r.path}:${r.line || 0}`;
-                          if (globalSeen.has(key)) return false;
-                          globalSeen.add(key);
-                          return true;
-                        });
-                        maybeAbortOnLimit();
-                        completedCount++;
-                        if (!this.activeSearches.has(searchId)) return;
-                        await this.postSearchBatchChunked({
-                          searchId, results: unique,
-                          totalResults: globalSeen.size, completedCount, totalCount,
-                          hitLimit: globalSeen.size >= maxResults, limit: maxResults,
-                          done: isDone(),
-                        });
-                      } catch (error) {
-                        activityService.failActivity(actId, (error as Error).message);
-                        failedScopes.push(`${server.hostConfig.name}: ${(error as Error).message}`);
-                        completedCount++;
-                        if (!this.activeSearches.has(searchId)) return;
-                        this.postMessage({
-                          type: 'searchBatch', searchId, results: [],
-                          totalResults: globalSeen.size, completedCount: completedCount, totalCount: totalCount,
-                          hitLimit: false, limit: maxResults,
-                          done: isDone(),
-                        });
-                      }
+                      // SEARCH: grep this batch of files, which pathFilter already checked
+                      await searchPart(server, label, connection, `${item.filePaths.length} files`, async () => ({
+                        results: await runSearchFiles(connection, labelOf(server), item.filePaths, '', ''),
+                      }), isDone);
                     }
                   }
                   } finally {
@@ -1300,8 +1336,9 @@ export class SearchPanel {
                 // Register pool controller for dynamic worker adjustment
                 let fullDesiredCount = parallelProcesses;
                 const addWorker = () => {
-                  const p = runWorker();
-                  allWorkerPromises.push(p);
+                  const before = activeWorkerCount;
+                  allWorkerPromises.push(runWorker());
+                  return activeWorkerCount > before; // a worker without work ends at once
                 };
                 this.activeWorkerPools.set(poolKey, {
                   get desiredWorkerCount() { return desiredWorkerCount; },
@@ -1332,81 +1369,61 @@ export class SearchPanel {
                 this._updateSearchPriority?.();
               })();
 
-              workerPoolPromises.push(poolPromise);
+              partPromises.push(poolPromise);
               continue; // skip single-path fallthrough
             }
 
             // Single search (no parallel split or fallback)
-            searchTasks.push(createSearchTask(server, connection, sp.path, sp.path));
+            totalCount++;
+            partPromises.push(searchPart(server, label, connection, `in ${sp.path}`, async () => {
+              let note = '';
+              // Opt-in indexed filename search. Precedence:
+              // (1) client snapshot (instant, 0 round-trips, any server) →
+              // (2) server plocate/locate → (3) live find. Falls through on miss.
+              if (indexed) {
+                const snap = FilenameIndexService.getInstance()
+                  .search(connection, sp.path, query, caseSensitive, limit, includePattern, excludePattern);
+                if (snap) {
+                  return {
+                    results: toWebviewResults(connection, snap.results),
+                    note: ` [client index, ${formatIndexAge(Date.now() - snap.timestamp)}]`,
+                  };
+                }
+                const fromServer = await connection.searchIndexed(sp.path, query, {
+                  caseSensitive, filePattern: includePattern, excludePattern, maxResults: limit, signal,
+                });
+                if (signal.aborted) return { results: [] };
+                if (fromServer) {
+                  const age = fromServer.dbMTimeMs ? formatIndexAge(Date.now() - fromServer.dbMTimeMs) : 'unknown age';
+                  return { results: toWebviewResults(connection, fromServer.results), note: ` [${fromServer.tool} index, ${age}]` };
+                }
+                note = ' [no file index — used live find]';
+              }
+              return { results: await runSearchFiles(connection, labelOf(server), sp.path, includePattern, excludePattern), note };
+            }, () => completedCount >= totalCount));
           }
         }
 
-        totalCount += searchTasks.length;
+        await Promise.all(partPromises);
 
-        // Wrap each task with .then() that sends progressive searchBatch messages
-        const wrappedPromises = searchTasks.map((task) =>
-          task.promise.then((batchResults) => {
-            if (signal.aborted || !this.activeSearches.has(searchId)) return [];
-            // Deduplicate against global set
-            const unique = batchResults.filter((r) => {
-              const key = `${r.connectionId}:${r.path}:${r.line || 0}`;
-              if (globalSeen.has(key)) return false;
-              globalSeen.add(key);
-              return true;
-            });
-            maybeAbortOnLimit();
-            completedCount++;
-            this.postMessage({
-              type: 'searchBatch',
-              searchId,
-              results: unique,
-              totalResults: globalSeen.size,
-              completedCount: completedCount,
-              totalCount: totalCount,
-              hitLimit: globalSeen.size >= maxResults,
-              limit: maxResults,
-              done: completedCount >= totalCount,
-            });
-            return unique;
-          }).catch(() => {
-            if (signal.aborted || !this.activeSearches.has(searchId)) return [] as WebviewSearchResult[];
-            completedCount++;
-            this.postMessage({
-              type: 'searchBatch',
-              searchId,
-              results: [],
-              totalResults: globalSeen.size,
-              completedCount: completedCount,
-              totalCount: totalCount,
-              hitLimit: false,
-              limit: maxResults,
-              done: completedCount >= totalCount,
-            });
-            return [] as WebviewSearchResult[];
-          })
-        );
-
-        await Promise.all([...wrappedPromises, ...workerPoolPromises]);
-
-        infoLog('search', 'complete', { totalResults: globalSeen.size, failedScopes: failedScopes.length });
-
-        if (failedScopes.length > 0) {
-          vscode.window.showWarningMessage(
-            `Search failed for ${failedScopes.length} scope(s): ${failedScopes.join('; ')}`
-          );
+        // The limit, a refused expression or a failed connection end a search early
+        if (!doneSent) await postBatch([], true);
+        if (this.activeSearches.has(searchId)) {
+          postNotices();
+          showFailures();
         }
+        infoLog('search', 'complete', { totalResults: globalSeen.size, failedScopes: failures.length });
       } else {
         // === Legacy searchScopes-based search ===
-        infoLog('search', 'legacy/begin', { query: query.slice(0, 80), scopes: this.searchScopes.length });
+        infoLog('search', 'legacy/begin', { query: query.slice(0, 80), scopes: legacyScopes.length });
 
         const uniqueScopes = new Map<string, SearchScope>();
-        for (const scope of this.searchScopes) {
+        for (const scope of legacyScopes) {
           if (!uniqueScopes.has(scope.id)) {
             uniqueScopes.set(scope.id, scope);
           }
         }
 
-        const failedScopes: string[] = [];
         const searchPromises = Array.from(uniqueScopes.values()).map(async (scope) => {
           if (signal.aborted) return [];
 
@@ -1424,43 +1441,17 @@ export class SearchPanel {
             return [];
           }
 
-          const activityId = activityService.startActivity(
-            'search',
-            connection.id,
-            connection.host.name,
-            `Search: "${query.substring(0, 30)}${query.length > 30 ? '...' : ''}"`,
-            {
-              detail: `in ${scope.path}`,
-              cancellable: true,
-              onCancel: () => { abortController.abort(); },
-            }
-          );
-          searchActivityIds.push(activityId);
+          const activityId = startSearchActivity(connection, `in ${scope.path}`);
 
           try {
-            const results = await connection.searchFiles(scope.path, query, {
-              searchContent: !findFiles,
-              caseSensitive,
-              regex,
-              wholeWord: !!wholeWord,
-              filePattern: includePattern || '*',
-              excludePattern: effectiveExcludePattern || undefined,
-              maxResults,
-              signal,
-              nativeTools,
-            });
+            const folder = await resolveFolder(connection, scope.path);
+            const mappedResults = await runSearchFiles(
+              connection, connection.host.name, folder, includePattern, excludesFor(folder, connection.host.name));
 
             if (signal.aborted) {
               activityService.cancelActivity(activityId);
               return [];
             }
-
-            const mappedResults = results.map((r) => ({
-              ...r,
-              modified: r.modified ? r.modified.getTime() : undefined,
-              connectionId: connection.id,
-              connectionName: connection.host.name,
-            }));
 
             diagLog('search', 'legacy/scope-result', { scope: scope.displayName, count: mappedResults.length });
             activityService.completeActivity(activityId, `${mappedResults.length} results`);
@@ -1468,13 +1459,13 @@ export class SearchPanel {
           } catch (error) {
             infoLog('search', 'legacy/scope-failed', { scope: scope.displayName, errorMessage: (error as Error).message });
             activityService.failActivity(activityId, (error as Error).message);
-            failedScopes.push(`${scope.displayName}: ${(error as Error).message}`);
+            if (!signal.aborted) addFailure(scope.displayName, (error as Error).message);
             return [];
           }
         });
 
         const allResults = (await Promise.all(searchPromises)).flat();
-        infoLog('search', 'legacy/complete', { totalResults: allResults.length, failedScopes: failedScopes.length });
+        infoLog('search', 'legacy/complete', { totalResults: allResults.length, failedScopes: failures.length });
 
         if (signal.aborted) return;
 
@@ -1489,55 +1480,50 @@ export class SearchPanel {
         const hitLimit = uniqueResults.length >= maxResults;
 
         const scopeServerMap = new Map<string, string>();
-        for (const scope of this.searchScopes) {
+        for (const scope of legacyScopes) {
           scopeServerMap.set(scope.connection.id, scope.connection.host.name);
         }
         const scopeServers = Array.from(scopeServerMap.entries()).map(([id, name]) => ({ id, name }));
 
-        this.postMessage({ type: 'results', results: uniqueResults, query, hitLimit, limit: maxResults, scopeServers, searchId });
-
-        if (failedScopes.length > 0) {
-          vscode.window.showWarningMessage(
-            `Search failed for ${failedScopes.length} scope(s): ${failedScopes.join('; ')}`
-          );
-        }
+        this.postMessage({ type: 'results', results: uniqueResults, query, hitLimit, limit, scopeServers, searchId });
+        postNotices();
+        showFailures();
       }
     } catch (error) {
       if (!signal.aborted) {
-        this.postMessage({ type: 'error', message: (error as Error).message });
+        this.postMessage({ type: 'error', message: (error as Error).message, searchId });
       }
       for (const id of searchActivityIds) {
         activityService.failActivity(id, 'Search error');
       }
     } finally {
+      this.activeSearches.delete(searchId);
+      // Clean up THIS search's pools (not other concurrent searches')
+      this.removePools(searchId);
+
       // Clean up auto-connected servers with no results
-      for (const connId of autoConnectedIds) {
-        const hadResults = (serverResults.get(connId) || 0) > 0;
-        if (!hadResults) {
+      for (const server of checkedServers) {
+        if (!this.autoConnectedIds.has(server.id) || this.isServerInUse(server.id)) continue;
+        this.autoConnectedIds.delete(server.id);
+        diagLog('search', 'auto-disconnect', { connectionId: server.id, reason: 'no-results' });
+        const closing = (async () => {
           try {
-            diagLog('search', 'auto-disconnect', { connectionId: connId, reason: 'no-results' });
-            await this.autoDisconnectCallback?.(connId);
-            // Update server state
-            const server = this.serverList.find((s) => s.id === connId);
-            if (server) {
-              server.connected = false;
-              server.status = undefined;
+            await this.autoDisconnectCallback?.(server.id);
+            // Update server state (the list may have been replaced since the search began)
+            const current = this.serverList.find((s) => s.id === server.id);
+            if (current) {
+              current.connected = false;
+              current.status = undefined;
             }
           } catch (e) {
-            infoLog('search', 'auto-disconnect/failed', { connectionId: connId, error: String(e) });
+            infoLog('search', 'auto-disconnect/failed', { connectionId: server.id, error: String(e) });
+          } finally {
+            this.autoDisconnects.delete(server.id);
           }
-        }
+        })();
+        this.autoDisconnects.set(server.id, closing);
+        await closing;
       }
-
-      // Clean up THIS search's pools (not other concurrent searches')
-      for (const [key, sid] of [...this.searchPoolMap]) {
-        if (sid === searchId) {
-          this.activeWorkerPools.delete(key);
-          this.poolConnectionMap.delete(key);
-          this.searchPoolMap.delete(key);
-        }
-      }
-      this.activeSearches.delete(searchId);
 
       // Recalculate priority for remaining searches
       this._updateSearchPriority?.();
@@ -1549,8 +1535,8 @@ export class SearchPanel {
           this.priorityThrottleDisposable = null;
           this._updateSearchPriority = null;
         }
-        this.sendState();
       }
+      this.sendState();
     }
   }
 
@@ -1583,6 +1569,7 @@ export class SearchPanel {
       for (const sp of server.searchPaths) {
         for (const other of server.searchPaths) {
           if (other === sp) continue;
+          if (other.path === '/' && isSystemFolder(sp.path)) continue; // "/" leaves these out
           if (sp.path === other.path || SearchPanel.isChildPath(sp.path, other.path)) {
             sp.redundantOf = other.path;
             break;

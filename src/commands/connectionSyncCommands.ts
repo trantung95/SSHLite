@@ -9,11 +9,98 @@ import { GoogleDriveSyncService } from '../services/GoogleDriveSyncService';
 import { HostService, effectiveHostPort } from '../services/HostService';
 import { CredentialService } from '../services/CredentialService';
 import { ConnectionImportPanel, ImportSide, ImportDiffRow } from '../webviews/ConnectionImportPanel';
+import { buildHostId, parseHostId } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
 
 /** Stable connection id used for conflict detection and credential keying. */
-function hostId(h: { host: string; port?: number; username: string; connectionType?: 'ssh' | 'ftp' }): string {
-  return `${h.host}:${effectiveHostPort(h)}:${h.username}`;
+function hostId(h: { host: string; port?: number; username?: string; connectionType?: 'ssh' | 'ftp' }): string {
+  return buildHostId({ ...h, port: effectiveHostPort(h) });
+}
+
+/** `user@host:port`, or `host:port` for a server without accounts. */
+function addressOf(h: { host: string; port?: number; username?: string; connectionType?: 'ssh' | 'ftp' }): string {
+  return `${h.username ? `${h.username}@` : ''}${h.host}:${effectiveHostPort(h)}`;
+}
+
+/** Read a text file as Windows editors may save it: UTF-8 or UTF-16, with a byte order mark. */
+function decodeText(bytes: Uint8Array): string {
+  const encoding =
+    bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+  return new TextDecoder(encoding).decode(bytes);
+}
+
+type Row = Record<string, unknown>;
+const isRow = (value: unknown): value is Row => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isText = (value: unknown): boolean => typeof value === 'string' && value.trim() !== '';
+const isOptional = (value: unknown, type: 'string' | 'boolean'): boolean =>
+  value === undefined || value === null || typeof value === type;
+
+/** What is wrong with a connection from an import file, or undefined when it can be imported. */
+function hostProblem(h: unknown): string | undefined {
+  if (!isRow(h)) return 'is not a connection';
+  if (!isText(h.name)) return 'needs a name';
+  if (!isText(h.host)) return 'needs a host';
+  if (!isText(h.username) && !(h.isEndpoint === true && !h.username)) return 'needs a username';
+  if (h.port !== undefined && !(Number.isInteger(h.port) && (h.port as number) >= 1 && (h.port as number) <= 65535)) {
+    return 'has a wrong port (it must be a number from 1 to 65535)';
+  }
+  if (h.connectionType !== undefined && h.connectionType !== 'ssh' && h.connectionType !== 'ftp') {
+    return 'has an unknown connection type (it must be ssh or ftp)';
+  }
+  const badField =
+    ['privateKeyPath', 'tabLabel'].find((field) => !isOptional(h[field], 'string')) ??
+    ['isEndpoint', 'secure', 'anonymous'].find((field) => !isOptional(h[field], 'boolean'));
+  return badField && `has a wrong value for ${badField}`;
+}
+
+function isValidCredential(c: unknown): boolean {
+  return (
+    isRow(c) &&
+    isText(c.label) &&
+    (c.type === 'password' || c.type === 'privateKey') &&
+    isOptional(c.id, 'string') &&
+    isOptional(c.privateKeyPath, 'string') &&
+    (c.pinnedFolders === undefined ||
+      (Array.isArray(c.pinnedFolders) &&
+        c.pinnedFolders.every((p) => isRow(p) && isText(p.name) && isText(p.remotePath) && isOptional(p.id, 'string'))))
+  );
+}
+
+/** Keep the good rows of an import file and describe each bad one. */
+function splitImport(payload: ConnectionsExport): { good: ConnectionsExport; problems: string[] } {
+  const problems: string[] = [];
+  const badIds = new Set<string>();
+  const hosts = payload.hosts.filter((h, i) => {
+    const problem = hostProblem(h);
+    if (problem) {
+      const name = isRow(h) && isText(h.name) ? ` "${h.name}"` : '';
+      problems.push(`connection ${i + 1}${name} ${problem}`);
+      if (isRow(h)) {
+        badIds.add(hostId(h));
+      }
+    }
+    return !problem;
+  });
+  hosts.forEach((h) => badIds.delete(hostId(h)));
+
+  const credentials: ConnectionsExport['credentials'] = {};
+  for (const [id, creds] of Object.entries(payload.credentials || {})) {
+    if (badIds.has(id)) {
+      continue; // already named with its connection
+    }
+    if (!Array.isArray(creds) || Number.isNaN(parseHostId(id).port)) {
+      problems.push(`the credentials of "${id}" cannot be read`);
+      continue;
+    }
+    const valid = creds.filter(isValidCredential);
+    if (valid.length < creds.length) {
+      problems.push(`${creds.length - valid.length} credential(s) of "${id}" cannot be read`);
+    }
+    if (valid.length > 0) {
+      credentials[id] = valid;
+    }
+  }
+  return { good: { ...payload, hosts, credentials }, problems };
 }
 
 /**
@@ -92,7 +179,7 @@ async function importConnections(): Promise<void> {
   let payload;
   try {
     const bytes = await vscode.workspace.fs.readFile(uri);
-    payload = portability.parseAndValidate(Buffer.from(bytes).toString('utf8'));
+    payload = portability.parseAndValidate(decodeText(bytes));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     infoLog('connection-sync', 'import-invalid', { message });
@@ -112,7 +199,7 @@ function existingSides(): Map<string, ImportSide> {
     const creds = credSvc.listCredentials(h.id);
     map.set(h.id, {
       name: h.name,
-      detail: `${h.username}@${h.host}:${h.port}`,
+      detail: addressOf(h),
       keyPath: h.privateKeyPath,
       credentialCount: creds.length,
       pinnedCount: creds.reduce((n, c) => n + (c.pinnedFolders?.length || 0), 0),
@@ -142,10 +229,22 @@ function filterPayload(payload: ConnectionsExport, chosen: Set<string>): Connect
  */
 async function applyImportFlow(
   portability: ConnectionPortabilityService,
-  payload: ConnectionsExport,
+  received: ConnectionsExport,
   source: 'import' | 'pull',
   sourceLabel: string
 ): Promise<boolean> {
+  const { good: payload, problems } = splitImport(received);
+  if (problems.length > 0) {
+    infoLog('connection-sync', `${source}-rows-skipped`, { count: problems.length, problems: problems.join('; ') });
+    const nothingLeft = payload.hosts.length === 0 && Object.keys(payload.credentials).length === 0;
+    const shown = problems.slice(0, 10).join('; ') + (problems.length > 10 ? `; and ${problems.length - 10} more` : '');
+    if (nothingLeft) {
+      vscode.window.showErrorMessage(`SSH Lite imported nothing from ${sourceLabel}: ${shown}.`);
+      return false;
+    }
+    vscode.window.showWarningMessage(`SSH Lite skipped part of ${sourceLabel}: ${shown}. The rest can be imported.`);
+  }
+
   const existing = existingSides();
   const hasConflict = payload.hosts.some((h) => existing.has(hostId(h)));
 
@@ -158,7 +257,7 @@ async function applyImportFlow(
         id,
         incoming: {
           name: h.name,
-          detail: `${h.username}@${h.host}:${effectiveHostPort(h)}`,
+          detail: addressOf(h),
           keyPath: h.privateKeyPath,
           credentialCount: creds.length,
           pinnedCount: creds.reduce((n, c) => n + (c.pinnedFolders?.length || 0), 0),

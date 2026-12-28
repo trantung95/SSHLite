@@ -1,4 +1,4 @@
-import { expandAllInViews, expandFirstLevelInViews, ExpandableTreeView } from './treeExpand';
+import { collapseViews, expandAllInViews, expandFirstLevelInViews, ExpandableTreeView } from './treeExpand';
 
 function makeView(topItems: unknown[] | Error) {
   const reveal = jest.fn().mockResolvedValue(undefined);
@@ -74,5 +74,16 @@ describe('expandFirstLevelInViews', () => {
     const getChildren = jest.fn().mockResolvedValue(['bad', 'good']);
     await expandFirstLevelInViews([{ view: { reveal } as any, provider: { getChildren } }]);
     expect(reveal).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('collapseViews (R10)', () => {
+  it('collapses each view by its own command and goes on when one is missing', async () => {
+    const execute = jest.fn().mockRejectedValueOnce(new Error('command not found')).mockResolvedValue(undefined);
+    await collapseViews(['a', 'b'], execute);
+    expect(execute.mock.calls).toEqual([
+      ['workbench.actions.treeView.a.collapseAll'],
+      ['workbench.actions.treeView.b.collapseAll'],
+    ]);
   });
 });

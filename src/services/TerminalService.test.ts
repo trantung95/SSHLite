@@ -13,7 +13,8 @@
 
 import { EventEmitter } from 'events';
 import * as vscode from 'vscode';
-import { TerminalService } from './TerminalService';
+import { TerminalService, cdCommand } from './TerminalService';
+import { quoteForAnyShell } from '../utils/remoteShell';
 
 function resetService(): TerminalService {
   (TerminalService as any)._instance = undefined;
@@ -85,6 +86,67 @@ describe('TerminalService', () => {
       const prodId = '10.0.0.1:22:admin-1';
       const customPortId = '10.0.0.1:2222:admin-1';
       expect(prodId).not.toBe(customPortId);
+    });
+  });
+
+  describe('closeTerminalsForConnection', () => {
+    it('leaves the terminals of an account whose name starts the same', async () => {
+      const disposed: string[] = [];
+      const open = async (id: string) => {
+        (vscode.window.createTerminal as jest.Mock).mockReturnValueOnce({ show: jest.fn(), dispose: () => disposed.push(id) });
+        await service.createTerminal({ id, host: { name: id }, shell: jest.fn().mockResolvedValue(new EventEmitter()) } as any);
+      };
+      await open('10.0.0.1:22:web');
+      await open('10.0.0.1:22:web2');
+
+      expect(service.getTerminalCount('10.0.0.1:22:web')).toBe(1);
+      service.closeTerminalsForConnection('10.0.0.1:22:web');
+
+      expect(disposed).toEqual(['10.0.0.1:22:web']);
+      expect(service.getTerminalCount('10.0.0.1:22:web2')).toBe(1);
+    });
+  });
+
+  describe('cdCommand', () => {
+    it.each([
+      ['/srv/plain dir', "cd '/srv/plain dir'"],
+      ['/srv/$(touch x)`id`"', "cd '/srv/$(touch x)`id`\"'"],
+      ["/srv/it's", "cd '/srv/it'\\''s'"],
+      ['/srv/a\\b!', "cd '/srv/a'\\\\'b'\\!''"],
+      ['~', 'cd ~'],
+      ['~/my dir', "cd ~/'my dir'"],
+    ])('%j', (path, expected) => {
+      expect(cdCommand(path)).toBe(expected);
+    });
+
+    it('never types a control character', () => {
+      const command = cdCommand('/srv/a\nb\r\x03\t$x');
+      // eslint-disable-next-line no-control-regex
+      expect(command).not.toMatch(/[\x00-\x1f]/);
+      expect(command).toContain('/srv/a\\012b\\015\\003\\011\\044x.');
+    });
+
+    it('quoteForAnyShell keeps an empty value as one word', () => {
+      expect(quoteForAnyShell('')).toBe("''");
+    });
+  });
+
+  describe('output decoding', () => {
+    it('joins a character split over two packets', async () => {
+      let pty: any;
+      (vscode.window.createTerminal as jest.Mock).mockImplementationOnce((opts: { pty: unknown }) => {
+        pty = opts.pty;
+        return { show: jest.fn(), dispose: jest.fn() };
+      });
+      const shell: any = new EventEmitter();
+      shell.setWindow = jest.fn();
+      await service.createTerminal({ id: 'c1', host: { name: 'host' }, shell: jest.fn().mockResolvedValue(shell) } as any);
+      let out = '';
+      pty.onDidWrite((s: string) => { out += s; });
+      pty.open(undefined);
+      const bytes = Buffer.from('日é');
+      for (const b of bytes) shell.emit('data', Buffer.from([b]));
+      expect(out.endsWith('日é')).toBe(true);
     });
   });
 

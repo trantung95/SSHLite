@@ -22,7 +22,7 @@ var mockClosed = false;
 
 jest.mock('basic-ftp', () => ({
   Client: jest.fn().mockImplementation(() => ({
-    ftp: { verbose: false, get socket() { return { once: mockSocketOnce }; } },
+    ftp: { verbose: false, send: jest.fn(), get socket() { return { once: mockSocketOnce }; } },
     get closed() { return mockClosed; },
     access: mockAccess,
     pwd: mockPwd,
@@ -39,13 +39,18 @@ jest.mock('basic-ftp', () => ({
 }));
 
 var mockGetSecret = jest.fn();
+var mockForgetRejected = jest.fn();
+var mockListCredentials = jest.fn().mockReturnValue([]);
+var mockDeleteAll = jest.fn();
 jest.mock('../services/CredentialService', () => ({
   CredentialService: {
     getInstance: jest.fn().mockReturnValue({
       getCredentialSecret: (...a: unknown[]) => mockGetSecret(...a),
+      listCredentials: (...a: unknown[]) => mockListCredentials(...a),
       updateCredentialPassword: jest.fn(),
       setSessionCredential: jest.fn(),
-      deleteAll: jest.fn(),
+      deleteAll: (...a: unknown[]) => mockDeleteAll(...a),
+      forgetRejectedPassword: (...a: unknown[]) => mockForgetRejected(...a),
     }),
   },
 }));
@@ -115,6 +120,84 @@ describe('FTPConnection', () => {
       const conn = new FTPConnection(host({ anonymous: true }));
       await expect(conn.connect()).rejects.toBeInstanceOf(AuthenticationError);
       expect(conn.state).toBe(ConnectionState.Error);
+    });
+
+    /** The server refuses the login in answer to this command. */
+    const refuse530 = (command = 'PASS wrong', code = 530, text = 'Login incorrect'): void => {
+      mockAccess.mockImplementationOnce(async () => {
+        const { Client } = jest.requireMock('basic-ftp');
+        const client = Client.mock.results.at(-1).value;
+        client.ftp.send(command);
+        mockClose.mockImplementationOnce(() => client.ftp.send('QUIT')); // as basic-ftp does
+        throw Object.assign(new Error(`${code} ${text}`), { code });
+      });
+    };
+
+    describe('C4: a failed login never removes the account', () => {
+      const credential = { id: 'c1', label: 'Default', type: 'password' as const };
+      beforeEach(() => {
+        mockForgetRejected.mockReset().mockResolvedValue(true);
+        mockDeleteAll.mockReset();
+        mockGetSecret.mockResolvedValue('wrong');
+      });
+
+      it('drops only the rejected password of the credential that was used', async () => {
+        refuse530();
+        await expect(new FTPConnection(host(), credential).connect()).rejects.toThrow(/saved password for u@h was removed/);
+        expect(mockForgetRejected.mock.calls).toEqual([['h:21:u', 'wrong', 'c1']]);
+        expect(mockDeleteAll).not.toHaveBeenCalled();
+      });
+
+      it('keeps the password when the server refused the user name before seeing it', async () => {
+        refuse530('USER u');
+        const error = await new FTPConnection(host(), credential).connect().catch((e) => e);
+        expect(error).toBeInstanceOf(AuthenticationError);
+        expect(error.message).not.toContain('was removed');
+        expect(mockForgetRejected).not.toHaveBeenCalled();
+      });
+
+      it('keeps it in a background reconnect', async () => {
+        refuse530();
+        const conn = new FTPConnection(host(), credential);
+        conn.keepSavedPassword = true;
+        await expect(conn.connect()).rejects.toBeInstanceOf(AuthenticationError);
+        expect(mockForgetRejected).not.toHaveBeenCalled();
+        expect(mockDeleteAll).not.toHaveBeenCalled();
+      });
+
+      it.each([[430, 'Invalid username or password'], [535, 'Login authentication failed'], [421, 'Login incorrect.']])(
+        'takes the answer %i "%s" to the password for a rejected login', async (code, text) => {
+          refuse530('PASS wrong', code, text);
+          await expect(new FTPConnection(host(), credential).connect()).rejects.toBeInstanceOf(AuthenticationError);
+          expect(mockForgetRejected.mock.calls).toEqual([['h:21:u', 'wrong', 'c1']]);
+        });
+
+      it('does not take a 421 before the password for a rejected login', async () => {
+        refuse530('USER u', 421, 'Login incorrect.');
+        const error = await new FTPConnection(host(), credential).connect().catch((e) => e);
+        expect(error).not.toBeInstanceOf(AuthenticationError);
+        expect(mockForgetRejected).not.toHaveBeenCalled();
+      });
+
+      it('does not take another error for a rejected login because of a word in its text', async () => {
+        mockAccess.mockRejectedValueOnce(Object.assign(new Error('421 authentication server busy, password not checked'), { code: 421 }));
+        const error = await new FTPConnection(host(), credential).connect().catch((e) => e);
+        expect(error).not.toBeInstanceOf(AuthenticationError);
+        expect(mockForgetRejected).not.toHaveBeenCalled();
+        expect(mockDeleteAll).not.toHaveBeenCalled();
+      });
+
+      it('N5: Disconnect during the login cancels it and leaves the state Disconnected', async () => {
+        let refuse: (e: Error) => void = () => undefined;
+        mockAccess.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+        const conn = new FTPConnection(host(), credential);
+        const attempt = conn.connect().catch((e) => e);
+        await new Promise((r) => setImmediate(r));
+        await conn.disconnect();
+        refuse(new Error('User closed client during task'));
+        expect(await attempt).toMatchObject({ code: 'CANCELLED' });
+        expect(conn.state).toBe(ConnectionState.Disconnected);
+      });
     });
   });
 
@@ -293,6 +376,15 @@ describe('FTPConnection', () => {
       expect(conn.state).toBe(ConnectionState.Connected);
     });
 
+    it('uses the saved password when connecting from the server row, which passes no credential', async () => {
+      mockListCredentials.mockReturnValueOnce([{ id: 'k', type: 'privateKey', label: 'Key' }, cred()]);
+      mockGetSecret.mockResolvedValueOnce('saved-pw');
+      await new FTPConnection(host()).connect();
+      expect(mockGetSecret).toHaveBeenCalledWith('h:21:u', 'c1');
+      expect(window.showInputBox).not.toHaveBeenCalled();
+      expect(mockAccess).toHaveBeenCalledWith(expect.objectContaining({ password: 'saved-pw' }));
+    });
+
     it('prompts only when NO secret is stored (undefined)', async () => {
       mockGetSecret.mockResolvedValueOnce(undefined);
       (window.showInputBox as jest.Mock).mockResolvedValueOnce('typed-pw');
@@ -300,6 +392,24 @@ describe('FTPConnection', () => {
       await conn.connect();
       expect(window.showInputBox).toHaveBeenCalled();
       expect(mockAccess).toHaveBeenCalledWith(expect.objectContaining({ password: 'typed-pw' }));
+    });
+
+    it.each([['saved account', true], ['no account', false]])('Disconnect closes the open question, so the next login can ask (%s)', async (_n, saved) => {
+      mockGetSecret.mockResolvedValue(undefined);
+      (window.showInputBox as jest.Mock).mockImplementationOnce((_o, token) => new Promise((resolve) => {
+        token?.onCancellationRequested(() => resolve(undefined)); // else it stays open for ever
+      }));
+      const first = new FTPConnection(host(), saved ? cred() : undefined);
+      const ended = first.connect().catch((e) => e);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(window.showInputBox).toHaveBeenCalledTimes(1);
+      await first.disconnect();
+
+      (window.showInputBox as jest.Mock).mockResolvedValueOnce('typed-pw');
+      await new FTPConnection(host()).connect();
+      expect(mockAccess).toHaveBeenCalledTimes(1);
+      expect(mockAccess).toHaveBeenCalledWith(expect.objectContaining({ password: 'typed-pw' }));
+      expect(await ended).toMatchObject({ code: 'CANCELLED' });
     });
   });
 

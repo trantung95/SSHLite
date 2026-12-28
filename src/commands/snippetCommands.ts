@@ -2,10 +2,7 @@ import * as vscode from 'vscode';
 import { SSHConnection } from '../connection/SSHConnection';
 import { SnippetService } from '../services/SnippetService';
 import { ToolsContext, pickConnection } from './sshToolsCommands';
-
-async function runOnConnection(connection: SSHConnection, command: string): Promise<string> {
-  return connection.exec(command);
-}
+import { shCommand } from '../utils/remoteShell';
 
 export function registerSnippetCommands(ctx: ToolsContext): vscode.Disposable[] {
   const { log, logResult, outputChannel } = ctx;
@@ -27,13 +24,27 @@ export function registerSnippetCommands(ctx: ToolsContext): vscode.Disposable[] 
     if (!pick) { return; }
     log('runSnippet', pick.snip.name);
     try {
-      const out = await runOnConnection(connection, pick.snip.command);
+      // The built-in ones are written for sh; the user's own run in the account's shell.
+      const res = await connection.execWithExitCode(pick.snip.builtin ? shCommand(pick.snip.command) : pick.snip.command);
       outputChannel.appendLine('\n── ' + pick.snip.name + ' on ' + connection.host.name + ' ──');
       outputChannel.appendLine(pick.snip.command);
       outputChannel.appendLine('');
-      outputChannel.appendLine(out);
+      outputChannel.appendLine(res.stdout);
+      if (res.stderr.trim()) {
+        outputChannel.appendLine('[stderr]');
+        outputChannel.appendLine(res.stderr.trimEnd());
+      }
+      if (res.code !== 0) { outputChannel.appendLine('[exit code ' + res.code + ']'); }
       outputChannel.show(true);
-      logResult('runSnippet', true, pick.snip.name);
+      if (res.code !== 0) {
+        const detail = res.stderr.trim().split('\n')[0];
+        logResult('runSnippet', false, pick.snip.name + ': exit code ' + res.code);
+        vscode.window.showErrorMessage(
+          'Snippet "' + pick.snip.name + '" failed on ' + connection.host.name + ' (exit code ' + res.code + ')' + (detail ? ': ' + detail : '')
+        );
+      } else {
+        logResult('runSnippet', true, pick.snip.name);
+      }
     } catch (err) {
       logResult('runSnippet', false, (err as Error).message);
       vscode.window.showErrorMessage('Snippet failed: ' + (err as Error).message);
@@ -74,10 +85,16 @@ export function registerSnippetCommands(ctx: ToolsContext): vscode.Disposable[] 
       await SnippetService.getInstance().remove(pick.snip.id);
       vscode.window.setStatusBarMessage('$(trash) Snippet deleted', 2000);
     } else if (action === 'Rename') {
-      const newName = await vscode.window.showInputBox({ prompt: 'New name', value: pick.snip.name, ignoreFocusOut: true });
+      const newName = await vscode.window.showInputBox({
+        prompt: 'New name', value: pick.snip.name, ignoreFocusOut: true,
+        validateInput: (v) => (v && v.trim() ? null : 'Name is required'),
+      });
       if (newName) { await SnippetService.getInstance().rename(pick.snip.id, newName); }
     } else if (action === 'Edit Command') {
-      const newCmd = await vscode.window.showInputBox({ prompt: 'New command', value: pick.snip.command, ignoreFocusOut: true });
+      const newCmd = await vscode.window.showInputBox({
+        prompt: 'New command', value: pick.snip.command, ignoreFocusOut: true,
+        validateInput: (v) => (v && v.trim() ? null : 'Command is required'),
+      });
       if (newCmd) { await SnippetService.getInstance().update(pick.snip.id, newCmd); }
     }
   }));

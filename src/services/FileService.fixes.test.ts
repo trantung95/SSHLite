@@ -75,12 +75,13 @@ jest.mock('./CommandGuard', () => ({
   CommandGuard: { getInstance: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(''), upload: jest.fn().mockResolvedValue(undefined), download: jest.fn().mockResolvedValue(Buffer.from('')) }) },
 }));
 
+import * as fs from 'fs';
+import { createHash } from 'crypto';
 import * as vscode from 'vscode';
 import { FileService } from './FileService';
 
 const TS = '2026-01-19T12-30-45-123Z';
 const BK = '/tmp/.ssh-lite-backups';
-const MARK = '__SSHLITE_INDEX__';
 
 function resetFileService(): FileService {
   try { FileService.getInstance().dispose(); } catch { /* ignore */ }
@@ -105,46 +106,127 @@ describe('FileService fixes', () => {
   });
 
   describe('listServerBackups', () => {
-    it('single-quotes the glob so spaces, $(x) and single quotes stay literal', async () => {
-      await service.listServerBackups(mockConnection as any, "/d/my $(x) it's.js");
+    /** What the server prints for one backup folder: `ls -ln` lines, then the index. */
+    const folder = (dir: string, names: string[], index: string[] = []) => [
+      `SSHLITE_FOLDER ${dir}`,
+      ...names.map((n) => `-rw------- 1 1000 1000 1536 Jan 19 12:30 ./${n}`),
+      'SSHLITE_INDEX', ...index, '',
+    ].join('\n');
+
+    it('quotes the name pattern so spaces, $(x), quotes and pattern characters stay literal', async () => {
+      await service.listServerBackups(mockConnection as any, "/d/my $(x) it's [1]*.js");
       const cmd = mockExec.mock.calls[0][0] as string;
-      expect(cmd).toContain("ls -1t -- '/tmp/.ssh-lite-backups/my $(x) it'\\''s_'*'.js'");
+      expect(cmd).toContain(" 'my $(x) it'\\''s '\\\\'[1'\\\\']'\\\\'*_????-??-??T??-??-??-???Z.js'");
     });
 
-    it('keeps only exact base_<timestamp>ext names', async () => {
-      mockExec.mockResolvedValue([
-        `${BK}/app_${TS}.js`,
-        `${BK}/app_${TS}.js.map`,
-        `${BK}/app_${TS}.json`,
-        `${BK}/app_old_${TS}.js`,
-        `${BK}/app_x.js`,
-        MARK,
-        '',
-      ].join('\n'));
+    it('drops lines that are not backups', async () => {
+      mockExec.mockResolvedValue(folder(BK, [`app_${TS}.js`, 'app_x.js']) + 'total 8\n');
       const res = await service.listServerBackups(mockConnection as any, '/d/app.js');
       expect(res.map((r) => r.path)).toEqual([`${BK}/app_${TS}.js`]);
     });
 
-    it('drops backups the index assigns to a different directory, keeps unindexed ones', async () => {
-      const mine = `${BK}/app_${TS}.js`;
-      const other = `${BK}/app_2026-01-20T12-30-45-123Z.js`;
-      const unindexed = `${BK}/app_2026-01-21T12-30-45-123Z.js`;
-      mockExec.mockResolvedValue([
-        mine, other, unindexed,
-        MARK,
-        `/d1/app.js|${mine}`,
-        `/d2/app.js|${other}`,
-      ].join('\n'));
+    it('drops backups the index assigns to a different directory, keeps unindexed ones, newest first', async () => {
+      const mine = `app_${TS}.js`;
+      const other = 'app_2026-01-20T12-30-45-123Z.js';
+      const unindexed = 'app_2026-01-21T12-30-45-123Z.js';
+      mockExec.mockResolvedValue(folder(BK, [mine, other, unindexed], [`/d1/app.js|${BK}/${mine}`, `/d2/app.js|${BK}/${other}`]));
       const res = await service.listServerBackups(mockConnection as any, '/d1/app.js');
-      expect(res.map((r) => r.path)).toEqual([mine, unindexed]);
+      expect(res.map((r) => r.name)).toEqual([unindexed, mine]);
     });
 
-    it('emits the index marker and cat of the index file in the same exec', async () => {
-      await service.listServerBackups(mockConnection as any, '/d/a.txt');
+    it('reads the private folder and the shared one of earlier versions in one exec', async () => {
+      const name = `a|b  c_${TS}.txt`;
+      mockExec.mockResolvedValue(
+        folder(`${BK}-1000`, [name], [`/d/a|b  c.txt|${BK}-1000/${name}|-rwxr-x---`]) +
+        folder(BK, [`.env_${TS}`], [`/d/.env|${BK}/.env_${TS}`]));
+      const res = await service.listAllServerBackups(mockConnection as any);
       expect(mockExec).toHaveBeenCalledTimes(1);
-      const cmd = mockExec.mock.calls[0][0] as string;
-      expect(cmd).toContain(`echo '${MARK}'`);
-      expect(cmd).toContain(`cat '${BK}/.ssh-lite-index'`);
+      expect(res).toEqual([
+        expect.objectContaining({ path: `${BK}-1000/${name}`, size: 1536, originalPath: '/d/a|b  c.txt', mode: '750', isDirectory: false }),
+        expect.objectContaining({ path: `${BK}/.env_${TS}`, originalPath: '/d/.env', mode: undefined }),
+      ]);
+    });
+
+    it('understands ls lines of BusyBox and of file systems with extra permission marks', async () => {
+      mockExec.mockResolvedValue([
+        `SSHLITE_FOLDER ${BK}`,
+        `-rw-------    1 1000     1000            12 Dec 23 05:07 ./x_${TS}.txt`,
+        `-rw-------. 1 1000 1000 13 Dec 23  2025 ./y_${TS}.tar.gz`,
+        'SSHLITE_INDEX', ''].join('\n'));
+      const res = await service.listAllServerBackups(mockConnection as any);
+      expect(res.map((r) => [r.name, r.size, r.isDirectory])).toEqual([[`x_${TS}.txt`, 12, false], [`y_${TS}.tar.gz`, 13, true]]);
+    });
+  });
+
+  describe('clearServerBackups', () => {
+    it.each([
+      ['some are left', 'SSHLITE_CLEARED 3 2\n', '2 of 3 backup(s) could not be deleted'],
+      ['the server does not answer', '', 'did not confirm'],
+    ])('does not report success when %s', async (_what, reply, message) => {
+      mockExec.mockResolvedValue(reply);
+      await expect(service.clearServerBackups(mockConnection as any)).rejects.toThrow(message);
+    });
+
+    it('returns the number that is gone', async () => {
+      mockExec.mockResolvedValue('SSHLITE_CLEARED 3 0\n');
+      expect(await service.clearServerBackups(mockConnection as any)).toBe(3);
+    });
+  });
+
+  describe('showRestoredFiles', () => {
+    const readFileSync = (fs.readFileSync as jest.Mock).getMockImplementation();
+    const local = '/tmp/ssh-lite/a.txt';
+    const other = { uri: vscode.Uri.file('/w/other.txt'), isDirty: true };
+    const setup = (isDirty: boolean) => {
+      const document = { uri: vscode.Uri.file(local), isDirty };
+      (vscode.workspace as any).textDocuments = [other, document];
+      const mapping = { connectionId: 'c1', remotePath: '/d/a.txt', localPath: local, originalContent: 'old' };
+      (service as any).fileMappings.set(local, mapping);
+      mockReadFile.mockResolvedValue(Buffer.from('restored'));
+      // The local copy, and the record that the server had the same text
+      const record = { remotePath: '/d/a.txt', connectionId: 'c1', lastAccess: 1, synced: createHash('sha256').update('old').digest('hex') };
+      (fs.readFileSync as jest.Mock).mockImplementation((p: string) =>
+        String(p).endsWith('.sshLite-metadata.json') ? JSON.stringify({ 'a.txt': record }) : Buffer.from('old'));
+      return { document, mapping };
+    };
+    afterEach(() => {
+      (fs.readFileSync as jest.Mock).mockReset().mockImplementation(readFileSync);
+      (vscode.workspace as any).textDocuments = [];
+      (vscode.window as any).activeTextEditor = undefined;
+    });
+
+    it('reverts the editor only when it is the active one: the command acts on that', async () => {
+      const { document, mapping } = setup(false);
+      (vscode.window as any).activeTextEditor = { document: other };
+      await (service as any).showRestoredFiles(mockConnection, '/d');
+      expect(fs.writeFileSync).toHaveBeenCalledWith(local, Buffer.from('restored'));
+      expect(mapping.originalContent).toBe('restored');
+      expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+
+      (vscode.window as any).activeTextEditor = { document };
+      await (service as any).showRestoredFiles(mockConnection, '/d');
+      expect(vscode.commands.executeCommand).toHaveBeenCalledWith('workbench.action.files.revert');
+    });
+
+    it('leaves an editor with unsaved changes alone and says so', async () => {
+      const { document, mapping } = setup(true);
+      (vscode.window as any).activeTextEditor = { document };
+      await (service as any).showRestoredFiles(mockConnection, '/d/a.txt');
+      expect(fs.writeFileSync).not.toHaveBeenCalledWith(local, expect.anything());
+      expect(mapping.originalContent).toBe('old');
+      expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+      expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringMatching(/a\.txt.*unsaved changes/));
+    });
+
+    it('keeps text typed while the restored file is being read', async () => {
+      const { document, mapping } = setup(false);
+      (vscode.window as any).activeTextEditor = { document };
+      mockReadFile.mockImplementationOnce(async () => { document.isDirty = true; return Buffer.from('restored'); });
+      await (service as any).showRestoredFiles(mockConnection, '/d/a.txt');
+      expect(fs.writeFileSync).not.toHaveBeenCalledWith(local, expect.anything());
+      expect(mapping.originalContent).toBe('old');
+      expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+      expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringMatching(/a\.txt.*unsaved changes/));
     });
   });
 
@@ -238,10 +320,11 @@ describe('FileService fixes', () => {
       expect(cmds[1]).toBe(`mkdir -p -- '/d' && cp -- '${backupFile.path}' ${lit}`);
     });
 
-    it('restore with default ~/name target resolves the home folder, never a quoted ~', async () => {
-      const cmds = await restore(backupFile, '');
-      expect(cmds[0]).toContain(`test -e '/home/u/a.txt' `);
-      expect(cmds.join('\n')).not.toContain("'~/");
+    it('an empty answer restores to the recorded original path, and to nothing when there is none', async () => {
+      const cmds = await restore({ ...backupFile, originalPath: '/etc/app/a.txt', mode: '755' }, '');
+      expect(cmds[1]).toBe(`mkdir -p -- '/etc/app' && cp -- '${backupFile.path}' '/etc/app/a.txt' && chmod 755 '/etc/app/a.txt'`);
+      mockExec.mockClear();
+      expect(await restore(backupFile, '')).toEqual([]);
     });
 
     it('restore to a ~/ target resolves home, so the pre-restore backup sees the real file', async () => {
@@ -270,7 +353,7 @@ describe('FileService fixes', () => {
     });
 
     it('directory backup restore extracts with tar -xzf <backup> -C <parent>', async () => {
-      const cmds = await restore(backupDir, '/d/x');
+      const cmds = await restore(backupDir, '/d/a/');
       expect(cmds[1]).toBe(`mkdir -p -- '/d' && tar -xzf '${backupDir.path}' -C '/d'`);
     });
 
@@ -290,8 +373,8 @@ describe('FileService fixes', () => {
       mockExec.mockResolvedValue('ok');
       await (service as any).createDirectoryBackup(mockConnection as any, "/p/-x'y");
       const tarCmd = mockExec.mock.calls[0][0] as string;
-      expect(tarCmd).toContain(`cd '/p' && tar -czf `);
-      expect(tarCmd).toContain(`'./-x'\\''y'`);
+      expect(tarCmd).toContain('tar -czf "$b" "./$4"');
+      expect(tarCmd).toMatch(/ '\/p' '-x'\\''y'$/);
     });
   });
 });
