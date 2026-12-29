@@ -1,7 +1,8 @@
-import type { ConnectionType } from '../types';
+import * as crypto from 'crypto';
+import type { ConnectionType, IHostRoute } from '../types';
 
 /** Minimal shape needed to build a host id. */
-export interface HostIdParts {
+export interface HostIdParts extends IHostRoute {
   host: string;
   port?: number;
   username?: string;
@@ -13,8 +14,70 @@ export function defaultPort(connectionType?: ConnectionType): number {
   return connectionType === 'ftp' ? 21 : 22;
 }
 
+/** Text of a route field, or '' when it is absent or turned off ("none", as in an SSH config file). */
+function routeText(value: string | undefined): string {
+  const text = value?.trim() ?? '';
+  return /^none$/i.test(text) ? '' : text;
+}
+
 /**
- * Canonical connection/host id: `${host}:${port}:${username}`.
+ * The route of a host as it should be stored: only the field in use. When several are set,
+ * the jump host wins, then the proxy address, then the proxy command.
+ */
+export function routeFields(h: IHostRoute): IHostRoute {
+  const proxyJump = routeText(h.proxyJump).split(',').map((hop) => hop.trim()).filter(Boolean).join(',');
+  if (proxyJump) {
+    return { proxyJump };
+  }
+  const proxyUrl = routeText(h.proxyUrl);
+  if (proxyUrl) {
+    return { proxyUrl };
+  }
+  const proxyCommand = routeText(h.proxyCommand);
+  return proxyCommand ? { proxyCommand } : {};
+}
+
+/** How a host is reached, for a label ("via bastion"); '' for a direct connection. */
+export function describeRoute(h: IHostRoute): string {
+  const { proxyJump, proxyUrl, proxyCommand } = routeFields(h);
+  if (proxyCommand) {
+    return 'via a proxy command';
+  }
+  const text = proxyJump?.split(',').join(', ') ?? proxyUrl;
+  return text ? `via ${text}` : '';
+}
+
+/**
+ * The start of an id that says how the server is reached, '' for a direct connection.
+ * The same private address behind two jump hosts is two servers: without this they would
+ * share saved passwords, host keys and open files. A host name cannot hold a '/', and the
+ * encoded route holds neither '/' nor ':', so the rest of the id parses as before.
+ */
+function routePrefix(h: HostIdParts): string {
+  if (h.connectionType === 'ftp') {
+    return '';
+  }
+  const { proxyJump, proxyUrl, proxyCommand } = routeFields(h);
+  const route = proxyJump
+    ? `jump ${proxyJump}`
+    : proxyUrl
+      ? `proxy ${proxyUrl}`
+      : proxyCommand // only a hash: a command line can hold a password
+        ? `command ${crypto.createHash('sha256').update(proxyCommand).digest('hex').slice(0, 16)}`
+        : '';
+  return route && `${ROUTE_MARK}${encodeURIComponent(route)}/`;
+}
+
+const ROUTE_MARK = 'via=';
+
+/** Key of a server without its accounts: `host:port`, with the route in front if there is one. */
+export function buildServerKey(h: HostIdParts): string {
+  return `${routePrefix(h)}${h.host}:${h.port ?? defaultPort(h.connectionType)}`;
+}
+
+/**
+ * Canonical connection/host id: `${host}:${port}:${username}`, and
+ * `via=<route>/${host}:${port}:${username}` for a host behind a jump host or a proxy.
  *
  * Username is normalised to '' (never the literal string "undefined"), so an
  * endpoint record (no username) yields `host:port:` rather than
@@ -22,9 +85,7 @@ export function defaultPort(connectionType?: ConnectionType): number {
  * see `parseHostId` for the matching right-anchored parse.
  */
 export function buildHostId(h: HostIdParts): string {
-  const port = h.port ?? defaultPort(h.connectionType);
-  const username = h.username ?? '';
-  return `${h.host}:${port}:${username}`;
+  return `${buildServerKey(h)}:${h.username ?? ''}`;
 }
 
 export interface ParsedHostId {
@@ -41,6 +102,9 @@ export interface ParsedHostId {
  * Returns `port: NaN` for a malformed id that lacks two colons.
  */
 export function parseHostId(id: string): ParsedHostId {
+  if (id.startsWith(ROUTE_MARK) && id.includes('/')) {
+    id = id.slice(id.indexOf('/') + 1);
+  }
   const lastColon = id.lastIndexOf(':');
   if (lastColon === -1) {
     return { host: id, port: NaN, username: '' };

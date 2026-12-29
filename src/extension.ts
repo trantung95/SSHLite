@@ -60,7 +60,7 @@ import { formatFileSize, formatRelativeTime, normalizeLocalPath, expandPath } fr
 import { parseHostInfoFromPath as parseHostInfo, isInSshTempDir, hasSshPrefix } from './utils/extensionHelpers';
 import { setDiagOutputChannel, refreshDiagEnabled, infoLog } from './utils/diagnosticLog';
 import { setTabPrefixMode, TabPrefixMode } from './utils/connectionPrefix';
-import { buildHostId } from './utils/hostId';
+import { buildHostId, routeFields } from './utils/hostId';
 import { resolveTreeSelection } from './utils/treeSelection';
 import { normalizeTypedPath, withServerCase } from './utils/windowsServer';
 import { ensureCapability, hasCapability, ConnectionCapabilityKey } from './utils/capabilityGuard';
@@ -3467,7 +3467,8 @@ export function activate(context: vscode.ExtensionContext): void {
       // Create a new saved host with this username. Only attach
       // `privateKeyPath` when we actually have one so password-only hosts
       // don't persist a null field.
-      const newHostId = buildHostId({ host, port, username, connectionType });
+      const route = routeFields(templateHost);
+      const newHostId = buildHostId({ host, port, username, connectionType, ...route });
       const newHost: IHostConfig = {
         id: newHostId,
         name: templateHost.name, // Use same display name as the server
@@ -3476,7 +3477,7 @@ export function activate(context: vscode.ExtensionContext): void {
         username: username,
         source: 'saved',
         tabLabel: templateHost.tabLabel,
-        ...(isFtp ? { connectionType, secure } : {}),
+        ...(isFtp ? { connectionType, secure } : route),
         ...(privateKeyPath ? { privateKeyPath } : {}),
       };
 

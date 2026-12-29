@@ -9,11 +9,11 @@ import { GoogleDriveSyncService } from '../services/GoogleDriveSyncService';
 import { HostService, effectiveHostPort } from '../services/HostService';
 import { CredentialService } from '../services/CredentialService';
 import { ConnectionImportPanel, ImportSide, ImportDiffRow } from '../webviews/ConnectionImportPanel';
-import { buildHostId, parseHostId } from '../utils/hostId';
+import { buildHostId, HostIdParts, parseHostId } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
 
 /** Stable connection id used for conflict detection and credential keying. */
-function hostId(h: { host: string; port?: number; username?: string; connectionType?: 'ssh' | 'ftp' }): string {
+function hostId(h: HostIdParts): string {
   return buildHostId({ ...h, port: effectiveHostPort(h) });
 }
 
@@ -48,7 +48,7 @@ function hostProblem(h: unknown): string | undefined {
     return 'has an unknown connection type (it must be ssh or ftp)';
   }
   const badField =
-    ['privateKeyPath', 'tabLabel'].find((field) => !isOptional(h[field], 'string')) ??
+    ['privateKeyPath', 'tabLabel', 'proxyJump', 'proxyUrl', 'proxyCommand', 'group'].find((field) => !isOptional(h[field], 'string')) ??
     ['isEndpoint', 'secure', 'anonymous'].find((field) => !isOptional(h[field], 'boolean'));
   return badField && `has a wrong value for ${badField}`;
 }

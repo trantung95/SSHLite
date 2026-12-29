@@ -1,0 +1,110 @@
+# Lab for jump hosts, proxies, port forwards, archives, permissions and uploads.
+# Usage:   docker compose -f test-docker/docker-compose.roadmap.yml up -d --build --wait
+# Cleanup: docker compose -f test-docker/docker-compose.roadmap.yml down
+#
+# "inner" is the name of two different servers: one on network inner-a, one on inner-b. Neither
+# has a published port, so each is reached only through its own jump host. "deep" is one hop
+# further, behind inner of network inner-a. All ports are on this computer only.
+name: sshlite-roadmap
+
+x-server: &server
+  build: &build { context: ./roadmap }
+  healthcheck: &health
+    test: ["CMD-SHELL", "grep -q ':0016 ' /proc/net/tcp"]
+    interval: 1s
+    timeout: 2s
+    retries: 60
+
+services:
+  bastion-a:
+    <<: *server
+    hostname: bastion-a
+    ports: ["127.0.0.1:23001:22"]
+    networks: [front, inner-a]
+  bastion-b:
+    <<: *server
+    build: { <<: *build, args: { BASE: "debian:bookworm-slim" } }
+    hostname: bastion-b
+    ports: ["127.0.0.1:23002:22"]
+    networks: [front, inner-b]
+  bastion-closed: # a jump host that does not allow forwarding
+    <<: *server
+    hostname: bastion-closed
+    environment: { ALLOW_TCP_FORWARDING: "no" }
+    ports: ["127.0.0.1:23003:22"]
+    networks: [front, inner-a]
+  inner-a:
+    <<: *server
+    hostname: inner-a
+    networks: { inner-a: { aliases: [inner] }, deep: {} }
+  inner-b:
+    <<: *server
+    hostname: inner-b
+    networks: { inner-b: { aliases: [inner] } }
+  deep:
+    <<: *server
+    hostname: deep
+    networks: [deep]
+  proxy:
+    build: { context: ./roadmap, dockerfile: Dockerfile.proxy }
+    ports: ["127.0.0.1:23020:1080", "127.0.0.1:23021:1081", "127.0.0.1:23022:3128", "127.0.0.1:23023:3129"]
+    networks: [front, inner-a]
+  ftp:
+    build: { context: ./roadmap, dockerfile: Dockerfile.ftp }
+    ports: ["127.0.0.1:23030:21", "127.0.0.1:23031-23045:23031-23045"]
+    networks: [front]
+
+  alpine-bare: # BusyBox tar, gzip and unzip only
+    <<: *server
+    build: { <<: *build, args: { FLAVOR: bare } }
+    hostname: alpine-bare
+    ports: ["127.0.0.1:23010:22"]
+    networks: [front]
+  debian:
+    <<: *server
+    build: { <<: *build, args: { BASE: "debian:bookworm-slim" } }
+    hostname: debian
+    ports: ["127.0.0.1:23011:22"]
+    networks: [front]
+  ubuntu:
+    <<: *server
+    build: { <<: *build, args: { BASE: "ubuntu:24.04" } }
+    hostname: ubuntu
+    ports: ["127.0.0.1:23012:22"]
+    networks: [front]
+  rocky:
+    <<: *server
+    build: { <<: *build, args: { BASE: "rockylinux:9" } }
+    hostname: rocky
+    ports: ["127.0.0.1:23013:22"]
+    networks: [front]
+  fedora:
+    <<: *server
+    build: { <<: *build, args: { BASE: "fedora:42" } }
+    hostname: fedora
+    ports: ["127.0.0.1:23014:22"]
+    networks: [front]
+  opensuse:
+    <<: *server
+    build: { <<: *build, args: { BASE: "opensuse/leap:15.6" } }
+    hostname: opensuse
+    ports: ["127.0.0.1:23015:22"]
+    networks: [front]
+  arch:
+    <<: *server
+    build: { <<: *build, args: { BASE: "archlinux:latest" } }
+    hostname: arch
+    ports: ["127.0.0.1:23016:22"]
+    networks: [front]
+  amazon:
+    <<: *server
+    build: { <<: *build, args: { BASE: "amazonlinux:2023" } }
+    hostname: amazon
+    ports: ["127.0.0.1:23017:22"]
+    networks: [front]
+
+networks:
+  front: {}
+  inner-a: { internal: true }
+  inner-b: { internal: true }
+  deep: { internal: true }

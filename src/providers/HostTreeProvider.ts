@@ -5,20 +5,13 @@ import { ConnectionManager } from '../connection/ConnectionManager';
 import { CredentialService, SavedCredential, PinnedFolder } from '../services/CredentialService';
 import { IHostConfig, ILastConnectionAttempt, ConnectionType } from '../types';
 import { formatRelativeTime } from '../utils/helpers';
-import { isEndpointHost } from '../utils/hostId';
+import { buildServerKey, describeRoute, isEndpointHost } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
 
 // Get extension path for custom icons
 let extensionPath: string = '';
 export function setExtensionPath(extPath: string): void {
   extensionPath = extPath;
-}
-
-/**
- * Get server key (host:port) for grouping
- */
-function getServerKey(host: IHostConfig): string {
-  return `${host.host}:${host.port}`;
 }
 
 /**
@@ -52,8 +45,9 @@ export class ServerTreeItem extends vscode.TreeItem {
     const isFtp = hosts.some(h => h.connectionType === 'ftp');
     this.id = `server:${isFtp ? 'ftp:' : ''}${serverKey}`;
 
-    // Description shows host:port only (no username)
-    this.description = serverKey;
+    // Description shows the address only (no username), and the jump host or proxy if there is one
+    const address = [`${hosts[0].host}:${hosts[0].port}`, describeRoute(hosts[0])].filter(Boolean).join(' ');
+    this.description = address;
 
     // Set context value and icon based on connection status and source
     // Always use ThemeIcon to avoid VS Code SVG caching issues
@@ -84,7 +78,7 @@ export class ServerTreeItem extends vscode.TreeItem {
       const base = isSavedOrHasCredentials ? 'connectedServer.saved' : 'connectedServer';
       this.contextValue = `${base}.sudo`;
       this.iconPath = new vscode.ThemeIcon('shield', new vscode.ThemeColor('charts.yellow'));
-      this.description = `${serverKey} (sudo)`;
+      this.description = `${address} (sudo)`;
     } else if (isConnected) {
       // Use different context for saved vs config hosts so menu items work correctly
       this.contextValue = isSavedOrHasCredentials ? `connectedServer${ftpMark}.saved` : `connectedServer${ftpMark}`;
@@ -106,7 +100,7 @@ export class ServerTreeItem extends vscode.TreeItem {
     if (isReconnecting) {
       this.tooltip = new vscode.MarkdownString(
           `**${displayName}**\n\n` +
-          `- Server: ${serverKey}\n` +
+          `- Server: ${address}\n` +
           `- Users: ${usernames}\n` +
           `- Status: Reconnecting`
       );
@@ -114,7 +108,7 @@ export class ServerTreeItem extends vscode.TreeItem {
       const ago = formatRelativeTime(lastFailedAttempt.timestamp);
       this.tooltip = new vscode.MarkdownString(
         `**${displayName}**\n\n` +
-          `- Server: ${serverKey}\n` +
+          `- Server: ${address}\n` +
           `- Users: ${usernames}\n` +
           `- Status: Connection failed\n` +
           `- Last attempt: ${ago}\n` +
@@ -123,7 +117,7 @@ export class ServerTreeItem extends vscode.TreeItem {
     } else {
       this.tooltip = new vscode.MarkdownString(
         `**${displayName}**\n\n` +
-          `- Server: ${serverKey}\n` +
+          `- Server: ${address}\n` +
           `- Users: ${usernames}\n` +
           `- Status: ${isConnected ? 'Connected' : 'Disconnected'}`
       );
@@ -393,7 +387,7 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
    * Check if a server (group of hosts) matches the current filter pattern.
    * Matches against: display name, host:port, and all usernames.
    */
-  private matchesFilter(serverKey: string, hosts: IHostConfig[]): boolean {
+  private matchesFilter(hosts: IHostConfig[]): boolean {
     if (!this.filterPattern) {
       return true; // No filter, show all
     }
@@ -402,9 +396,7 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
     const hasGlobWildcards = pattern.includes('*') || pattern.includes('?');
 
     // Collect all searchable strings for this server
-    const searchStrings = [
-      serverKey.toLowerCase(), // host:port
-    ];
+    const searchStrings = [`${hosts[0].host}:${hosts[0].port} ${describeRoute(hosts[0])}`.toLowerCase()];
     for (const host of hosts) {
       searchStrings.push(host.name.toLowerCase());
       searchStrings.push(host.host.toLowerCase());
@@ -503,7 +495,7 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
     const serversByProtocol = { ssh: new Map<string, IHostConfig[]>(), ftp: new Map<string, IHostConfig[]>() };
     const servers: Array<[string, IHostConfig[]]> = [];
     for (const host of hosts) {
-      const key = getServerKey(host);
+      const key = buildServerKey(host);
       const serverMap = serversByProtocol[host.connectionType === 'ftp' ? 'ftp' : 'ssh'];
       let serverHosts = serverMap.get(key);
       if (!serverHosts) {
@@ -518,7 +510,7 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
     const items: ServerTreeItem[] = [];
     for (const [serverKey, serverHosts] of servers) {
       // Apply filter
-      if (!this.matchesFilter(serverKey, serverHosts)) {
+      if (!this.matchesFilter(serverHosts)) {
         continue;
       }
       // Check if any username for this server is connected or reconnecting

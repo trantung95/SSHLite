@@ -3,10 +3,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import SSHConfig from 'ssh-config';
-import { IHostConfig } from '../types';
+import { IHostConfig, IHostRoute } from '../types';
 import { expandPath, validatePort } from '../utils/helpers';
 import { pickPrivateKeyPath } from '../utils/keyFilePicker';
-import { buildHostId, isEndpointHost, parseHostId } from '../utils/hostId';
+import { buildHostId, isEndpointHost, routeFields } from '../utils/hostId';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
 
 /**
@@ -22,7 +22,7 @@ export function effectiveHostPort(h: { port?: number; connectionType?: 'ssh' | '
 }
 
 /** A saved host as it is stored in the `sshLite.hosts` setting. */
-interface SavedHostRecord {
+interface SavedHostRecord extends IHostRoute {
   name: string;
   host: string;
   port?: number;
@@ -34,6 +34,9 @@ interface SavedHostRecord {
   secure?: boolean;
   anonymous?: boolean;
 }
+
+/** A saved host in an export file, with the defaults filled in. */
+type ExportedHostRecord = SavedHostRecord & { port: number; username: string };
 
 /** What the user chose in Edit Host. Nothing is written until {@link HostService.applyHostEdit}. */
 export interface IHostEdit {
@@ -216,7 +219,7 @@ export class HostService {
           }
 
           hosts.push({
-            id: `${hostname}:${port}:${username}`,
+            id: buildHostId({ host: hostname, port, username }),
             name: hostPattern,
             host: hostname,
             port,
@@ -301,8 +304,7 @@ export class HostService {
 
   /** True when a saved record is the one with this id. */
   private hasId(h: SavedHostRecord, hostId: string): boolean {
-    const { host, port, username } = parseHostId(hostId);
-    return h.host === host && effectiveHostPort(h) === port && (h.username ?? '') === username;
+    return buildHostId({ ...h, port: effectiveHostPort(h) }) === hostId;
   }
 
   /**
@@ -310,18 +312,7 @@ export class HostService {
    */
   private loadSavedHosts(): IHostConfig[] {
     const config = vscode.workspace.getConfiguration('sshLite');
-    const savedHosts = config.get<Array<{
-      name: string;
-      host: string;
-      port?: number;
-      username?: string;
-      isEndpoint?: boolean;
-      privateKeyPath?: string;
-      tabLabel?: string;
-      connectionType?: 'ssh' | 'ftp';
-      secure?: boolean;
-      anonymous?: boolean;
-    }>>('hosts', []);
+    const savedHosts = config.get<SavedHostRecord[]>('hosts', []);
 
     const validHosts: IHostConfig[] = [];
     for (const host of savedHosts) {
@@ -340,7 +331,7 @@ export class HostService {
       const port = effectiveHostPort(host);
       const username = host.username ?? '';
       validHosts.push({
-        id: buildHostId({ host: host.host, port, username, connectionType: host.connectionType }),
+        id: buildHostId({ ...host, port, username }),
         name: host.name,
         host: host.host,
         port,
@@ -352,6 +343,7 @@ export class HostService {
         connectionType: host.connectionType,
         secure: host.secure,
         anonymous: host.anonymous,
+        ...(host.connectionType === 'ftp' ? {} : routeFields(host)),
       });
     }
     return validHosts;
@@ -367,7 +359,7 @@ export class HostService {
     // Check for duplicate. Normalise username to '' so an endpoint (no username)
     // dedups against another endpoint on the same host:port instead of stacking.
     const existingIndex = savedHosts.findIndex(
-      (h) => h.host === host.host && (h.username ?? '') === (host.username ?? '') && effectiveHostPort(h) === host.port
+      (h) => this.hasId(h, buildHostId(host))
     );
 
     const newHost = {
@@ -381,6 +373,7 @@ export class HostService {
       connectionType: host.connectionType,
       secure: host.secure,
       anonymous: host.anonymous,
+      ...(host.connectionType === 'ftp' ? {} : routeFields(host)),
     };
 
     if (existingIndex >= 0) {
@@ -404,50 +397,17 @@ export class HostService {
    * `privateKeyPath` (e.g. `~/.ssh/id_rsa`) so the export stays portable across
    * machines and operating systems. Invalid entries are skipped.
    */
-  getSavedHostsForExport(): Array<{
-    name: string;
-    host: string;
-    port: number;
-    username: string;
-    isEndpoint?: boolean;
-    privateKeyPath?: string;
-    tabLabel?: string;
-    connectionType?: 'ssh' | 'ftp';
-    secure?: boolean;
-    anonymous?: boolean;
-  }> {
+  getSavedHostsForExport(): ExportedHostRecord[] {
     const config = vscode.workspace.getConfiguration('sshLite');
-    const saved = config.get<Array<{
-      name?: string;
-      host?: string;
-      port?: number;
-      username?: string;
-      isEndpoint?: boolean;
-      privateKeyPath?: string;
-      tabLabel?: string;
-      connectionType?: 'ssh' | 'ftp';
-      secure?: boolean;
-      anonymous?: boolean;
-    }>>('hosts', []);
+    const saved = config.get<Partial<SavedHostRecord>[]>('hosts', []);
 
-    const out = [];
+    const out: ExportedHostRecord[] = [];
     for (const h of saved) {
       if (!h || !h.name || !h.host || (!h.username && !h.isEndpoint)) {
         continue;
       }
       const isFtp = h.connectionType === 'ftp';
-      const entry: {
-        name: string;
-        host: string;
-        port: number;
-        username: string;
-        isEndpoint?: boolean;
-        privateKeyPath?: string;
-        tabLabel?: string;
-        connectionType?: 'ssh' | 'ftp';
-        secure?: boolean;
-        anonymous?: boolean;
-      } = {
+      const entry: ExportedHostRecord = {
         name: h.name,
         host: h.host,
         port: effectiveHostPort(h),
@@ -470,6 +430,8 @@ export class HostService {
         if (h.anonymous) {
           entry.anonymous = true;
         }
+      } else {
+        Object.assign(entry, routeFields(h));
       }
       out.push(entry);
     }
@@ -486,31 +448,7 @@ export class HostService {
    * to another machine/OS. A saved host takes priority over an ssh-config host
    * with the same id (matching {@link getAllHosts}).
    */
-  getAllHostsForExport(): Array<{
-    name: string;
-    host: string;
-    port: number;
-    username: string;
-    isEndpoint?: boolean;
-    privateKeyPath?: string;
-    tabLabel?: string;
-    connectionType?: 'ssh' | 'ftp';
-    secure?: boolean;
-    anonymous?: boolean;
-  }> {
-    type ExportHost = {
-      name: string;
-      host: string;
-      port: number;
-      username: string;
-      isEndpoint?: boolean;
-      privateKeyPath?: string;
-      tabLabel?: string;
-      connectionType?: 'ssh' | 'ftp';
-      secure?: boolean;
-      anonymous?: boolean;
-    };
-
+  getAllHostsForExport(): ExportedHostRecord[] {
     const home = os.homedir();
     const collapse = (p?: string): string | undefined => {
       if (!p) {
@@ -526,12 +464,12 @@ export class HostService {
     };
 
     // Raw saved hosts (unexpanded paths), keyed by id for fidelity + priority.
-    const savedRaw = new Map<string, ExportHost>();
+    const savedRaw = new Map<string, ExportedHostRecord>();
     for (const h of this.getSavedHostsForExport()) {
-      savedRaw.set(`${h.host}:${h.port}:${h.username}`, h);
+      savedRaw.set(buildHostId(h), h);
     }
 
-    const out: ExportHost[] = [];
+    const out: ExportedHostRecord[] = [];
     const seen = new Set<string>();
     // getAllHosts() already merges both sources and dedupes by id (saved wins).
     for (const h of this.getAllHosts()) {
@@ -546,11 +484,12 @@ export class HostService {
         out.push(saved); // raw, portable, includes tabLabel
         continue;
       }
-      const entry: ExportHost = {
+      const entry: ExportedHostRecord = {
         name: h.name,
         host: h.host,
         port: h.port,
         username: h.username,
+        ...routeFields(h),
       };
       const collapsed = collapse(h.privateKeyPath);
       if (collapsed) {
@@ -578,40 +517,16 @@ export class HostService {
    * Returns how many entries were added vs updated.
    */
   async importSavedHosts(
-    hosts: Array<{
-      name: string;
-      host: string;
-      port?: number;
-      username: string;
-      isEndpoint?: boolean;
-      privateKeyPath?: string;
-      tabLabel?: string;
-      connectionType?: 'ssh' | 'ftp';
-      secure?: boolean;
-      anonymous?: boolean;
-    }>,
+    hosts: SavedHostRecord[],
     mode: 'merge' | 'replace'
   ): Promise<{ added: number; updated: number }> {
-    type SavedHostEntry = {
-      name: string;
-      host: string;
-      port: number;
-      username: string;
-      isEndpoint?: boolean;
-      privateKeyPath?: string;
-      tabLabel?: string;
-      connectionType?: 'ssh' | 'ftp';
-      secure?: boolean;
-      anonymous?: boolean;
-    };
-
     // Whitelist + validate incoming entries (mirror loadSavedHosts' guard).
-    const sanitized: SavedHostEntry[] = [];
+    const sanitized: SavedHostRecord[] = [];
     for (const h of hosts || []) {
       if (!h || !h.name || !h.host || (!h.username && !h.isEndpoint)) {
         continue;
       }
-      const entry: SavedHostEntry = {
+      const entry: SavedHostRecord = {
         name: h.name,
         host: h.host,
         port: effectiveHostPort(h),
@@ -634,6 +549,8 @@ export class HostService {
         if (h.anonymous) {
           entry.anonymous = true;
         }
+      } else {
+        Object.assign(entry, routeFields(h));
       }
       sanitized.push(entry);
     }
@@ -647,11 +564,7 @@ export class HostService {
 
     // merge: upsert by host:port:username, preserve everything else.
     const merged = this.readUserHosts(config);
-    const keyOf = (h: { host: unknown; port?: unknown; username?: unknown; connectionType?: unknown }): string =>
-      `${h.host}:${effectiveHostPort({
-        port: h.port as number | undefined,
-        connectionType: h.connectionType as 'ssh' | 'ftp' | undefined,
-      })}:${h.username ?? ''}`;
+    const keyOf = (h: SavedHostRecord): string => buildHostId({ ...h, port: effectiveHostPort(h) });
     const indexByKey = new Map<string, number>();
     merged.forEach((h, i) => indexByKey.set(keyOf(h), i));
 

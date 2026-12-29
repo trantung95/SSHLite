@@ -1539,6 +1539,18 @@
                 "type": "string",
                 "description": "Path to private key (SSH only)"
               },
+              "proxyJump": {
+                "type": "string",
+                "description": "SSH only: jump hosts to go through, nearest first, as in an SSH config file: user@bastion:2222,second"
+              },
+              "proxyUrl": {
+                "type": "string",
+                "description": "SSH only: proxy server, socks5://user@host:1080 or http://user@host:3128. The password is asked for and never stored here."
+              },
+              "proxyCommand": {
+                "type": "string",
+                "description": "SSH only: local program that carries the connection, with %h, %p and %r. SSH Lite asks before it runs a new one."
+              },
               "connectionType": {
                 "type": "string",
                 "enum": [

@@ -8,9 +8,22 @@ import type * as vscode from 'vscode';
 export type ConnectionType = 'ssh' | 'ftp';
 
 /**
+ * How to reach a server that this computer cannot reach directly (SSH only). At most one
+ * field is in use; none means a direct connection. See routeFields() in utils/hostId.ts.
+ */
+export interface IHostRoute {
+  /** Jump hosts, nearest first, as in an SSH config file: "user@bastion:2222,second". */
+  proxyJump?: string;
+  /** Proxy server: socks5://user@host:1080 or http://user@host:3128. Never holds a password. */
+  proxyUrl?: string;
+  /** Local program whose input and output carry the connection, with %h, %p and %r. */
+  proxyCommand?: string;
+}
+
+/**
  * SSH host configuration
  */
-export interface IHostConfig {
+export interface IHostConfig extends IHostRoute {
   /** Unique identifier */
   id: string;
   /** Display name */
@@ -25,6 +38,10 @@ export interface IHostConfig {
   isEndpoint?: boolean;
   /** Path to private key file (SSH only) */
   privateKeyPath?: string;
+  /** All key files of an SSH config entry with several IdentityFile lines, in order. */
+  privateKeyPaths?: string[];
+  /** Name of the group this server is listed in. */
+  group?: string;
   /** Short label for editor tab prefix (e.g. "PRD", "DEV"). When set, tabs show [label] instead of [SSH]. */
   tabLabel?: string;
   /** Source of this host config */
@@ -75,12 +92,22 @@ export interface IRemoteFile {
 }
 
 /**
+ * What a port forward does, with the option of the `ssh` command:
+ *  - 'local' (-L): a port on this computer leads to a service the server can reach
+ *  - 'remote' (-R): a port on the server leads to a service this computer can reach
+ *  - 'dynamic' (-D): a SOCKS proxy on this computer sends everything through the server
+ */
+export type PortForwardDirection = 'local' | 'remote' | 'dynamic';
+
+/**
  * Saved port forward rule (persisted, per-host)
  */
 export interface ISavedPortForwardRule {
   /** Unique identifier */
   id: string;
-  /** Local port to listen on */
+  /** Absent means 'local', as in rules saved by older versions */
+  direction?: PortForwardDirection;
+  /** Port on this computer: listened on, or for 'remote' the port that is connected to */
   localPort: number;
   /** Remote host (usually localhost or 127.0.0.1) */
   remoteHost: string;
@@ -96,6 +123,8 @@ export interface IPortForward {
   id: string;
   /** Connection ID */
   connectionId: string;
+  /** Absent means 'local' */
+  direction?: PortForwardDirection;
   /** Local port */
   localPort: number;
   /** Remote host (usually localhost or 127.0.0.1) */

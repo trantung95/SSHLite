@@ -1,17 +1,19 @@
 import { HostService } from './HostService';
 import { CredentialService, SavedCredential } from './CredentialService';
+import type { IHostRoute } from '../types';
 import { infoLog } from '../utils/diagnosticLog';
 
 /**
  * A saved host as it appears in an export file (no secrets).
  */
-export interface ExportedHost {
+export interface ExportedHost extends IHostRoute {
   name: string;
   host: string;
   port: number;
   username: string;
   privateKeyPath?: string;
   tabLabel?: string;
+  group?: string;
 }
 
 /**

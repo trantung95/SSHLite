@@ -6,6 +6,7 @@ import { IConnection, IHostConfig, ConnectionState, AuthenticationError, ILastCo
 import { SavedCredential, CredentialService } from '../services/CredentialService';
 import { ActivityService } from '../services/ActivityService';
 import { infoLog, diagLog } from '../utils/diagnosticLog';
+import { buildHostId } from '../utils/hostId';
 
 /**
  * Bridge for the public ConnectionManager API.
@@ -149,7 +150,7 @@ export class ConnectionManager {
    * during a reconnect attempt) waits for the one already running.
    */
   private openConnection(host: IHostConfig, credential?: SavedCredential, isReconnect = false): Promise<SSHConnection> {
-    const connectionId = `${host.host}:${host.port}:${host.username}`;
+    const connectionId = buildHostId(host);
     infoLog('connection-manager', 'connect/begin', {
       connectionId,
       hostName: host.name,

@@ -1,0 +1,6 @@
+# SOCKS5 proxies (1080 open, 1081 with a login) and HTTP proxies (3128 open, 3129 with a login)
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends microsocks tinyproxy && rm -rf /var/lib/apt/lists/* && \
+    printf 'Port 3128\nListen 0.0.0.0\nTimeout 600\nMaxClients 100\nConnectPort 22\n' > /etc/open.conf && \
+    printf 'Port 3129\nListen 0.0.0.0\nTimeout 600\nMaxClients 100\nConnectPort 22\nBasicAuth proxyuser proxypass\n' > /etc/auth.conf
+CMD ["sh", "-c", "microsocks -p 1080 & microsocks -p 1081 -u proxyuser -P proxypass & tinyproxy -d -c /etc/open.conf & tinyproxy -d -c /etc/auth.conf & wait"]
