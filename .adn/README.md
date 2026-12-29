@@ -54,6 +54,7 @@ The `.adn/` folder allows any AI assistant (or new developer) to fully understan
     playbooks.md                         # Step-by-step recipes for extending SSH Lite
     coding-conventions.md                # Singleton, EventEmitter, debounce patterns
     self-maintenance.md                  # Post-change checklist, consistency rules
+    release-channels.md                  # Where each version is published (Marketplace + Open VSX), release steps
 ```
 
 ## Conventions
