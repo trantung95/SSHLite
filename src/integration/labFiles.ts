@@ -49,6 +49,25 @@ export async function shownFiles(provider: FileTreeProvider, connectionId: strin
  */
 export async function throwAway(name: string, service: string, port: number, ...options: string[]): Promise<string> {
   const container = `sshlite-roadmap-files-${name}`;
+  const accepts = (p: number): Promise<boolean> => new Promise((resolve) => {
+    const socket = net.connect(p, '127.0.0.1');
+    socket.once('connect', () => { resolve(true); socket.destroy(); });
+    socket.once('error', () => resolve(false));
+  });
+  const dataPorts = service === 'ftp' ? Array.from({ length: 9 }, (_, i) => port + 1 + i) : [];
+  // On a busy computer, Docker Desktop opens some ports later than others, and at times one never
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await start(name, service, port, options);
+    for (let i = 0; i < 25; i++) {
+      if ((await Promise.all(dataPorts.map(accepts))).every(Boolean)) { return container; }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+  throw new Error(`${container}: Docker did not open all of its ports`);
+}
+
+async function start(name: string, service: string, port: number, options: string[]): Promise<void> {
+  const container = `sshlite-roadmap-files-${name}`;
   removeThrowAway(name);
   // FTP also needs ports for the data, with the same numbers on both sides
   const ftp = service === 'ftp';
@@ -63,7 +82,7 @@ export async function throwAway(name: string, service: string, port: number, ...
       socket.once('error', () => resolve(''));
       socket.once('close', () => resolve(''));
     });
-    if (/^(SSH-|220)/.test(greeting)) { return container; }
+    if (/^(SSH-|220)/.test(greeting)) { return; }
     await new Promise((r) => setTimeout(r, 200));
   }
   throw new Error(`${container} did not start`);

@@ -167,8 +167,8 @@ describe('FTP', () => {
   const onServer = (script: string) => asRoot(container, `cd /home/ftpuser/files-perm; ${script}`);
   beforeAll(async () => {
     jest.spyOn(CredentialService.getInstance(), 'getCredentialSecret').mockResolvedValue('ftppass');
-    container = await throwAway('perm-ftp', 'ftp', 23160);
-    connection = await connectLabFtp(23160);
+    container = await throwAway('perm-ftp', 'ftp', 23180);
+    connection = await connectLabFtp(23180);
     base = `${(await connection.resolveHomePath()).replace(/\/$/, '')}/files-perm`;
     asRoot(container, 'mkdir -p "/home/ftpuser/files-perm/d/sub x"');
     onServer('echo 1 > "a b"; echo 1 > d/text; chmod 600 d/text; echo 1 > "d/sub x/run"; chmod 700 "d/sub x/run"; echo 1 > out; chmod 600 out; ln -s ../out d/link; echo 1 > theirs; chown -R ftpuser .; chown root theirs; chmod 4755 "a b"');
