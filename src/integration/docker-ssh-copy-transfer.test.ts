@@ -17,7 +17,7 @@
  *  2. uploadFileTo: text, 0-byte, binary (all 256 byte values, 300 KB), names with
  *     spaces / unicode / quote / `$`, remote folder with spaces, repeat upload
  *     overwrites in place, and a file literally named "a%20b.txt".
- *     (FileService has no folder-upload API; a folder is uploaded by repeating
+ *     (A folder is uploaded here by repeating
  *     uploadFileTo per file, which the nested test does.)
  *  3. downloadFolder: nested tree -> local temp dir, byte + structure compare,
  *     0-byte file, empty subfolder, symlink-to-file, symlink-to-dir, dangling link.
@@ -361,7 +361,7 @@ describe('Docker: FileService copy / upload / downloadFolder over real SSH', () 
     }, 60000);
 
     it('uploads a nested local folder tree file-by-file (incl. empty subfolder) and structure matches', async () => {
-      // FileService has no folder-upload API; the user uploads a tree by repeating uploadFileTo
+      // Whole folders are covered by lab-files-upload; here a tree is uploaded by repeating uploadFileTo
       // per file into the matching remote folder. Verify that composition is lossless.
       const remote = await mkRemote('uptree');
       const local = mkLocal('uptree');
@@ -388,12 +388,16 @@ describe('Docker: FileService copy / upload / downloadFolder over real SSH', () 
       expect(rm).toEqual(lm);
     }, 60000);
 
-    it('re-uploading an existing remote file overwrites it in place (shorter content leaves no stale tail)', async () => {
+    it('re-uploading an existing remote file asks, then replaces it (shorter content leaves no stale tail)', async () => {
       const remote = await mkRemote('upow');
       const local = mkLocal('upow');
       fs.writeFileSync(`${local}/f.txt`, 'LONG-LONG-LONG-CONTENT');
       await upload(`${local}/f.txt`, remote);
       fs.writeFileSync(`${local}/f.txt`, 'short');
+      (vscode.window.showWarningMessage as jest.Mock).mockResolvedValueOnce(undefined); // Escape
+      await upload(`${local}/f.txt`, remote);
+      expect((await conn.readFile(`${remote}/f.txt`)).toString()).toBe('LONG-LONG-LONG-CONTENT');
+      (vscode.window.showWarningMessage as jest.Mock).mockResolvedValueOnce('Overwrite All');
       await upload(`${local}/f.txt`, remote);
       expect((await conn.readFile(`${remote}/f.txt`)).toString()).toBe('short');
     }, 30000);

@@ -78,7 +78,7 @@ function setupVscodeMocks(): void {
     saveListener = cb;
     return { dispose: jest.fn() };
   };
-  (vscode.workspace.openTextDocument as jest.Mock).mockImplementation(async (p: string) => makeDoc(p));
+  (vscode.workspace.openTextDocument as jest.Mock).mockImplementation(async (p: string | vscode.Uri) => makeDoc(typeof p === 'string' ? p : p.fsPath));
   (vscode.workspace.applyEdit as jest.Mock).mockImplementation(async (edit: { edits: Array<{ uri: vscode.Uri; text: string }> }) => {
     for (const e of edit.edits) {
       const d = docs.get(e.uri.fsPath);
