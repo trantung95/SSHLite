@@ -39,6 +39,5 @@ export function jumpHostError(name: string, error: Error): Error {
   return routeError(`Jump host ${name}: ${error.message}`, {
     login: error instanceof AuthenticationError,
     permanent: /host denied|marked as revoked|host key verification|enotfound|getaddrinfo/i.test(error.message),
-    cause: (error as SSHError).cause as Error | undefined,
   });
 }

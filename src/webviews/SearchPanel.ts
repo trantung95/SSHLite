@@ -4,6 +4,7 @@ import * as path from 'path';
 import { SSHConnection } from '../connection/SSHConnection';
 import { hasCapability } from '../utils/capabilityGuard';
 import { IHostConfig } from '../types';
+import { buildServerKey } from '../utils/hostId';
 import { SavedCredential } from '../services/CredentialService';
 import { formatFileSize, formatRelativeTime } from '../utils/helpers';
 import { ActivityService } from '../services/ActivityService';
@@ -1584,15 +1585,14 @@ export class SearchPanel {
     // Cross-user overlap: same host, different user
     for (const server of this.serverList) {
       if (!server.checked) continue;
-      const host = server.hostConfig.host;
-      const port = server.hostConfig.port;
+      const serverKey = buildServerKey(server.hostConfig);
 
       for (const sp of server.searchPaths) {
         if (sp.redundantOf) continue; // already grayed, skip overlap check
 
         for (const other of this.serverList) {
           if (other === server || !other.checked) continue;
-          if (other.hostConfig.host !== host || other.hostConfig.port !== port) continue;
+          if (buildServerKey(other.hostConfig) !== serverKey) continue;
 
           for (const otherPath of other.searchPaths) {
             if (sp.path === otherPath.path ||

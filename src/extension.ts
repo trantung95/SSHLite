@@ -4,6 +4,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import { ConnectionManager } from './connection/ConnectionManager';
 import { SSHConnection, setGlobalState, hasAgentOrDefaultKey } from './connection/SSHConnection';
+import { setProxyCommandApprovals } from './connection/route';
+import { isRouteError } from './connection/routeErrors';
 import { isPrivateKeyEncrypted, isKeyPassphraseError } from './connection/keyEncryption';
 import { askLoginInput } from './utils/loginQuestions';
 import { pickPrivateKeyPath } from './utils/keyFilePicker';
@@ -60,7 +62,7 @@ import { formatFileSize, formatRelativeTime, normalizeLocalPath, expandPath } fr
 import { parseHostInfoFromPath as parseHostInfo, isInSshTempDir, hasSshPrefix } from './utils/extensionHelpers';
 import { setDiagOutputChannel, refreshDiagEnabled, infoLog } from './utils/diagnosticLog';
 import { setTabPrefixMode, TabPrefixMode } from './utils/connectionPrefix';
-import { buildHostId, routeFields } from './utils/hostId';
+import { buildHostId, describeRoute, routeFields } from './utils/hostId';
 import { resolveTreeSelection } from './utils/treeSelection';
 import { normalizeTypedPath, withServerCase } from './utils/windowsServer';
 import { ensureCapability, hasCapability, ConnectionCapabilityKey } from './utils/capabilityGuard';
@@ -413,7 +415,10 @@ export function activate(context: vscode.ExtensionContext): void {
   // others (the v0.8.10 regression). Output channel shows exactly which step
   // failed so users can file precise bug reports.
   safeStep('credential-svc',   () => credentialService.initialize(context));
-  safeStep('global-state',     () => setGlobalState(context.globalState));
+  safeStep('global-state',     () => {
+    setGlobalState(context.globalState);
+    setProxyCommandApprovals(context.globalState);
+  });
   safeStep('connection-mgr',   () => connectionManager.initialize(context));
   safeStep('port-forward-svc', () => portForwardService.initialize(context));
 
@@ -1083,7 +1088,7 @@ export function activate(context: vscode.ExtensionContext): void {
           const selected = await vscode.window.showQuickPick(
             hosts.map((h) => ({
               label: h.name,
-              description: `${h.username}@${h.host}:${h.port}`,
+              description: [`${h.username}@${h.host}:${h.port}`, describeRoute(h)].filter(Boolean).join(' '),
               host: h,
             })),
             {
@@ -1365,7 +1370,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const selected = await vscode.window.showQuickPick(
           allHosts.map((h) => ({
             label: h.name,
-            description: `${h.username}@${h.host}:${h.port}`,
+            description: [`${h.username}@${h.host}:${h.port}`, describeRoute(h)].filter(Boolean).join(' '),
             host: h,
           })),
           {
@@ -3642,7 +3647,7 @@ export function activate(context: vscode.ExtensionContext): void {
           log(`connectWithCredential: no saved credential, trying ${hostConfig.anonymous ? 'anonymous login' : 'the SSH agent or the keys'}`);
         } else {
           const password = await askLoginInput({
-            prompt: `Enter password for ${hostConfig.username}@${hostConfig.host}`,
+            prompt: `Enter password for ${[`${hostConfig.username}@${hostConfig.host}`, describeRoute(hostConfig)].filter(Boolean).join(' ')}`,
             password: true,
             ignoreFocusOut: true,
           });
@@ -3692,13 +3697,15 @@ export function activate(context: vscode.ExtensionContext): void {
         log(`Connection failed for ${hostConfig.username}@${hostConfig.host}:${hostConfig.port}: ${(error as Error).message}`);
         if ((error as SSHError).code === 'CANCELLED') return; // the user stopped it
         const errMsg = (error as Error).message;
-        const isAuthError = errMsg.includes('authentication') || errMsg.includes('password') || errMsg.includes('Permission denied') || errMsg.includes('All configured authentication methods failed') || errMsg.includes('Invalid username');
+        // A failed login to a jump host or proxy is no reason to ask for the password of this server
+        const ofThisServer = !isRouteError(error);
+        const isAuthError = ofThisServer && (errMsg.includes('authentication') || errMsg.includes('password') || errMsg.includes('Permission denied') || errMsg.includes('All configured authentication methods failed') || errMsg.includes('Invalid username'));
         // A wrong/empty/missing passphrase shows up as a client-side
         // "Cannot parse privateKey: ..." error that contains none of the
         // server-auth keywords above, so isAuthError misses it. Detect it
         // explicitly so the key branch can show a clear "incorrect passphrase"
         // notice with a re-enter option instead of an opaque generic failure.
-        const isPassphraseError = effectiveCredential?.type === 'privateKey' && isKeyPassphraseError(errMsg);
+        const isPassphraseError = ofThisServer && effectiveCredential?.type === 'privateKey' && isKeyPassphraseError(errMsg);
 
         if (isAuthError && effectiveCredential?.type === 'password') {
           // Authentication failed - offer to retry with new password
@@ -3711,7 +3718,7 @@ export function activate(context: vscode.ExtensionContext): void {
           if (action === 'Enter New Password') {
             // Prompt for new password
             const newPassword = await askLoginInput({
-              prompt: `Enter password for ${hostConfig.username}@${hostConfig.host}`,
+              prompt: `Enter password for ${[`${hostConfig.username}@${hostConfig.host}`, describeRoute(hostConfig)].filter(Boolean).join(' ')}`,
               password: true,
               ignoreFocusOut: true,
             });

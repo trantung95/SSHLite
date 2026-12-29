@@ -8,7 +8,7 @@ import { expandPath, validatePort } from '../utils/helpers';
 import { pickPrivateKeyPath } from '../utils/keyFilePicker';
 import { buildHostId, isEndpointHost, routeFields } from '../utils/hostId';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
-import { hostNames, proxyCommandText, readSSHConfigTree } from './sshConfigFiles';
+import { hostNames, proxyCommandText, readSSHConfigTree, type SSHSettings } from './sshConfigFiles';
 
 /**
  * Resolve a saved host's effective port, defaulting by connection type:
@@ -72,6 +72,7 @@ export class HostService {
 
   // Cache for SSH config hosts (parsed once, invalidated manually)
   private sshConfigHostsCache: IHostConfig[] | null = null;
+  private sshConfigSettingsFor: ((name: string) => SSHSettings) | undefined;
   private sshConfigIsCurrent: () => boolean = () => false;
   /** Host name to the file its `Host` line is in: an included file, or the SSH config file itself. */
   private sshConfigFileOf = new Map<string, string>();
@@ -160,6 +161,40 @@ export class HostService {
     return path.join(os.homedir(), '.ssh', 'config');
   }
 
+  private sshConfigHost(name: string, settings: SSHSettings, defaultUsername: string): IHostConfig {
+    const first = (value: string | string[] | undefined): string | undefined => [value].flat()[0];
+    const host = first(settings.HostName) || name;
+    const port = parseInt(first(settings.Port) ?? '', 10) || 22;
+    const username = first(settings.User) || defaultUsername;
+    const keys = [...new Set([settings.IdentityFile ?? []].flat())].filter((key) => key && key.toLowerCase() !== 'none').map(expandPath);
+    // As in OpenSSH, the first of the two in the file wins, also when it says "none"
+    const via = Object.keys(settings).find((key) => key === 'ProxyJump' || key === 'ProxyCommand');
+    const route = routeFields({
+      proxyJump: via === 'ProxyJump' ? first(settings.ProxyJump) : undefined,
+      proxyCommand: via === 'ProxyCommand' ? proxyCommandText(first(settings.ProxyCommand)!) : undefined,
+    });
+    return {
+      id: buildHostId({ host, port, username, ...route }),
+      name,
+      host,
+      port,
+      username,
+      privateKeyPath: keys[0],
+      ...(keys.length > 1 ? { privateKeyPaths: keys } : {}),
+      source: 'ssh-config',
+      ...route,
+    };
+  }
+
+  /**
+   * What the SSH config file says about a name, listed there or only covered by a pattern
+   * such as `Host *.lan`. A name it does not know at all is taken as the address.
+   */
+  getSSHConfigHost(name: string, defaultUsername: string): IHostConfig {
+    const listed = this.loadSSHConfigHosts().find((h) => h.name === name);
+    return listed ?? this.sshConfigHost(name, this.sshConfigSettingsFor?.(name) ?? {}, defaultUsername);
+  }
+
   /**
    * Load hosts from ~/.ssh/config (with caching for performance)
    */
@@ -168,6 +203,7 @@ export class HostService {
 
     if (!fs.existsSync(configPath)) {
       this.sshConfigHostsCache = null;
+      this.sshConfigSettingsFor = undefined;
       return [];
     }
 
@@ -186,33 +222,11 @@ export class HostService {
           );
         },
       });
-      const hosts = tree.hosts.map(({ name, settings }): IHostConfig => {
-        const first = (value: string | string[] | undefined): string | undefined => [value].flat()[0];
-        const host = first(settings.HostName) || name;
-        const port = parseInt(first(settings.Port) ?? '', 10) || 22;
-        const username = first(settings.User) || os.userInfo().username;
-        const keys = [...new Set([settings.IdentityFile ?? []].flat())].filter((key) => key && key.toLowerCase() !== 'none').map(expandPath);
-        // As in OpenSSH, the first of the two in the file wins, also when it says "none"
-        const via = Object.keys(settings).find((key) => key === 'ProxyJump' || key === 'ProxyCommand');
-        const route = routeFields({
-          proxyJump: via === 'ProxyJump' ? first(settings.ProxyJump) : undefined,
-          proxyCommand: via === 'ProxyCommand' ? proxyCommandText(first(settings.ProxyCommand)!) : undefined,
-        });
-        return {
-          id: buildHostId({ host, port, username, ...route }),
-          name,
-          host,
-          port,
-          username,
-          privateKeyPath: keys[0],
-          ...(keys.length > 1 ? { privateKeyPaths: keys } : {}),
-          source: 'ssh-config',
-          ...route,
-        };
-      });
+      const hosts = tree.hosts.map(({ name, settings }) => this.sshConfigHost(name, settings, os.userInfo().username));
 
       // Cache the parsed hosts
       this.sshConfigHostsCache = hosts;
+      this.sshConfigSettingsFor = tree.settingsFor;
       this.sshConfigIsCurrent = tree.isCurrent;
       this.sshConfigFileOf = new Map(tree.hosts.map(({ name, file }): [string, string] => [name, file]));
       diagLog('host-service', 'ssh-config-read', { hosts: hosts.length });

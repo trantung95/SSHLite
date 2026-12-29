@@ -1,6 +1,7 @@
 import * as net from 'net';
+import type * as vscode from 'vscode';
 import { proxyName, type ProxyAddress } from '../utils/proxyUrl';
-import { routeError } from './routeErrors';
+import { cancelledError, routeError } from './routeErrors';
 
 export interface ProxyTarget {
   host: string;
@@ -151,7 +152,7 @@ async function httpConnect(socket: net.Socket, reader: Reader, proxy: ProxyAddre
 export async function connectThroughProxy(
   proxy: ProxyAddress,
   target: ProxyTarget,
-  o: { password?: string; timeoutMs: number; onSocket?: (socket: net.Socket) => void }
+  o: { password?: string; timeoutMs: number; token?: vscode.CancellationToken }
 ): Promise<net.Socket> {
   const name = proxyName(proxy);
   if (/[\s\x00-\x1f\x7f]/.test(target.host)) {
@@ -160,9 +161,8 @@ export async function connectThroughProxy(
   const socket = new net.Socket();
   socket.setNoDelay(true);
   const reader = new Reader(socket);
-  const onError = (error: Error): void => reader.fail(error);
-  socket.on('error', onError);
-  o.onSocket?.(socket);
+  socket.on('error', (error) => reader.fail(error));
+  const onCancel = o.token?.onCancellationRequested(() => reader.fail(cancelledError(`Connection through ${name} cancelled`)));
   const timer = setTimeout(
     () => reader.fail(new Error(`the proxy did not answer within ${Math.round(o.timeoutMs / 1000)} seconds`)), o.timeoutMs);
   try {
@@ -171,16 +171,14 @@ export async function connectThroughProxy(
     return socket;
   } catch (error) {
     socket.destroy();
-    if (error instanceof ProxyLoginNeeded) {
+    if (error instanceof ProxyLoginNeeded || o.token?.isCancellationRequested) {
       throw error;
     }
     const { message } = error as Error;
     throw routeError(`Proxy ${name}: ${message}`, { permanent: /getaddrinfo|needs a login|does not take/.test(message), cause: error as Error });
   } finally {
     clearTimeout(timer);
-    reader.stop();
-    if (!socket.destroyed) {
-      socket.off('error', onError);
-    }
+    onCancel?.dispose();
+    reader.stop(); // the error listener stays: an error can come before the SSH login listens
   }
 }

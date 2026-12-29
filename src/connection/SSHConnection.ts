@@ -22,6 +22,8 @@ import { windowsPathProblem } from '../utils/windowsServer';
 import { buildHostId, buildServerKey, describeRoute } from '../utils/hostId';
 import { isPrivateKeyEncrypted, opensPrivateKey } from './keyEncryption';
 import { checkKnownHosts, knownHostsPath, preferListedKeys } from './knownHostsFile';
+import { prepareRoute, type Route, type RouteOptions } from './route';
+import { isRouteError } from './routeErrors';
 import { CredentialService, SavedCredential } from '../services/CredentialService';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { askInTurn, askLoginInput } from '../utils/loginQuestions';
@@ -364,6 +366,11 @@ export class SSHConnection implements ISSHConnection {
   /** Established tunnel sockets per forward (local port), destroyed on stop/disconnect. */
   private _forwardSockets: Map<number, Set<net.Socket>> = new Map();
   private _credential: SavedCredential | undefined;
+  private readonly _isJumpHost: boolean;
+  /** The id its passwords and passphrases are saved under. */
+  private readonly _accountId: string;
+  /** Jump host or proxy in use, null for a direct connection. */
+  private _route: Route | null = null;
   private _capabilities: ServerCapabilities | null = null;
   private _isWindowsServer = false;
   /** Each search there is a PowerShell of its own and holds a channel; a server allows 10 by default. */
@@ -388,9 +395,15 @@ export class SSHConnection implements ISSHConnection {
   private readonly _onFileChange = new vscode.EventEmitter<{ remotePath: string; event: 'modify' | 'delete' | 'create' }>();
   public readonly onFileChange = this._onFileChange.event;
 
-  constructor(public readonly host: IHostConfig, credential?: SavedCredential) {
+  /**
+   * @param options.jumpHostAccount set for a jump host: it only passes on connections, no command
+   *   runs on it, and its saved passwords are those of this id
+   */
+  constructor(public readonly host: IHostConfig, credential?: SavedCredential, options: { jumpHostAccount?: string } = {}) {
     this.id = buildHostId(host);
     this._credential = credential;
+    this._isJumpHost = options.jumpHostAccount !== undefined;
+    this._accountId = options.jumpHostAccount ?? this.id;
   }
 
   /** Server OS / watch-method capabilities (SSH-specific, detected after connect). */
@@ -565,8 +578,15 @@ export class SSHConnection implements ISSHConnection {
     };
 
     try {
+      // First the way to the server, so that its questions come in the order of the connections
+      this._route ??= await this.prepareRoute(client, { token: questions.token, background: this.keepSavedPassword, timeoutMs: timeout });
       authConfig = untriedKeys ? { tryKeyboard: true } : await this.buildAuthConfig(moreKeys);
       if (this._client !== client) {
+        throw new ConnectionError('Disconnected while connecting');
+      }
+      const sock = await this._route?.open();
+      if (this._client !== client) {
+        sock?.destroy();
         throw new ConnectionError('Disconnected while connecting');
       }
       const advertisedAuth = Object.keys(authConfig).filter(k => k !== 'passphrase');
@@ -636,7 +656,9 @@ export class SSHConnection implements ISSHConnection {
           if (e.level === 'agent') {
             return; // the SSH agent did not answer: ssh2 goes on with the next login method
           }
-          if (e.level === 'client-authentication' || isTooManyFailures(e)) {
+          if (isRouteError(e)) {
+            reject(e);
+          } else if (e.level === 'client-authentication' || isTooManyFailures(e)) {
             reject(new AuthenticationError(`Authentication failed: ${err.message}.`, err));
           } else {
             reject(new ConnectionError(`Connection error: ${err.message}`, err));
@@ -708,6 +730,7 @@ export class SSHConnection implements ISSHConnection {
         const algorithms = getKnownHosts()[buildServerKey(this.host)] ? undefined : preferListedKeys(this.host.host, this.host.port);
         client.connect({
           ...(algorithms ? { algorithms } : {}),
+          ...(sock ? { sock } : {}),
           host: this.host.host,
           port: this.host.port,
           username: this.host.username,
@@ -757,18 +780,20 @@ export class SSHConnection implements ISSHConnection {
       infoLog('ssh-connect', 'server-kind', { connectionId: this.id, windows: this._isWindowsServer });
       this.setState(ConnectionState.Connected);
 
-      // Detect server capabilities in background (don't block connection)
-      this.detectCapabilities().catch(() => {
-        // Silently ignore capability detection errors - will fall back to poll
-      });
+      if (!this._isJumpHost) {
+        // Detect server capabilities in background (don't block connection)
+        this.detectCapabilities().catch(() => {
+          // Silently ignore capability detection errors - will fall back to poll
+        });
+      }
 
       if (progress.typedPassword && !this._credential && !progress.keyAccepted) {
         // Same as the password asked for before a login: saved for next time, but only now it is known to work
         const creds = CredentialService.getInstance();
         try {
-          await creds.save(this.id, 'password', progress.typedPassword);
+          await creds.save(this._accountId, 'password', progress.typedPassword);
           // As with a password entered before the login: pinned folders are kept with this account
-          this._credential = creds.listCredentials(this.id).find((c) => c.type === 'password' && c.label === 'Default');
+          this._credential = creds.listCredentials(this._accountId).find((c) => c.type === 'password' && c.label === 'Default');
         } catch (err) {
           infoLog('ssh-connect', 'save-password-failed', { connectionId: this.id, errorMessage: (err as Error).message });
         }
@@ -787,15 +812,38 @@ export class SSHConnection implements ISSHConnection {
         await this.attemptLogin(moreKeys);
         return;
       }
+      const routeProblem = isRouteError(error) || error instanceof AuthenticationError ? undefined : this._route?.problem?.();
       this._client = null;
       this.setState(ConnectionState.Error);
       this.closeClient(client);
-      throw await this.forgetRejectedSecret(error as Error, authConfig, progress);
+      this.releaseRoute();
+      throw routeProblem ?? await this.forgetRejectedSecret(error as Error, authConfig, progress);
     } finally {
       questions.cancel();
       questions.dispose();
       this._cancelConnect = null;
     }
+  }
+
+  /** Never undefined for a server with a route: it must not be connected to directly then. */
+  private async prepareRoute(client: Client, options: RouteOptions): Promise<Route | null> {
+    const route = await prepareRoute(this.host, options);
+    if (this._client !== client) {
+      route?.release();
+      throw this.cancelledError();
+    }
+    return route ?? null;
+  }
+
+  private releaseRoute(): void {
+    const route = this._route;
+    this._route = null;
+    route?.release();
+  }
+
+  /** The account a question is about, with the way to it unless it is direct. */
+  private get accountText(): string {
+    return [`${this.host.username}@${this.host.host}`, describeRoute(this.host), this._isJumpHost ? '(jump host)' : ''].filter(Boolean).join(' ');
   }
 
   private cancelledError(): SSHError {
@@ -805,7 +853,7 @@ export class SSHConnection implements ISSHConnection {
   /** Ask the user something the login needs. The title says which account it is for. */
   private askLoginQuestion(prompt: string, hidden: boolean): Thenable<string | undefined> {
     return askLoginInput({
-      title: `Log in to ${this.host.username}@${this.host.host}`,
+      title: `Log in to ${this.accountText}`,
       prompt,
       password: hidden,
       ignoreFocusOut: true,
@@ -852,7 +900,7 @@ export class SSHConnection implements ISSHConnection {
       if (!this._credential && authConfig.password === undefined && !progress.passwordAsked && methodsLeft.includes('password')) {
         progress.passwordAsked = true;
         diagLog('ssh-connect', 'ask-password', { connectionId: this.id });
-        const password = await hooks.ask(`Password for ${username}@${this.host.host}`);
+        const password = await hooks.ask(`Password for ${this.accountText}`);
         if (!hooks.isCurrent()) { return; }
         if (!password) {
           hooks.cancel();
@@ -891,13 +939,13 @@ export class SSHConnection implements ISSHConnection {
    */
   private async savedPassphrase(key: Buffer): Promise<{ value: string; savedAsPassword: boolean } | undefined> {
     const creds = CredentialService.getInstance();
-    const saved = await creds.get(this.id, 'passphrase');
+    const saved = await creds.get(this._accountId, 'passphrase');
     if (saved && opensPrivateKey(key, saved)) { return { value: saved, savedAsPassword: false }; }
-    const old = await creds.get(this.id, 'password');
+    const old = await creds.get(this._accountId, 'password');
     if (!old || !opensPrivateKey(key, old)) { return undefined; }
     if (!saved) {
-      await creds.save(this.id, 'passphrase', old);
-      await creds.forgetRejectedPassword(this.id, old);
+      await creds.save(this._accountId, 'passphrase', old);
+      await creds.forgetRejectedPassword(this._accountId, old);
     }
     return { value: old, savedAsPassword: true };
   }
@@ -927,7 +975,7 @@ export class SSHConnection implements ISSHConnection {
     const account = this._credential;
     return account?.type === 'password' && account.label === 'Default'
       && (!!this.host.privateKeyPath || !!findAgent() || readDefaultKeys().length > 0)
-      && !await CredentialService.getInstance().getCredentialSecret(this.id, account.id);
+      && !await CredentialService.getInstance().getCredentialSecret(this._accountId, account.id);
   }
 
   /** The passphrase of a default key, saved once it opens the key. Undefined: go on without this key. */
@@ -941,7 +989,7 @@ export class SSHConnection implements ISSHConnection {
       const passphrase = await ask(`${attempt === 0 ? '' : 'Wrong passphrase. '}Passphrase for ${key.path}`);
       if (!passphrase) { return undefined; }
       if (opensPrivateKey(key.data, passphrase)) {
-        await CredentialService.getInstance().save(this.id, 'passphrase', passphrase);
+        await CredentialService.getInstance().save(this._accountId, 'passphrase', passphrase);
         return passphrase;
       }
     }
@@ -957,14 +1005,14 @@ export class SSHConnection implements ISSHConnection {
     const creds = CredentialService.getInstance();
     if (!this._credential && authConfig.passphrase && error.message.startsWith('Cannot parse privateKey')) {
       infoLog('ssh-connect', 'saved-passphrase-removed', { connectionId: this.id });
-      await creds.forgetPassphrase(this.id);
+      await creds.forgetPassphrase(this._accountId);
       return error;
     }
     // ssh2 uses the same level when a key could not sign: that says nothing about the password
     const cause = (error as SSHError).cause as (Error & { level?: string }) | undefined;
     const rejected = !!cause && ((cause.level === 'client-authentication' && !/\bsigning\b/.test(cause.message)) || isTooManyFailures(cause));
     if (!rejected || !progress.passwordSent || progress.userAnswered || typeof authConfig.password !== 'string') { return error; }
-    const removed = await creds.forgetRejectedPassword(this.id, authConfig.password, this._credential?.id);
+    const removed = await creds.forgetRejectedPassword(this._accountId, authConfig.password, this._credential?.id);
     infoLog('ssh-connect', 'login-rejected', { connectionId: this.id, savedPasswordRemoved: removed });
     return removed
       ? new AuthenticationError(
@@ -1049,14 +1097,14 @@ export class SSHConnection implements ISSHConnection {
     if (this._credential) {
       if (this._credential.type === 'password') {
         // Get password from credential storage
-        let password = await creds.getCredentialSecret(this.id, this._credential.id);
+        let password = await creds.getCredentialSecret(this._accountId, this._credential.id);
         if (!password) {
           // Password not found: ask for it, and in the same turn whether to keep it
           const { label } = this._credential;
           const token = this._questions?.token;
           const entered = await askInTurn(async () => {
             const value = await vscode.window.showInputBox({
-              prompt: `Enter password for ${label} (${this.host.username}@${this.host.host})`,
+              prompt: `Enter password for ${label} (${this.accountText})`,
               password: true,
               ignoreFocusOut: true,
             }, token);
@@ -1067,13 +1115,13 @@ export class SSHConnection implements ISSHConnection {
           }, token);
           password = entered?.value;
           if (!password) {
-            throw new AuthenticationError('Password is required');
+            throw this._isJumpHost ? this.cancelledError() : new AuthenticationError('Password is required');
           }
           if (entered?.save) {
-            await creds.updateCredentialPassword(this.id, this._credential.id, password);
+            await creds.updateCredentialPassword(this._accountId, this._credential.id, password);
           } else {
             // Store in session only
-            creds.setSessionCredential(this.id, this._credential.id, password);
+            creds.setSessionCredential(this._accountId, this._credential.id, password);
           }
         }
         authMethods.password = password;
@@ -1087,7 +1135,7 @@ export class SSHConnection implements ISSHConnection {
         if (fs.existsSync(keyPath)) {
           authMethods.privateKey = fs.readFileSync(keyPath);
           // Get passphrase if stored
-          const passphrase = await creds.getCredentialSecret(this.id, this._credential.id);
+          const passphrase = await creds.getCredentialSecret(this._accountId, this._credential.id);
           if (passphrase) {
             authMethods.passphrase = passphrase;
           }
@@ -1119,7 +1167,7 @@ export class SSHConnection implements ISSHConnection {
         if (isPrivateKeyEncrypted(key.data)) {
           const saved = await this.savedPassphrase(key.data);
           if (saved?.savedAsPassword) { notAPassword = saved.value; }
-          key.passphrase = saved?.value ?? await creds.getOrPrompt(this.id, 'passphrase', `Passphrase for ${this.host.privateKeyPath}`, this._questions?.token);
+          key.passphrase = saved?.value ?? await creds.getOrPrompt(this._accountId, 'passphrase', `Passphrase for ${this.host.privateKeyPath}`, this._questions?.token);
         }
       }
     }
@@ -1153,15 +1201,15 @@ export class SSHConnection implements ISSHConnection {
     // a genuine fallback if the key/agent is rejected, without bugging the user.
     const haveAgent = !!authMethods.agent;
     const password = haveKey || haveAgent
-      ? await creds.get(this.id, 'password')
-      : await creds.getOrPrompt(this.id, 'password', `Password for ${this.host.username}@${this.host.host}`, this._questions?.token);
+      ? await creds.get(this._accountId, 'password')
+      : await creds.getOrPrompt(this._accountId, 'password', `Password for ${this.accountText}`, this._questions?.token);
     if (password && password !== notAPassword) {
       authMethods.password = password;
     }
 
     // If no auth methods available, throw error
     if (Object.keys(authMethods).length === 0 && !haveKey) {
-      throw new AuthenticationError('No authentication method available');
+      throw this._isJumpHost ? this.cancelledError() : new AuthenticationError('No authentication method available');
     }
 
     // Enable trying all auth methods
@@ -1214,6 +1262,7 @@ export class SSHConnection implements ISSHConnection {
     }
     this._portForwards.clear();
     this._forwardSockets.clear();
+    this.releaseRoute();
     this.setState(ConnectionState.Disconnected);
   }
 
@@ -1259,10 +1308,13 @@ export class SSHConnection implements ISSHConnection {
     this._client = null;
     this._questions?.cancel();
     this._cancelConnect?.();
+    const route = this._route;
+    this._route = null;
     this.handleDisconnect();
     if (client) {
       this.closeClient(client);
     }
+    route?.release(); // after the goodbye, which goes this way too
   }
 
   /** Serialization promise for SFTP session creation — prevents duplicate sessions from concurrent calls */

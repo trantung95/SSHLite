@@ -10,16 +10,16 @@ const MAX_DEPTH = 16;
 /** Stops files that include each other in many ways; no real configuration comes near it. */
 const MAX_INCLUDES = 2000;
 
-type Settings = Record<string, string | string[]>;
+export type SSHSettings = Record<string, string | string[]>;
 
 /** The modification time of a file or folder that was read, undefined when it did not exist. */
 type Stamp = Map<string, number | undefined>;
 
 export interface SSHConfigTree {
   /** Every host with a name of its own, the file its `Host` line is in, and what `ssh <name>` would use. */
-  hosts: Array<{ name: string; file: string; settings: Settings }>;
+  hosts: Array<{ name: string; file: string; settings: SSHSettings }>;
   /** The settings for any name, from the blocks with a pattern. Never starts a program. */
-  settingsFor(name: string): Settings;
+  settingsFor(name: string): SSHSettings;
   /** False when a file that was read, or a folder that was searched, has changed since. */
   isCurrent(): boolean;
 }
@@ -289,12 +289,12 @@ export function readSSHConfigTree(configPath: string, reader: SSHConfigReader): 
     const { lines, file } = linesFor(name);
     // No file: its Host line is in a file that a block includes for other servers only
     if (file) {
-      hosts.push({ name, file, settings: lines.compute(name) as Settings });
+      hosts.push({ name, file, settings: lines.compute(name) as SSHSettings });
     }
   }
   return {
     hosts,
-    settingsFor: (name) => withoutPrograms(linesFor(name).lines).compute(name) as Settings,
+    settingsFor: (name) => withoutPrograms(linesFor(name).lines).compute(name) as SSHSettings,
     isCurrent: () => [...seen].every(([file, time]) => modifiedAt(file) === time),
   };
 }

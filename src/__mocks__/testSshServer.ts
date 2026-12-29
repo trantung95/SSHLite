@@ -55,13 +55,11 @@ export async function startTestServer(o: TestServerOptions = {}): Promise<TestSe
       if (typeof target !== 'number') {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const protocol = (client as any)._protocol;
-        if (target === 'unreachable') { // ssh2 always refuses with reason 1
-          const { channelOpenFail } = protocol;
-          protocol.channelOpenFail = (channel: number) => {
-            protocol.channelOpenFail = channelOpenFail;
-            protocol.channelOpenFail(channel, 2, 'Connection refused');
-          };
-        }
+        const { channelOpenFail } = protocol; // ssh2's own reject() gives no text
+        protocol.channelOpenFail = (channel: number) => {
+          protocol.channelOpenFail = channelOpenFail;
+          protocol.channelOpenFail(channel, ...(target ? [2, 'Connection refused'] : [1, 'open failed']));
+        };
         reject();
         return;
       }
