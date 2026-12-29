@@ -370,6 +370,12 @@
         "icon": "$(pulse)"
       },
       {
+        "command": "sshLite.monitorAll",
+        "title": "Monitor All Connected Servers",
+        "category": "SSH Lite",
+        "icon": "$(dashboard)"
+      },
+      {
         "command": "sshLite.reconnectOrphanedFile",
         "title": "Reconnect to Server",
         "category": "SSH Lite",
@@ -377,13 +383,13 @@
       },
       {
         "command": "sshLite.quickStatus",
-        "title": "Quick Status (runs 10+ server commands)",
+        "title": "Quick Status (opens Monitor Server)",
         "category": "SSH Lite",
         "icon": "$(dashboard)"
       },
       {
         "command": "sshLite.diagnoseSlowness",
-        "title": "Diagnose Slowness",
+        "title": "Diagnose Slowness (opens Monitor Server)",
         "category": "SSH Lite",
         "icon": "$(pulse)"
       },
@@ -869,6 +875,16 @@
           "group": "1_modification@0"
         }
       ],
+      "commandPalette": [
+        {
+          "command": "sshLite.quickStatus",
+          "when": "false"
+        },
+        {
+          "command": "sshLite.diagnoseSlowness",
+          "when": "false"
+        }
+      ],
       "view/title": [
         {
           "command": "sshLite.addHost",
@@ -904,6 +920,11 @@
           "command": "sshLite.hostsViewAsTree",
           "when": "view == sshLite.hosts && !sshLite.hostsGrouped",
           "group": "navigation@5"
+        },
+        {
+          "command": "sshLite.monitorAll",
+          "when": "view == sshLite.hosts && sshLite.hasConnections",
+          "group": "2_monitor@1"
         },
         {
           "command": "sshLite.goToPath",
@@ -1928,6 +1949,7 @@
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "test:docker": "jest --config jest.docker.config.js --no-coverage",
+    "test:docker:monitor": "jest --config jest.docker.monitor.config.js --no-coverage",
     "test:docker:search-tools": "jest --config jest.docker.search-tools.config.js --no-coverage",
     "test:multios": "jest --config jest.multios.config.js --no-coverage",
     "test:windows-server": "jest --config jest.windows-server.config.js",

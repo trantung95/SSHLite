@@ -16,6 +16,9 @@ import { SshKeyService } from '../services/SshKeyService';
 import { FilenameIndexService } from '../services/FilenameIndexService';
 import { FileService } from '../services/FileService';
 import { ServerMonitorService } from '../services/ServerMonitorService';
+import { collect } from '../services/monitor/collect';
+import { listPorts, scanFolder, serviceLog } from '../services/monitor/details';
+import { MonitorPanel } from '../webviews/MonitorPanel';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { RemoteEnvDocumentProvider, RemoteCronDocumentProvider, buildUri, ENV_SCHEME, CRON_SCHEME } from '../providers/VirtualDocProviders';
 
@@ -83,17 +86,13 @@ describe('FTP no-crash capability guards', () => {
     await expect(FilenameIndexService.getInstance().buildIndex(ftpConn(), '/')).rejects.toThrow(FTP_ERR);
   });
 
-  it('ServerMonitorService exec/shell entry methods throw, never reach exec()', async () => {
-    const mon = ServerMonitorService.getInstance();
-    await expect(mon.quickStatus(ftpConn())).rejects.toThrow(FTP_ERR);
-    await expect(mon.diagnoseSlowness(ftpConn())).rejects.toThrow(FTP_ERR);
-    await expect(mon.watchStatus(ftpConn())).rejects.toThrow(FTP_ERR);
-    await expect(mon.checkService(ftpConn(), 'nginx')).rejects.toThrow(FTP_ERR);
-    await expect(mon.listServices(ftpConn())).rejects.toThrow(FTP_ERR);
-    await expect(mon.recentLogs(ftpConn())).rejects.toThrow(FTP_ERR);
-    await expect(mon.networkDiagnostics(ftpConn())).rejects.toThrow(FTP_ERR);
-    await expect(mon.watchLiveTerminal(ftpConn())).rejects.toThrow(FTP_ERR);
-    await expect(mon.openLiveMonitorPanel(ftpConn())).rejects.toThrow(FTP_ERR);
+  it('the server monitor throws, never reaches exec()', async () => {
+    await expect(ServerMonitorService.getInstance().watchLiveTerminal(ftpConn())).rejects.toThrow(FTP_ERR);
+    expect(() => MonitorPanel.show(ftpConn())).toThrow(FTP_ERR);
+    await expect(collect(ftpConn())).rejects.toThrow(FTP_ERR);
+    await expect(scanFolder(ftpConn(), '/')).rejects.toThrow(FTP_ERR);
+    await expect(listPorts(ftpConn())).rejects.toThrow(FTP_ERR);
+    await expect(serviceLog(ftpConn(), 'nginx')).rejects.toThrow(FTP_ERR);
   });
 
   it('FileService server-backup + properties methods throw (backup/exec)', async () => {

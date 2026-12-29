@@ -601,11 +601,12 @@ export function createMockQuickPick<T = any>(): any {
 
 // WebviewPanel mock factory (for window.createWebviewPanel). Drive the
 // webview->extension message channel with _fireMessage(msg) and simulate the
-// user closing the tab with _fireDispose().
+// user closing the tab with _fireDispose() or switching tabs with _setVisible().
 export function createMockWebviewPanel(): any {
   const messageEmitter = new EventEmitter<unknown>();
   const disposeEmitter = new EventEmitter<void>();
-  return {
+  const viewStateEmitter = new EventEmitter<unknown>();
+  const panel: any = {
     viewType: 'mock',
     title: 'mock',
     visible: true,
@@ -618,12 +619,17 @@ export function createMockWebviewPanel(): any {
       postMessage: jest.fn().mockResolvedValue(true),
     },
     onDidDispose: disposeEmitter.event,
-    onDidChangeViewState: new EventEmitter<unknown>().event,
+    onDidChangeViewState: viewStateEmitter.event,
     reveal: jest.fn(),
     dispose: jest.fn(() => disposeEmitter.fire()),
     _fireMessage: (msg: unknown) => messageEmitter.fire(msg),
     _fireDispose: () => disposeEmitter.fire(),
+    _setVisible: (visible: boolean) => {
+      panel.visible = visible;
+      viewStateEmitter.fire({ webviewPanel: panel });
+    },
   };
+  return panel;
 }
 
 // Helper to set config values for testing

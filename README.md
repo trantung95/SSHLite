@@ -26,9 +26,9 @@ One search box instead of <code>grep -r</code> on each server. Click a result to
 A full terminal, already in the right place. No second login.
 </td>
 <td valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/guide/monitor.md"><img src="docs/images/monitor.png" alt="Server monitor with processor, memory, disk and process list"></a><br>
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/guide/monitor.md"><img src="docs/images/monitor.png" alt="Server monitor that names the problem and shows processor, memory, disk, network and services"></a><br>
 <b>See what a server is doing</b><br>
-Processor, memory, disk and the busiest processes. Manage services and scheduled jobs from the same menu.
+The first line names the problem. One more click shows the process, folder or service behind it.
 </td>
 </tr>
 <tr>
@@ -82,7 +82,7 @@ SSH Lite runs on your own computer, also in a window that is connected with Remo
 
 **1.0.11** - SSH Lite is now listed as "SSH" in the Marketplace. It is the same extension, and your servers and settings stay as they are. Version 1.0.10 also changed only the name.
 
-[Full changelog](https://github.com/trantung95/SSHLite/blob/master/.adn/CHANGELOG.md) · [All 117 commands](https://github.com/trantung95/SSHLite/blob/master/docs/COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)
+[Full changelog](https://github.com/trantung95/SSHLite/blob/master/.adn/CHANGELOG.md) · [All 118 commands](https://github.com/trantung95/SSHLite/blob/master/docs/COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)
 
 ## License
 

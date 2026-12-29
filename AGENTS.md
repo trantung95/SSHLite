@@ -18,14 +18,14 @@ npm run docs:commands                    # Regenerate docs/COMMANDS.md from pack
 
 ## Commands Count — All Locations (CRITICAL)
 
-When adding or removing a command, update the count in **all 5 places** (currently **117**):
+When adding or removing a command, update the count in **all 5 places** (currently **118**):
 
 | File | Location |
 |------|----------|
-| `README.md` | line ~85: `[All 117 commands]` (links under Release Notes) |
-| `.adn/configuration/commands-reference.md` | line 3: `All 117 commands` |
-| `.adn/flow/extension-activation.md` | line ~101: `All 117 commands` |
-| `.adn/README.md` | line ~43: `All 117 commands` |
+| `README.md` | line ~85: `[All 118 commands]` (links under Release Notes) |
+| `.adn/configuration/commands-reference.md` | line 3: `All 118 commands` |
+| `.adn/flow/extension-activation.md` | line ~101: `All 118 commands` |
+| `.adn/README.md` | line ~43: `All 118 commands` |
 | `docs/COMMANDS.md` | **AUTO** — run `npm run docs:commands` |
 
 Get current count: `node -e "const p=require('./package.json'); console.log(p.contributes.commands.length)"`
@@ -76,7 +76,8 @@ src/
                         # batchAndScript, key, diff (registered via registerSshToolsCommands())
   providers/            # HostTreeProvider, FileTreeProvider, FileDecorationProvider,
                         # ActivityTreeProvider, PortForwardTreeProvider
-  webviews/             # SearchPanel (cross-server search), SupportViewProvider (promo/links WebviewView), DonatePanel (Bánh Mì donate webview), ConnectionImportPanel (import review UI, issue #11)
+  webviews/             # SearchPanel (cross-server search), SupportViewProvider (promo/links WebviewView), DonatePanel (Bánh Mì donate webview), ConnectionImportPanel (import review UI, issue #11),
+                        # MonitorPanel + MonitorFleetPanel (server monitor; measuring and verdict in services/monitor/)
   donate/               # donateInfo.ts — single source of truth for donate data (README mirrors it; donateInfo.test.ts enforces sync)
 .adn/                   # Deep documentation (project DNA)
 ```
@@ -181,7 +182,7 @@ The repo vendors two Anthropic design skills under `.agents/skills/` so any comp
 
 | Skill | Invoke when | Scope in this repo |
 |------|-------------|--------------------|
-| `frontend-design` | Building or reshaping ANY webview UI | The 5 webviews: Search (`src/webviews/SearchPanel.ts` + `webview-src/search/`), Support / NPC (`SupportViewProvider.ts` + `webview-src/support/`), Connection Import (`ConnectionImportPanel.ts`), Donate (`DonatePanel.ts`), Server Monitor (`ServerMonitorService.ts` `getMonitorWebviewContent()`) |
+| `frontend-design` | Building or reshaping ANY webview UI | The 5 webviews: Search (`src/webviews/SearchPanel.ts` + `webview-src/search/`), Support / NPC (`SupportViewProvider.ts` + `webview-src/support/`), Connection Import (`ConnectionImportPanel.ts`), Donate (`DonatePanel.ts`), Server Monitor (`MonitorPanel.ts`, `MonitorFleetPanel.ts` + `webview-src/monitor/`) |
 | `canvas-design` | Crafting static visual art / picking type | The pixel-art **NPC** coder mascot, marketplace/store screenshots, donate-page art, icons. Bundles a pixel/display font library (Pixelify Sans, Silkscreen, ...) under `.agents/skills/canvas-design/canvas-fonts/` |
 
 - `frontend-design` outputs working HTML/CSS/JS; `canvas-design` outputs static PNG/PDF art (NOT web UI, NOT the HTML5 `<canvas>` API) - use it for art direction and as a font source, then port the look into the webview code.

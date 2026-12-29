@@ -1,0 +1,26 @@
+Not recorded: written from the manual pages of FreeBSD 14 (mount, df, jail)
+===MOUNTED:abc===
+zroot/ROOT/default on / (zfs, local, noatime, nfsv4acls)
+devfs on /dev (devfs)
+fdescfs on /dev/fd (fdescfs)
+zroot/home on /home (zfs, local, noatime, nfsv4acls)
+zroot/tmp on /tmp (zfs, local, noatime, nosuid, nfsv4acls)
+zroot/quota on /srv/backup (zfs, local, noatime, nfsv4acls)
+/dev/da0p1 on /boot/efi (msdosfs, local)
+procfs on /proc (procfs, local)
+linprocfs on /compat/linux/proc (linprocfs, local)
+devfs on /jails/web/dev (devfs)
+nas:/export on /mnt/nas (nfs)
+===DF:abc===
+Filesystem         1024-blocks      Used     Avail Capacity  Mounted on
+zroot/ROOT/default   110000000  10000000 100000000     9%    /
+devfs                        1         1         0   100%    /dev
+fdescfs                      1         1         0   100%    /dev/fd
+zroot/home           400000000 300000000 100000000    75%    /home
+zroot/tmp            100000096        96 100000000     0%    /tmp
+zroot/quota            5000000   4900000    100000    98%    /srv/backup
+/dev/da0p1              266144      1280    264864     0%    /boot/efi
+procfs                       8         8         0   100%    /proc
+linprocfs                    8         8         0   100%    /compat/linux/proc
+devfs                        1         1         0   100%    /jails/web/dev
+===END:abc===

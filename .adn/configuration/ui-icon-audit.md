@@ -66,8 +66,8 @@ File Transfer Protocol (FTP) dùng icon protocol group `cloud` trong source 1.0.
 | 43 | `sshLite.clearAuditLog` | Clear Audit Log | `clear-all` |
 | 44 | `sshLite.monitor` | Monitor Server | `pulse` |
 | 45 | `sshLite.reconnectOrphanedFile` | Reconnect to Server | `plug` |
-| 46 | `sshLite.quickStatus` | Quick Status (runs 10+ server commands) | `dashboard` |
-| 47 | `sshLite.diagnoseSlowness` | Diagnose Slowness | `pulse` |
+| 46 | `sshLite.quickStatus` | Quick Status (opens Monitor Server) | `dashboard` |
+| 47 | `sshLite.diagnoseSlowness` | Diagnose Slowness (opens Monitor Server) | `pulse` |
 | 48 | `sshLite.clearCredentials` | Clear Saved Credentials | `trash` |
 | 49 | `sshLite.addCredential` | Add Credential | `add` |
 | 50 | `sshLite.connectWithCredential` | Connect with Credential | `plug` |

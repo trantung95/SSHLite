@@ -1,0 +1,59 @@
+===MOUNTS:abc===
+overlay / overlay rw,relatime 0 0
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+tmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755 0 0
+devpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666 0 0
+sysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0
+cgroup /sys/fs/cgroup cgroup2 ro,nosuid,nodev,noexec,relatime 0 0
+mqueue /dev/mqueue mqueue rw,nosuid,nodev,noexec,relatime 0 0
+shm /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0
+/dev/sde /etc/resolv.conf ext4 rw,relatime 0 0
+/dev/sde /etc/hostname ext4 rw,relatime 0 0
+/dev/sde /etc/hosts ext4 rw,relatime 0 0
+proc /proc/bus proc ro,nosuid,nodev,noexec,relatime 0 0
+proc /proc/fs proc ro,nosuid,nodev,noexec,relatime 0 0
+proc /proc/irq proc ro,nosuid,nodev,noexec,relatime 0 0
+proc /proc/sys proc ro,nosuid,nodev,noexec,relatime 0 0
+proc /proc/sysrq-trigger proc ro,nosuid,nodev,noexec,relatime 0 0
+tmpfs /proc/acpi tmpfs ro,relatime 0 0
+tmpfs /proc/interrupts tmpfs rw,nosuid,size=65536k,mode=755 0 0
+tmpfs /proc/kcore tmpfs rw,nosuid,size=65536k,mode=755 0 0
+tmpfs /proc/keys tmpfs rw,nosuid,size=65536k,mode=755 0 0
+tmpfs /proc/latency_stats tmpfs rw,nosuid,size=65536k,mode=755 0 0
+tmpfs /proc/timer_list tmpfs rw,nosuid,size=65536k,mode=755 0 0
+tmpfs /proc/scsi tmpfs ro,relatime 0 0
+tmpfs /sys/firmware tmpfs ro,relatime 0 0
+===DF:abc===
+Filesystem     1024-blocks     Used Available Capacity Mounted on
+overlay         1055762868 44025256 958034140       5% /
+tmpfs                65536        0     65536       0% /dev
+shm                  65536        0     65536       0% /dev/shm
+/dev/sde        1055762868 44025256 958034140       5% /etc/resolv.conf
+/dev/sde        1055762868 44025256 958034140       5% /etc/hostname
+/dev/sde        1055762868 44025256 958034140       5% /etc/hosts
+tmpfs              8103244        0   8103244       0% /proc/acpi
+tmpfs                65536        0     65536       0% /proc/interrupts
+tmpfs                65536        0     65536       0% /proc/kcore
+tmpfs                65536        0     65536       0% /proc/keys
+tmpfs                65536        0     65536       0% /proc/latency_stats
+tmpfs                65536        0     65536       0% /proc/timer_list
+tmpfs              8103244        0   8103244       0% /proc/scsi
+tmpfs              8103244        0   8103244       0% /sys/firmware
+===INODES:abc===
+Filesystem       Inodes   IUsed    IFree IUse% Mounted on
+overlay        67108864 1480472 65628392    3% /
+tmpfs           2025811      16  2025795    1% /dev
+shm             2025811       1  2025810    1% /dev/shm
+/dev/sde       67108864 1480472 65628392    3% /etc/resolv.conf
+/dev/sde       67108864 1480472 65628392    3% /etc/hostname
+/dev/sde       67108864 1480472 65628392    3% /etc/hosts
+tmpfs           2025811       1  2025810    1% /proc/acpi
+tmpfs           2025811      16  2025795    1% /proc/interrupts
+tmpfs           2025811      16  2025795    1% /proc/kcore
+tmpfs           2025811      16  2025795    1% /proc/keys
+tmpfs           2025811      16  2025795    1% /proc/latency_stats
+tmpfs           2025811      16  2025795    1% /proc/timer_list
+tmpfs           2025811       1  2025810    1% /proc/scsi
+tmpfs           2025811       1  2025810    1% /sys/firmware
+===REMOTE:abc===
+===END:abc===

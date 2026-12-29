@@ -51,8 +51,9 @@ SSHLite/
       AuditService.test.ts                # Audit and Remote-SSH storage tests
       ActivityService.ts                  # Operation tracking, grouping
       ActivityService.test.ts             # Activity tests
-      ServerMonitorService.ts             # Server diagnostics (quick status, watch)
-      ServerMonitorService.test.ts        # Monitor tests
+      ServerMonitorService.ts             # Opens htop or its replacement in a terminal
+      ServerMonitorService.test.ts        # Tests of the command line for that terminal
+      monitor/                            # Server monitor: scripts, parsers, verdict (see features/server-monitor.md)
       CommandGuard.ts                     # Man-in-the-middle activity tracking
       CommandGuard.test.ts                # CommandGuard tests
       FolderHistoryService.ts             # Folder access history for preloading
@@ -126,13 +127,14 @@ SSHLite/
       webviewDom.ts                       # Small page model for webview script tests
     integration/
       docker-ssh.test.ts                  # Docker-based SSH integration tests
-      docker-hosts-*.test.ts              # Hosts panel features on real servers (crud, connection, files, monitor, tools, search)
+      docker-hosts-*.test.ts              # Hosts panel features on real servers (crud, connection, files, terminal, tools, search)
       docker-ftp-fileops.test.ts          # FTP smoke: file round-trip vs vsftpd (issue #9)
       docker-ftp-servers.test.ts          # FTPConnection matrix: vsftpd + pure-ftpd + FTPS/TLS (issue #9)
       docker-ftp-fileservice.test.ts      # Real FileService vs live FTP: openRemoteFile/delete/cross-host (issue #9)
       multi-server.test.ts                # Multi-server integration tests
       multi-os-ssh.test.ts                # Multi-OS SSH tests
       multios-monitor.test.ts             # Multi-OS monitor tests
+      docker-monitor.test.ts              # Monitor on systemd, limited container, BusyBox (npm run test:docker:monitor)
       multios-commandguard.test.ts        # Multi-OS CommandGuard tests
       multios-auth.test.ts                # Multi-OS auth tests
       multios-connection.test.ts          # Multi-OS connection tests

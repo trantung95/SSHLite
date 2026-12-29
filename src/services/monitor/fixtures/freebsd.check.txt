@@ -1,0 +1,34 @@
+Not recorded: written from the manual pages of FreeBSD 14 (sysctl, ps, mount, df). A server with a ZFS pool that does nothing.
+===SELF:abc===
+40310
+===HOST:abc===
+bsd
+===OS:abc===
+FreeBSD 14.1-RELEASE
+===SYSCTL:abc===
+hw.ncpu: 4
+hw.physmem: 34253414400
+hw.pagesize: 4096
+vm.loadavg: { 0.21 0.30 0.28 }
+kern.boottime: { sec = 1766000000, usec = 512345 } Wed Dec 17 19:33:20 2025
+vm.stats.vm.v_free_count: 210000
+vm.stats.vm.v_inactive_count: 260000
+vm.stats.vm.v_laundry_count: 10000
+kstat.zfs.misc.arcstats.size: 21474836480
+kstat.zfs.misc.arcstats.c_min: 1073741824
+now: 1766864000
+===VMSTAT:abc===
+===TICKS1:abc===
+1000 0 2000 100 900000
+===BSDPS:abc===
+  PID  PPID USER     %CPU    RSS STAT     ELAPSED COMMAND
+    0     0 root      0.0   2160 DLs  10-00:00:00 [kernel]
+    1     0 root      0.0   1200 SLs  10-00:00:00 /sbin/init
+   11     0 root    398.3     64 RNL  10-00:00:00 [idle]
+  812     1 postgres   1.2 210400 Ss    9-23:50:01 postgres: checkpointer (postgres)
+40310 40300 me        0.0   3100 S          00:00 sh -c M=:abc; L=$LC_ALL
+40322 40310 me        0.0   2900 R          00:00 ps -axo pid,ppid,user,%cpu,rss,state,etime,args
+===TOP:abc===
+===TICKS2:abc===
+1004 0 2004 100 900392
+===END:abc===

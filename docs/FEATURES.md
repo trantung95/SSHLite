@@ -59,8 +59,10 @@ New here? Start with **[Add a server and connect](guide/add-server.md)**, then *
 
 | I want to... | Guide |
 |---|---|
-| See processor, memory and disk use | **[Watch a server live](guide/monitor.md)** |
+| See processor, memory, disk and network use | **[See what a server is doing](guide/monitor.md)** |
 | Find out why a server is slow | **[Find out why a server is slow](guide/diagnose.md)** |
+| Check all connected servers | **[Check all servers at once](guide/monitor-all.md)** |
+| Find out what fills a disk | **[Find out what fills a disk](guide/disk-space.md)** |
 | Find or stop a process | **[Find or stop a process](guide/processes.md)** |
 | Start, stop or restart a service | **[Manage services](guide/services.md)** |
 | See the environment variables | **[Environment variables](guide/environment.md)** |

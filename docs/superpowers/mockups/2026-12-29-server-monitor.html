@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup: Server Monitor mới của SSH Lite</title>
+<style>
+/* Values of the "Dark Modern" and "Light Modern" themes. The product uses the --vscode-* variables. */
+:root {
+  --bg: #ffffff; --fg: #3b3b3b; --strong: #1f1f1f; --dim: #636363; --line: #e2e2e2; --hover: #f2f2f2; --selected: #e8f1fa;
+  --button: #005fb8; --button-fg: #ffffff; --button2: #e5e5e5; --button2-fg: #3b3b3b; --link: #005fb8; --focus: #005fb8;
+  --track: #e6e8eb; --fill-1: #1467b8; --fill-2: #5b9bd8; --fill-3: #a3c8ea; --hatch: #b9c3cd;
+  --warn: #7a5200; --bad: #b3200e; --identity: #b87400; --desk: #ececec; --chrome: #f8f8f8;
+}
+:root[data-theme="dark"] {
+  --bg: #1f1f1f; --fg: #cccccc; --strong: #ffffff; --dim: #a0a0a0; --line: #343434; --hover: #292929; --selected: #26313b;
+  --button: #0078d4; --button-fg: #ffffff; --button2: #313131; --button2-fg: #cccccc; --link: #4daafc; --focus: #2b9af3;
+  --track: #343638; --fill-1: #4aa3f0; --fill-2: #2f74ad; --fill-3: #295073; --hatch: #59636c;
+  --warn: #e2b93d; --bad: #ff8274; --identity: #e0a030; --desk: #141414; --chrome: #181818;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1f1f1f; --fg: #cccccc; --strong: #ffffff; --dim: #a0a0a0; --line: #343434; --hover: #292929; --selected: #26313b;
+    --button: #0078d4; --button-fg: #ffffff; --button2: #313131; --button2-fg: #cccccc; --link: #4daafc; --focus: #2b9af3;
+    --track: #343638; --fill-1: #4aa3f0; --fill-2: #2f74ad; --fill-3: #295073; --hatch: #59636c;
+    --warn: #e2b93d; --bad: #ff8274; --identity: #e0a030; --desk: #141414; --chrome: #181818;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--desk); color: var(--fg); font: 13px/1.5 "Segoe WPC", "Segoe UI", system-ui, sans-serif; }
+button, select { font: inherit; color: inherit; }
+:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
+
+/* Review tools: not part of the product */
+.review { padding: 14px 20px; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; background: var(--chrome); border-bottom: 1px solid var(--line); }
+.review strong { color: var(--strong); }
+.review label { display: flex; gap: 6px; align-items: center; color: var(--dim); }
+.review select { background: var(--bg); border: 1px solid var(--line); padding: 3px 6px; border-radius: 3px; color: var(--fg); }
+.stage { padding: 20px; display: flex; justify-content: center; }
+.frame { width: 100%; max-width: 980px; border: 1px solid var(--line); background: var(--bg); }
+.frame.narrow { max-width: 420px; }
+.tab { background: var(--chrome); border-bottom: 1px solid var(--line); }
+.tab span { display: inline-block; padding: 7px 14px; background: var(--bg); border-right: 1px solid var(--line); border-top: 1px solid var(--focus); color: var(--strong); }
+.notes { max-width: 980px; margin: 0 auto 40px; padding: 0 20px; }
+.notes h2 { font-size: 16px; color: var(--strong); margin: 22px 0 6px; }
+.notes p { max-width: 75ch; margin: 6px 0; }
+.notes table { border-collapse: collapse; width: 100%; }
+.notes th, .notes td { text-align: left; padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.notes th { color: var(--dim); font-weight: 600; }
+
+/* The product */
+.monitor { container-type: inline-size; padding: 16px 20px 14px; min-height: 560px; }
+.top { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: flex-start; justify-content: space-between; }
+.who h1 { margin: 0; font-size: 15px; font-weight: 600; color: var(--strong); }
+.facts { color: var(--dim); font-size: 12px; }
+.tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.btn { border: 0; border-radius: 3px; padding: 4px 11px; cursor: pointer; background: var(--button2); color: var(--button2-fg); }
+.btn.main { background: var(--button); color: var(--button-fg); }
+.btn:hover { filter: brightness(1.08); }
+.btn:disabled { opacity: .55; cursor: default; }
+.link { border: 0; background: none; padding: 0; color: var(--link); cursor: pointer; text-align: left; }
+.link:hover { text-decoration: underline; }
+.tools select { background: var(--button2); color: var(--button2-fg); border: 0; border-radius: 3px; padding: 4px 6px; }
+
+.verdict { margin: 18px 0 16px; padding-left: 30px; position: relative; }
+.verdict .icon { position: absolute; left: 0; top: 4px; width: 20px; height: 20px; }
+.verdict h2 { margin: 0; font-size: 20px; line-height: 1.35; font-weight: 600; color: var(--strong); text-wrap: balance; }
+.verdict p { margin: 2px 0 0; max-width: 78ch; }
+.also { margin: 8px 0 0; padding: 0; list-style: none; }
+.also li { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 2px 0; }
+.bad { color: var(--bad); } .warn { color: var(--warn); } .calm { color: var(--dim); }
+
+.rows { border-top: 1px solid var(--line); }
+.row { width: 100%; border: 0; border-bottom: 1px solid var(--line); background: none; cursor: pointer; text-align: left; padding: 7px 10px 7px 12px; min-height: 36px;
+  display: grid; grid-template-columns: 74px minmax(120px, 1fr) minmax(190px, 260px) 118px; gap: 14px; align-items: center; position: relative; font-variant-numeric: tabular-nums; }
+.watching .row { grid-template-columns: 74px minmax(110px, 1fr) 120px minmax(180px, 240px) 118px; }
+.row:hover { background: var(--hover); }
+.row[aria-pressed="true"] { background: var(--selected); }
+.row[aria-pressed="true"]::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--identity); }
+.row .name { color: var(--strong); font-weight: 600; }
+.row .value b { color: var(--strong); font-weight: 600; }
+.row .state { font-weight: 600; font-size: 12px; display: flex; gap: 5px; align-items: center; justify-content: flex-end; }
+.row .state svg { width: 14px; height: 14px; flex: none; }
+.bar { height: 14px; background: var(--track); border-radius: 2px; display: flex; gap: 2px; position: relative; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--fill-2); font-style: normal; font-size: 10px; line-height: 14px; color: #fff; padding-left: 5px; white-space: nowrap; overflow: hidden; }
+.bar i.first { background: var(--fill-1); } .bar i.rest { background: var(--fill-3); }
+:root[data-theme="dark"] .bar i.first { color: #10202e; }
+.bar i.cache { background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 5px); }
+.bar i.hot { outline: 2px solid var(--identity); outline-offset: -2px; }
+.bar .ticks { position: absolute; inset: 0; pointer-events: none; }
+.bar .ticks s { position: absolute; bottom: 0; height: 5px; width: 2px; background: var(--bg); }
+.plain { color: var(--fg); }
+.spark { height: 22px; width: 120px; display: block; }
+.spark path { fill: none; stroke: var(--fill-1); stroke-width: 1.5; }
+.spark line { stroke: var(--line); }
+
+.detail { padding-top: 14px; }
+.detail header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; align-items: baseline; margin-bottom: 6px; }
+.detail h3 { margin: 0; font-size: 13px; color: var(--strong); }
+.split { color: var(--dim); font-size: 12px; }
+.grid { overflow-x: auto; }
+.grid table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.grid th { font-weight: 600; font-size: 12px; color: var(--dim); text-align: left; padding: 4px 12px 4px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.grid td { padding: 4px 12px 4px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.grid .n { text-align: right; }
+.grid tbody tr:hover { background: var(--hover); }
+.grid code { font: 12px Consolas, "Cascadia Mono", monospace; }
+.grid td.cmd { max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
+.grid .act { text-align: right; padding-right: 0; }
+.grid tr[data-pid] .act .link { color: var(--dim); }
+.grid tr[data-pid]:hover .act .link, .grid tr[data-pid] .act .link:focus-visible { color: var(--link); }
+.mini { width: 130px; height: 8px; background: var(--track); border-radius: 2px; display: inline-block; vertical-align: middle; }
+.mini i { display: block; height: 100%; background: var(--fill-1); border-radius: 2px; }
+.crumb { margin: 14px 0 4px; }
+.foot { margin-top: 16px; color: var(--dim); font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px 18px; justify-content: space-between; }
+.stale .rows, .stale .detail { opacity: .6; }
+.stale .act { visibility: hidden; }
+.fleet .mini { width: 70px; }
+.wait .bar { animation: breathe 1.2s ease-in-out infinite alternate; }
+@keyframes breathe { from { opacity: 1 } to { opacity: .45 } }
+@media (prefers-reduced-motion: reduce) { .wait .bar { animation: none; } }
+
+@container (max-width: 640px) {
+  .row, .watching .row { grid-template-columns: 74px 1fr auto; gap: 3px 10px; }
+  .row .barcell { grid-column: 1 / -1; grid-row: 2; }
+  .row .sparkcell, .row .barcell:has(.plain:empty) { display: none; }
+  .row .value { grid-column: 2; grid-row: 1; }
+  .row .state { grid-column: 3; grid-row: 1; }
+  .hide-narrow { display: none; }
+  .grid td.cmd { max-width: 150px; }
+  .grid th, .grid td { padding-right: 8px; }
+  .mini { width: 44px; }
+  .fleet .mini { display: none; }
+  .fleet td:nth-child(2) { white-space: normal; }
+}
+</style>
+</head>
+<body>
+<div class="review">
+  <strong>Mockup · dữ liệu mẫu</strong>
+  <label>Tình huống <select id="scene"></select></label>
+  <label>Giao diện <select id="theme"><option value="">Theo hệ thống</option><option value="light">Sáng</option><option value="dark">Tối</option></select></label>
+  <label>Độ rộng <select id="width"><option value="">Thường</option><option value="narrow">Hẹp</option></select></label>
+</div>
+<div class="stage"><div class="frame" id="frame"><div class="tab"><span id="tab"></span></div><main class="monitor" id="app"></main></div></div>
+<section class="notes">
+  <h2>Cách đọc màn hình</h2>
+  <p>Câu trên cùng trả lời "server có vấn đề gì không". Năm dòng cho biết từng tài nguyên còn bao nhiêu. Bấm một dòng, phần dưới cho biết thứ gì đang chiếm nó. Khi mở, dòng có vấn đề nặng nhất được chọn sẵn.</p>
+  <p>Thanh CPU chia theo từng process, vạch dọc là từng nhân. Phần gạch chéo của thanh Memory là bộ nhớ đệm mà server tự trả lại khi cần.</p>
+  <h2>9 mục cũ đi đâu</h2>
+  <table>
+    <thead><tr><th>Mục cũ</th><th>Trong bản mới</th></tr></thead>
+    <tbody>
+      <tr><td>Live Monitor Panel</td><td>Chính là màn hình này, mở thẳng khi bấm icon Monitor</td></tr>
+      <tr><td>Quick Status, Diagnose Slowness</td><td>Câu kết luận trên cùng</td></tr>
+      <tr><td>Watch (5s)</td><td>Ô Watch, mặc định tắt</td></tr>
+      <tr><td>Live Terminal (htop)</td><td>Liên kết "Open htop in a terminal" ở cuối màn hình</td></tr>
+      <tr><td>Network Info</td><td>Dòng Network: tốc độ và các cổng đang mở</td></tr>
+      <tr><td>List Services, Check Service, Recent Logs</td><td>Dòng Services: service bị lỗi, xem log của đúng service đó</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const ICON = {
+  bad: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.75 3.5h1.5v5h-1.5v-5Zm0 6h1.5V12h-1.5v-1.5Z"/></svg>',
+  warn: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5 15.2 14H.8L8 1.5Zm-.7 4.7v4h1.4v-4H7.3Zm0 5v1.4h1.4v-1.4H7.3Z"/></svg>',
+  calm: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><path d="m5 8.2 2.1 2.1L11 6.2"/></svg>'
+};
+const P = (cmd, pid, user, cpu, mem, up) => ({ cmd, pid, user, cpu, mem, up });
+const idle = [P('postgres: checkpointer', 911, 'postgres', 3, 412, '43 d'), P('node /srv/shop/server.js', 1804, 'shop', 2, 288, '6 d'), P('nginx: worker process', 1022, 'www-data', 1, 24, '43 d'), P('/usr/bin/dockerd', 702, 'root', 1, 96, '43 d'), P('sshd: deploy', 30122, 'root', 0, 9, '4 min')];
+const base = {
+  host: 'shop-web-01', facts: 'Ubuntu 22.04 · 4 cores · 16 GB · up 43 days', cores: 4, time: '14:02:31', took: '1.2 s', open: 'cpu', total: 214, procs: idle,
+  level: 'calm', title: 'Nothing abnormal in what was checked', text: 'CPU, memory, disks, network and services were read once, over one second.', also: [],
+  cpu: { split: 'User 1% · System 1% · Waiting for disk 0% · Taken by the host 0%', load: 'Load 0.31, 0.28, 0.25 (1, 5, 15 minutes)', other: 1 },
+  mem: { used: 22, cache: 51, value: '<b>12.4 GB</b> available of 16 GB', split: 'Programs 3.6 GB · Cache, freed when needed 8.1 GB · Swap in use 0' },
+  disks: [['/var', 61, '31.2 GB', '80 GB'], ['/', 38, '49.6 GB', '80 GB'], ['/srv', 12, '440 GB', '500 GB']],
+  net: 'In <b>240 KB/s</b> · Out <b>1.1 MB/s</b>', services: '<b>41</b> running, none failed', failed: [],
+  missing: 'Not checked: kernel log (needs an administrator account).'
+};
+const S = {
+  cpu: { label: 'CPU quá tải', level: 'bad', title: 'CPU is the bottleneck right now', text: '<code>convert</code> (process 4121) is using 3.6 of 4 cores, and 9 tasks are waiting for a turn.',
+    also: [['warn', '/var has 3.9 GB left of 80 GB.', 'See what fills it', 'disk']], states: { cpu: ['bad', 'Bottleneck'], disk: ['warn', 'Nearly full'] },
+    procs: [P('convert -resize 4000x hero.tif', 4121, 'www-data', 361, 612, '3 min'), ...idle], cpu: { split: 'User 88% · System 5% · Waiting for disk 0% · Taken by the host 0%', load: 'Load 12.8, 7.4, 2.9 (1, 5, 15 minutes)', other: 5 },
+    disks: [['/var', 95, '3.9 GB', '80 GB'], ['/', 38, '49.6 GB', '80 GB'], ['/srv', 12, '440 GB', '500 GB']] },
+  calm: { label: 'Bình thường' },
+  mem: { label: 'Thiếu RAM', open: 'mem', level: 'bad', title: 'Memory is short', text: 'Only 640 MB of 16 GB is available, and the server is moving memory to disk. <code>java</code> (process 2210) holds 11.2 GB.',
+    also: [['warn', '1 process was killed for lack of memory since the last start.', 'Find out which', 'mem']], states: { mem: ['bad', 'Short'] },
+    procs: [P('java -Xmx12g -jar search.jar', 2210, 'search', 34, 11469, '2 d'), ...idle], cpu: { split: 'User 8% · System 3% · Waiting for disk 21% · Taken by the host 0%', load: 'Load 3.9, 3.1, 1.8 (1, 5, 15 minutes)', other: 3 },
+    mem: { used: 93, cache: 3, value: '<b>640 MB</b> available of 16 GB', split: 'Programs 14.9 GB · Cache, freed when needed 0.5 GB · Swap in use 3.2 of 4 GB' } },
+  disk: { label: 'Đầy ổ đĩa, đã quét thư mục', open: 'disk', level: 'bad', title: '/var is nearly full', text: '1.1 GB of 80 GB is left. Programs that write there will start to fail.', states: { disk: ['bad', 'Nearly full'] },
+    disks: [['/var', 99, '1.1 GB', '80 GB'], ['/', 38, '49.6 GB', '80 GB'], ['/srv', 12, '440 GB', '500 GB']], scan: true },
+  service: { label: 'Service bị lỗi', open: 'services', level: 'bad', title: '1 service has failed', text: '<code>nginx.service</code> stopped 12 minutes ago with exit code 1.', states: { services: ['bad', '1 failed'] },
+    services: '<b>40</b> running, <b>1</b> failed', failed: [['nginx.service', 'A high performance web server', '12 min ago', 'exit code 1']] },
+  ports: { label: 'Mở dòng Network', open: 'net' },
+  container: { label: 'Container có giới hạn', host: 'api-7f9c', facts: 'Alpine 3.19 · container limited to 1.5 cores and 512 MB · started 3 hours ago', cores: 1.5, total: 9, level: 'bad', title: 'This container is hitting its CPU limit', text: 'It may use 1.5 cores. <code>node</code> (process 7) is asking for more and was held back.',
+    states: { cpu: ['bad', 'At its limit'] }, procs: [P('node dist/worker.js', 7, 'app', 146, 188, '3 h'), P('sh', 14, 'root', 0, 1, '1 min')], cpu: { split: 'Held back in 62% of the last periods', load: 'Load of the host: 6.2, 5.8, 5.1', other: 1 },
+    mem: { used: 41, cache: 12, value: '<b>302 MB</b> available of 512 MB', split: 'Programs 210 MB · Cache, freed when needed 61 MB' }, disks: [['/', 3, '940 GB', '1 TB']], services: 'Not available in this container', noServices: true, missing: 'Not checked: services (no systemd here), kernel log.' },
+  limited: { label: 'Ổ mạng treo', open: 'disk', level: 'warn', title: 'One disk did not answer', text: '<code>/mnt/backup</code> (network disk) gave no answer within 3 seconds. Everything else was read.', states: { disk: ['warn', 'No answer'] },
+    disks: [['/mnt/backup', null, 'unknown', 'unknown'], ['/', 38, '49.6 GB', '80 GB'], ['/var', 61, '31.2 GB', '80 GB']] },
+  watch: { label: 'Đang bật Watch', watch: true, text: 'Read again every 10 seconds while this tab is showing.' },
+  loading: { label: 'Đang kiểm tra lần đầu', loading: true },
+  lost: { label: 'Mất kết nối', stale: true, level: 'warn', title: 'Connection to shop-web-01 was lost', text: 'The numbers below are from 14:02:31, 6 minutes ago.' },
+  fleet: { label: 'Nhiều server (bước 2)', fleet: true }
+};
+let scene, current, openRow, watching, drawn = 0;
+
+const pct = d => d.procs.reduce((a, p) => a + p.cpu, d.cpu.other) / d.cores;
+const size = mb => mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB';
+const state = (d, k) => { const s = d.states && d.states[k]; return `<span class="state ${s ? s[0] : ''}">${s ? ICON[s[0]] + s[1] : ''}</span>`; };
+
+function cpuBar(d) {
+  const top = d.procs.filter(p => p.cpu / d.cores >= 1).slice(0, 4);
+  const shown = top.reduce((a, p) => a + p.cpu, 0), rest = pct(d) - shown / d.cores;
+  const ticks = Array.from({ length: Math.ceil(d.cores) - 1 }, (_, i) => `<s style="left:${(i + 1) * 100 / d.cores}%"></s>`).join('');
+  return '<span class="bar">' + top.map((p, i) => `<i class="${i ? '' : 'first'}" data-pid="${p.pid}" title="${p.cmd}: ${(p.cpu / 100).toFixed(2)} cores" style="width:${p.cpu / d.cores}%">${p.cpu / d.cores > 18 ? p.cmd.split(' ')[0] : ''}</i>`).join('')
+    + `<i class="rest" title="All other processes" style="width:${Math.max(rest, .4)}%"></i><span class="ticks">${ticks}</span></span>`;
+}
+function spark(seed, level) {
+  let path = '', pen = 'M';
+  for (let i = 0; i < 30; i++) {
+    if (i > 17 && i < 21) { pen = 'M'; continue; }
+    const v = Math.min(100, Math.max(0, level + Math.sin(i * seed) * 5 + (i % 7 === seed % 7 ? 9 : 0)));
+    path += `${pen}${(i * 4.1).toFixed(1)} ${(20 - v * .18).toFixed(1)}`; pen = 'L';
+  }
+  return `<svg class="spark" viewBox="0 0 120 22" role="img" aria-label="Last 5 minutes, scale 0 to 100%"><line x1="0" x2="120" y1="20.5" y2="20.5"/><path d="${path}"/></svg>`;
+}
+function rows(d) {
+  const worst = d.disks[0], more = d.disks.length - 1;
+  const R = [
+    ['cpu', 'CPU', cpuBar(d), `<b>${Math.round(pct(d))}%</b> · ${(pct(d) * d.cores / 100).toFixed(1)} of ${d.cores} cores`, spark(3, pct(d))],
+    ['mem', 'Memory', `<span class="bar"><i class="first" title="Programs" style="width:${d.mem.used}%"></i><i class="cache" title="Cache, freed when needed" style="width:${d.mem.cache}%"></i></span>`, d.mem.value, spark(5, d.mem.used)],
+    ['disk', 'Disk', `<span class="bar"><i class="first" style="width:${worst[1] || 0}%"></i></span>`, `<b>${worst[2]}</b>${worst[1] === null ? '' : ' left'} on ${worst[0]}${more ? ` · ${more} more` : ''}`, ''],
+    ['net', 'Network', '<span class="plain">12 ports open</span>', d.net, ''],
+    ['services', 'Services', `<span class="plain"></span>`, d.services, '']
+  ];
+  return '<div class="rows">' + R.map(([k, n, bar, v, s]) => `<button class="row" data-row="${k}" aria-pressed="${k === openRow}"><span class="name">${n}</span><span class="barcell">${bar}</span>${watching ? `<span class="sparkcell">${s}</span>` : ''}<span class="value">${v}</span>${state(d, k)}</button>`).join('') + '</div>';
+}
+function processes(d, by) {
+  const list = [...d.procs].sort((a, b) => b[by] - a[by]);
+  return `<div class="grid"><table><thead><tr><th>Process</th><th class="hide-narrow">ID</th><th class="hide-narrow">User</th><th class="n">CPU now</th><th class="n">Memory</th><th class="n hide-narrow">Running for</th><th></th></tr></thead><tbody>`
+    + list.map(p => `<tr data-pid="${p.pid}"><td class="cmd" title="${p.cmd}"><code>${p.cmd}</code></td><td class="hide-narrow">${p.pid}</td><td class="hide-narrow">${p.user}</td><td class="n">${(p.cpu / 100).toFixed(2)} cores</td><td class="n">${size(p.mem)}</td><td class="n hide-narrow">${p.up}</td><td class="act"><button class="link">Stop…</button></td></tr>`).join('')
+    + `</tbody></table></div><p><button class="link">Show all ${d.total} processes</button></p>`;
+}
+function detail(d) {
+  const head = (t, s) => `<header><h3>${t}</h3><span class="split">${s}</span></header>`;
+  if (openRow === 'cpu') return head('What is using the CPU', `${d.cpu.split}<br>${d.cpu.load}`) + processes(d, 'cpu');
+  if (openRow === 'mem') return head('What is using the memory', d.mem.split) + processes(d, 'mem');
+  if (openRow === 'disk') return head('Disks', 'Reading 0.2 MB/s · Writing 1.4 MB/s') + `<div class="grid"><table><thead><tr><th>Mounted on</th><th>Used</th><th class="n">Left</th><th class="n hide-narrow">Size</th><th></th></tr></thead><tbody>`
+    + d.disks.map(x => `<tr><td><code>${x[0]}</code></td><td>${x[1] === null ? 'No answer' : `<span class="mini"><i style="width:${x[1]}%"></i></span> ${x[1]}%`}</td><td class="n">${x[2]}</td><td class="n hide-narrow">${x[3]}</td><td class="act">${x[1] === null ? '' : `<button class="link" data-scan="${x[0]}">See what fills it</button>`}</td></tr>`).join('') + '</tbody></table></div>'
+    + (d.scan ? `<header class="crumb"><h3><button class="link">/var</button> › <button class="link">log</button></h3><span class="split">52.7 GB in 8 seconds · 2 folders need an administrator account</span></header><div class="grid"><table><tbody>`
+      + [['journal/', 71, '37.4 GB'], ['nginx/', 21, '11.1 GB'], ['postgresql/', 6, '3.2 GB'], ['Files in this folder', 2, '1.0 GB']].map(x => `<tr><td>${x[0].endsWith('/') ? `<button class="link"><code>${x[0]}</code></button>` : x[0]}</td><td><span class="mini"><i style="width:${x[1]}%"></i></span> ${x[1]}%</td><td class="n">${x[2]}</td><td class="act"><button class="link">Show<span class="hide-narrow"> in Remote Files</span></button></td></tr>`).join('') + '</tbody></table></div>' : '');
+  if (openRow === 'net') return head('Open ports', 'eth0: in 240 KB/s, out 1.1 MB/s') + `<div class="grid"><table><thead><tr><th>Port</th><th>Process</th><th>Reachable from</th><th></th></tr></thead><tbody>`
+    + [['443', 'nginx', 'Everywhere'], ['3000', 'node', 'This server only'], ['5432', 'postgres', 'This server only'], ['9100', 'Hidden from this account', 'Everywhere']].map(x => `<tr><td>${x[0]}</td><td>${x[1]}</td><td>${x[2]}</td><td class="act"><button class="link">Forward<span class="hide-narrow"> to this computer</span></button></td></tr>`).join('') + '</tbody></table></div><p><button class="link">Show all 12 ports</button></p>';
+  if (d.noServices) return head('Services', '') + '<p>This server does not use systemd, so failed services cannot be listed.</p>';
+  return head(d.failed.length ? 'Failed services' : 'No failed services', '') + (d.failed.length ? `<div class="grid"><table><thead><tr><th>Service</th><th class="hide-narrow">Description</th><th>Failed</th><th>Reason</th><th></th></tr></thead><tbody>`
+    + d.failed.map(x => `<tr><td><code>${x[0]}</code></td><td class="hide-narrow">${x[1]}</td><td>${x[2]}</td><td>${x[3]}</td><td class="act"><button class="link">View log</button> &nbsp; <button class="link">Restart…</button></td></tr>`).join('') + '</tbody></table></div>' : '') + '<p><button class="link">Manage all services…</button></p>';
+}
+function fleet() {
+  const F = [['shop-web-01', 'bad', 'CPU is the bottleneck', 98, 23, 95], ['search-01', 'bad', 'Memory is short', 15, 93, 44], ['shop-db-01', 'calm', 'Nothing abnormal', 12, 61, 58], ['shop-api-01', 'calm', 'Nothing abnormal', 7, 35, 22], ['win-build', 'calm', 'Nothing abnormal', 31, 48, 71], ['backup', 'warn', 'No answer in 10 seconds', null, null, null]];
+  const cell = v => v === null ? '<td>unknown</td>' : `<td><span class="mini"><i style="width:${v}%"></i></span> ${v}%</td>`;
+  return `<div class="top"><div class="who"><h1>Connected servers</h1><div class="facts">6 servers, the ones that need attention first</div></div><div class="tools"><span class="facts">Checked 14:02:31</span><button class="btn main">Check all again</button></div></div>
+  <div class="verdict"><span class="icon bad">${ICON.bad}</span><h2>2 of 6 servers need attention</h2><p>1 more did not answer.</p></div>
+  <div class="grid fleet"><table><thead><tr><th>Server</th><th>Result</th><th>CPU</th><th>Memory</th><th>Fullest disk</th></tr></thead><tbody>${F.map(f => `<tr><td><button class="link">${f[0]}</button></td><td class="${f[1]}">${f[2]}</td>${cell(f[3])}${cell(f[4])}${cell(f[5])}</tr>`).join('')}</tbody></table></div>`;
+}
+function draw() {
+  const d = current, app = $('#app');
+  app.className = 'monitor' + (watching ? ' watching' : '') + (d.stale ? ' stale' : '') + (d.loading ? ' wait' : '');
+  $('#tab').textContent = d.fleet ? 'Monitor: all servers' : 'Monitor: ' + d.host;
+  if (d.fleet) { app.innerHTML = fleet(); return; }
+  const tools = `<div class="tools"><span class="facts">${d.loading ? '' : `Checked ${d.time}, took ${d.took}`}</span><label class="facts">Watch <select id="watch" ${d.stale || d.loading ? 'disabled' : ''}><option>Off</option><option ${watching ? 'selected' : ''}>Every 10 s</option><option>Every 30 s</option><option>Every 60 s</option></select></label><button class="btn ${d.stale ? '' : 'main'}" id="again" ${d.loading || d.stale ? 'disabled' : ''}>${d.loading ? 'Checking…' : 'Check again'}</button></div>`;
+  const top = `<div class="top"><div class="who"><h1>${d.host}</h1><div class="facts">${d.loading ? 'deploy@203.0.113.10' : d.facts}</div></div>${tools}</div>`;
+  if (d.loading) {
+    app.innerHTML = top + `<div class="verdict"><h2>Checking shop-web-01</h2><p>This takes about a second: the processor is measured twice.</p></div><div class="rows">${['CPU', 'Memory', 'Disk', 'Network', 'Services'].map(n => `<div class="row" style="cursor:default"><span class="name">${n}</span><span class="barcell"><span class="bar"></span></span></div>`).join('')}</div>`;
+    return;
+  }
+  app.innerHTML = top + `<div class="verdict" role="status"><span class="icon ${d.level}">${ICON[d.level]}</span><h2>${d.title}</h2><p>${d.text}</p>${d.stale ? '<p style="margin-top:8px"><button class="btn main">Reconnect</button></p>' : ''}${d.also.length ? `<ul class="also">${d.also.map(a => `<li><span class="${a[0]}">${a[1]}</span><button class="link" data-row="${a[3]}" ${a[3] === 'disk' ? 'data-scan="/var"' : ''}>${a[2]}</button></li>`).join('')}</ul>` : ''}</div>`
+    + rows(d) + `<section class="detail">${detail(d)}</section><div class="foot"><span>${watching ? 'Watching stops when this tab is hidden. ' : ''}${d.missing}</span>${d.stale ? '' : '<button class="link">Open htop in a terminal</button>'}</div>`;
+}
+function pick(key) { scene = key; current = { ...base, ...S[key] }; openRow = current.open; watching = !!current.watch; draw(); }
+
+$('#scene').innerHTML = Object.entries(S).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
+$('#scene').onchange = e => pick(e.target.value);
+$('#theme').onchange = e => { if (e.target.value) document.documentElement.dataset.theme = e.target.value; else delete document.documentElement.dataset.theme; };
+$('#width').onchange = e => { $('#frame').className = 'frame ' + e.target.value; };
+$('#app').addEventListener('click', e => {
+  const row = e.target.closest('[data-row]'), scan = e.target.closest('[data-scan]');
+  if (row) { openRow = row.dataset.row; if (row.dataset.scan) current.scan = true; draw(); const b = $(`.row[data-row="${openRow}"]`); if (b) b.focus({ preventScroll: true }); }
+  else if (scan) { current.scan = true; draw(); }
+  else if (e.target.id === 'again') { const back = current; current = { ...back, loading: true }; draw(); setTimeout(() => { current = back; draw(); }, 1200); }
+});
+$('#app').addEventListener('change', e => { if (e.target.id === 'watch') { watching = e.target.selectedIndex > 0; draw(); } });
+for (const [type, on] of [['mouseover', true], ['mouseout', false]]) $('#app').addEventListener(type, e => {
+  const r = e.target.closest('[data-pid]'); if (r) document.querySelectorAll(`.bar [data-pid="${r.dataset.pid}"]`).forEach(x => x.classList.toggle('hot', on));
+});
+const q = new URLSearchParams(location.search);
+if (q.get('theme')) { $('#theme').value = q.get('theme'); $('#theme').onchange({ target: $('#theme') }); }
+if (q.get('width')) { $('#width').value = q.get('width'); $('#width').onchange({ target: $('#width') }); }
+$('#scene').value = q.get('scene') || 'cpu'; pick($('#scene').value);
+</script>
+</body>
+</html>

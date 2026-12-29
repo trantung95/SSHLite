@@ -1,6 +1,6 @@
 # Commands Reference
 
-All 117 commands registered by Secure Shell (SSH) Lite, organized by category.
+All 118 commands registered by Secure Shell (SSH) Lite, organized by category.
 
 ---
 
@@ -170,9 +170,12 @@ Backing services: `SystemToolsService` (processes + systemctl), `SnippetService`
 
 | Command | Title | Source |
 |---------|-------|--------|
-| `sshLite.monitor` | Monitor Server | Tree context |
-| `sshLite.quickStatus` | Quick Status (runs 10+ server commands) | Palette |
-| `sshLite.diagnoseSlowness` | Diagnose Slowness | Palette |
+| `sshLite.monitor` | Monitor Server | Tree inline, Palette |
+| `sshLite.monitorAll` | Monitor All Connected Servers | Title menu of Hosts, Palette |
+| `sshLite.quickStatus` | Quick Status (opens Monitor Server) | Key bindings of users only; hidden from the Palette |
+| `sshLite.diagnoseSlowness` | Diagnose Slowness (opens Monitor Server) | Key bindings of users only; hidden from the Palette |
+
+See [`../features/server-monitor.md`](../features/server-monitor.md).
 
 ### Audit
 

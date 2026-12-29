@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased - A new server monitor
+
+- **Monitor Server** opens one screen instead of a list of nine entries. The first line names the biggest problem; processor, memory, disk, network and services follow, and a click shows the process, folder, port or service behind a number.
+- The numbers are of this moment. Before, processor use of a process was its average since it started, total processor use was missing on Linux, and **Watch (5s)** printed zeros.
+- **Nothing runs by itself.** The old panel asked the server every 60 seconds, also in a hidden tab. **Watch** is now off until you choose it and stops while the tab is hidden.
+- **See what fills it** finds the folders that use a disk, **Show open ports** lists ports and forwards one to your computer, and failed services have **View log** and **Restart…**.
+- **Monitor All Connected Servers** shows one table with the servers that need attention at the top.
+- **Quick Status** and **Diagnose Slowness** left the Command Palette. Key bindings to them open the new screen.
+- **Not in the new screen:** IP addresses, routes and name servers, the log of the whole system, the Windows event log, and the service list of a Linux server without systemd. Use a terminal for these.
+
 ## v1.0.12 - Guides with recordings
 
 - `docs/FEATURES.md` is now an index of things a user wants to do. Each links to its own page in `docs/guide/` with steps and a recording of the real extension.

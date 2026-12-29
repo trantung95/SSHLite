@@ -16,6 +16,7 @@ services:
     cap_add: [SYS_ADMIN]
     security_opt: [seccomp=unconfined, apparmor=unconfined]
     cgroup: private
+    cpus: 2 # so that the scene "diagnose" can use them up without slowing down your computer
     tmpfs: [/run, /run/lock]
     stop_signal: SIGRTMIN+3
   shop-api-01:
@@ -30,6 +31,8 @@ services:
   shop-media-01:
     image: delfer/alpine-ftp-server
     hostname: shop-media-01
+    # In the foreground: the start script of the image can lose the process, and the container ends.
+    command: ["vsftpd", "/etc/vsftpd/vsftpd.conf", "-obackground=NO", "-opasv_min_port=21000", "-opasv_max_port=21010"]
     environment: { USERS: "media|demo|/home/media|1000", MIN_PORT: 21000, MAX_PORT: 21010 }
     networks: { demo: { aliases: [files.example.com] } }
   vscode:

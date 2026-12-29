@@ -28,8 +28,8 @@ RUN printf '#!/bin/sh\nmount -o remount,rw /sys/fs/cgroup && exec /lib/systemd/s
 # Redis asks for a user namespace, which a container may not create.
 RUN mkdir -p /etc/systemd/system/redis-server.service.d && printf '[Service]\nPrivateUsers=no\n' > /etc/systemd/system/redis-server.service.d/container.conf
 RUN printf '# Nightly jobs of the shop\n15 2 * * * $HOME/apps/storefront/scripts/backup.sh\n0 6 * * 1 $HOME/apps/storefront/scripts/weekly-report.sh\n' | crontab -u deploy -
-COPY storefront.service /etc/systemd/system/storefront.service
-RUN sed -i 's/\r$//' /etc/systemd/system/storefront.service && systemctl enable storefront.service
+COPY storefront.service invoice-mailer.service /etc/systemd/system/
+RUN sed -i 's/\r$//' /etc/systemd/system/storefront.service /etc/systemd/system/invoice-mailer.service && systemctl enable storefront.service invoice-mailer.service
 
 ARG SERVER_ROLE=web
 COPY setup-files.sh start.sh /usr/local/bin/

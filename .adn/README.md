@@ -33,6 +33,7 @@ The `.adn/` folder allows any AI assistant (or new developer) to fully understan
     search-system.md                     # SearchPanel webview, cross-server search
     terminal-port-forwarding.md          # TerminalService, PortForwardService
     tree-providers.md                    # HostTreeProvider, FileTreeProvider, decorations
+    server-monitor.md                    # Monitor of one server and of all servers: measuring, verdict, page
     windows-servers.md                   # Servers that run Windows: paths, PowerShell, files, tools, search
     activity-audit.md                    # ActivityService, AuditService, CommandGuard
     connection-portability.md            # Import / Export / Sync connections + Google Drive (issue #11)
@@ -45,7 +46,7 @@ The `.adn/` folder allows any AI assistant (or new developer) to fully understan
     search-flow.md                       # Search webview -> grep/find -> results
   configuration/
     settings-reference.md                # All sshLite.* settings with defaults
-    commands-reference.md                # All 117 commands, context values, when clauses
+    commands-reference.md                # All 118 commands, context values, when clauses
   testing/
     testing-strategy.md                  # Unit/Docker/MultiOS, mock architecture
     chaos-testing.md                     # Chaos bug discovery module + AI review checklist

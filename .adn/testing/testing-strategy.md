@@ -74,7 +74,7 @@ Tests: real SSH connection, SFTP upload/download, cross-server grep search, canc
 | `crud` | add, edit, remove, import and export of hosts, then a real login with the result |
 | `connection` | logins, rejected passwords, double click, Disconnect at every stage, lost and frozen links, cut commands |
 | `files` | temporary files, private backups, one account against another, restore, Sudo Mode |
-| `monitor` | Server Monitor and Open Terminal Here, with hostile folder and process names |
+| `terminal` | Open Terminal Here, with hostile folder names |
 | `tools` | processes, services, crontab, environment, snippets, scripts, keys |
 | `search` | the same searches on every server, compared with an answer computed separately |
 
@@ -139,6 +139,10 @@ The `SERVER_FLAVOR` build arg (`prod-web` | `prod-api` | `prod-db`, default `pro
 ### Windows server suite
 
 `npm run test:windows-server` (Windows only) runs `src/integration/windows-server*.test.ts` against a real OpenSSH for Windows on 127.0.0.1: base, files, search, system tools. It is not part of `npx jest`. Several runs can go at once, each has its own port and folder; the system tools run alone, because they compare CPU use and a busy computer makes them fail. Setup, limits and what it does not cover: [`../features/windows-servers.md`](../features/windows-servers.md).
+
+### Server monitor suite
+
+`npm run test:docker:monitor` starts three small servers of its own (`test-docker/docker-compose.monitor.yml`, ports 2221-2223): one with real systemd and a failed service, one with a processor and memory limit, one with BusyBox. `src/integration/docker-monitor.test.ts` puts load, a full disk and hostile names on them and compares the monitor with an answer computed separately. `SSHLITE_KEEP_SERVERS=1` leaves the servers running between two runs.
 
 ## Multi-OS Tests
 

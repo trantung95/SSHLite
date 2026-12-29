@@ -272,6 +272,14 @@ export class SFTPError extends SSHError {
   }
 }
 
+/** The user, or the screen that asked, no longer wants the answer. Not a failure. */
+export class AbortedError extends Error {
+  constructor() {
+    super('Cancelled');
+    this.name = 'AbortError';
+  }
+}
+
 /** A generic FTP transport error. Extends SSHError so existing error-classifier code keeps working. */
 export class FTPError extends SSHError {
   constructor(message: string, cause?: Error) {

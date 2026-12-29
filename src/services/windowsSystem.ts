@@ -5,7 +5,7 @@
  */
 import type { SSHConnection } from '../connection/SSHConnection';
 import { diagLog } from '../utils/diagnosticLog';
-import { runPowerShell } from '../utils/windowsServer';
+import { runPowerShell, type ScriptRunner } from '../utils/windowsServer';
 
 /** null = Windows does not let this account read it */
 export interface WindowsProcess {
@@ -37,6 +37,10 @@ export interface WindowsStatus {
   disks: { name: string; label: string; size: number; free: number }[];
   /** TCP listeners and UDP sockets */
   listeners: number;
+  /** Bytes per second */
+  network: { name: string; description: string; receive: number; send: number }[];
+  /** Such as "Microsoft Windows Server 2025 Standard" */
+  system: string;
   processes: WindowsProcess[];
 }
 
@@ -82,7 +86,19 @@ $r.memoryTotal=$ram.TotalPhysicalMemory
 $out.Write((ConvertTo-Json -Compress -Depth 4 $r))`;
 
 const READ_STATUS = `${PROCESSES}
+function Read-Network{
+$h=@{}
+foreach($i in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()){
+if("$($i.OperationalStatus)" -ne 'Up' -or "$($i.NetworkInterfaceType)" -match 'Loopback|Tunnel'){continue}
+try{$n=$i.GetIPStatistics();$h[$i.Name]=@{name=$i.Name;description=$i.Description;receive=$n.BytesReceived;send=$n.BytesSent}}catch{}}
+$h}
+$n1=Read-Network;$w1=[Diagnostics.Stopwatch]::StartNew()
 $r=Read-Processes $ms $true
+$n2=Read-Network;$s1=$w1.Elapsed.TotalSeconds
+$r.network=@(foreach($i in $n2.Values){$o=$n1[$i.name];if($o){
+@{name=$i.name;description=$i.description;receive=[Math]::Max(0,($i.receive-$o.receive)/$s1);send=[Math]::Max(0,($i.send-$o.send)/$s1)}}})
+$r.system=[Environment]::OSVersion.VersionString
+try{if($wmi){$r.system=(Get-CimInstance -Query 'select Caption from Win32_OperatingSystem').Caption}}catch{}
 $r.hostname=[Net.Dns]::GetHostName()
 $r.uptimeSeconds=[Diagnostics.Stopwatch]::GetTimestamp()/[Diagnostics.Stopwatch]::Frequency
 $r.processors=$cores
@@ -157,7 +173,7 @@ $ErrorActionPreference='Continue'
 $text=& "$env:SystemRoot\\System32\\taskkill.exe" /F /PID $id 2>&1|ForEach-Object{"$_"}
 if($LASTEXITCODE){throw (($text|Where-Object{$_.Trim()}) -join ' ')}`;
 
-async function runJson<T>(connection: SSHConnection, what: string, script: string, values: Record<string, number | boolean>): Promise<T> {
+async function runJson<T>(connection: ScriptRunner, what: string, script: string, values: Record<string, number | boolean>): Promise<T> {
   const started = Date.now();
   const json = await runPowerShell(connection, script, values);
   diagLog('windows-system', what, { host: connection.host.name, ms: Date.now() - started, bytes: json.length });
@@ -168,11 +184,11 @@ export function readWindowsProcesses(connection: SSHConnection, wmi = true): Pro
   return runJson(connection, 'processes', READ_PROCESSES, { wmi });
 }
 
-export function readWindowsStatus(connection: SSHConnection, measureMs = 400, wmi = true): Promise<WindowsStatus> {
+export function readWindowsStatus(connection: ScriptRunner, measureMs = 400, wmi = true): Promise<WindowsStatus> {
   return runJson(connection, 'status', READ_STATUS, { wmi, ms: measureMs });
 }
 
-export function readWindowsServices(connection: SSHConnection): Promise<WindowsService[]> {
+export function readWindowsServices(connection: ScriptRunner): Promise<WindowsService[]> {
   return runJson(connection, 'services', LIST_SERVICES, {});
 }
 

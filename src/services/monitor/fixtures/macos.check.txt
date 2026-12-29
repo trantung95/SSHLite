@@ -1,0 +1,36 @@
+Not recorded: written from the manual pages of macOS 15 (sysctl, vm_stat, ps, top). The account uses German number formats.
+===SELF:abc===
+900
+===HOST:abc===
+mac.local
+===OS:abc===
+Darwin 24.1.0
+15.1
+===SYSCTL:abc===
+hw.ncpu: 8
+hw.memsize: 17179869184
+hw.pagesize: 16384
+vm.loadavg: { 2.50 2.00 1.50 }
+kern.boottime: { sec = 1766777600, usec = 5 } Fri Dec 26 19:33:20 2025
+vm.swapusage: total = 2048.00M  used = 1024.00M  free = 1024.00M  (encrypted)
+now: 1766864000
+===VMSTAT:abc===
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               20000.
+Pages active:                            300000.
+Pages inactive:                          290000.
+Pages speculative:                         5000.
+Pages throttled:                              0.
+Pages wired down:                        120000.
+Pages purgeable:                           1000.
+===TICKS1:abc===
+===BSDPS:abc===
+  PID  PPID USER              %CPU    RSS STAT     ELAPSED ARGS
+    1     0 root               0,3  14320 Ss   01-02:03:04 /sbin/launchd
+   70     1 me                88,5   2048 R          05:06 /Applications/My App.app/Contents/MacOS/run
+  900   890 me                 0,0   1500 S          00:01 sh -c M=:abc; L=$LC_ALL
+===TOP:abc===
+CPU usage: 1.0% user, 1.0% sys, 98.0% idle 
+CPU usage: 30.0% user, 10.5% sys, 59.5% idle 
+===TICKS2:abc===
+===END:abc===

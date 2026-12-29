@@ -18,7 +18,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { ClientChannel } from 'ssh2';
 import { SSHConnection } from '../connection/SSHConnection';
-import { IRemoteFile } from '../types';
+import { AbortedError, IRemoteFile } from '../types';
 import { ActivityService, ActivityType } from './ActivityService';
 import { formatFileSize } from '../utils/helpers';
 import { ChannelSemaphore, ChannelLimitError, ChannelTimeoutError } from './ChannelSemaphore';
@@ -280,6 +280,66 @@ export class CommandGuard {
     });
     this.activityService.failActivity(activityId, lastError!.message);
     throw lastError!;
+  }
+
+  /**
+   * Run a command that may never answer (see SSHConnection.execWithDeadline) within the channel
+   * limit of the server. Waiting for a free channel counts towards the deadline. Never uses
+   * Sudo Mode, and the caller tracks the activity: one check of a server is several commands.
+   */
+  async execWithDeadline(
+    connection: SSHConnection,
+    command: string,
+    ms: number,
+    signal?: AbortSignal
+  ): Promise<{ stdout: string; stderr: string; code: number | null; finished: boolean }> {
+    assertCapability(connection, 'supportsExec');
+    const semaphore = this.getSemaphore(connection.id);
+    const start = Date.now();
+    const release = await this.acquireUnlessAborted(semaphore, ms, signal).catch((error: Error) => {
+      infoLog('command-guard', 'execWithDeadline/acquire-failed', { connectionId: connection.id, waitedMs: Date.now() - start, errorName: error.name });
+      if (error instanceof ChannelTimeoutError) {
+        throw new Error('All SSH channels of this server are busy. Close a terminal or wait for a search to end, then try again.');
+      }
+      throw error;
+    });
+    try {
+      const result = await connection.execWithDeadline(command, Math.max(1, ms - (Date.now() - start)), signal);
+      semaphore.recordSuccess();
+      diagLog('command-guard', 'execWithDeadline/done', {
+        connectionId: connection.id, finished: result.finished, totalMs: Date.now() - start, bytes: result.stdout.length,
+      });
+      return result;
+    } catch (error) {
+      const err = error as Error;
+      if (err.message?.includes('open failure')) { semaphore.reduceMax(); }
+      infoLog('command-guard', 'execWithDeadline/failed', {
+        connectionId: connection.id, totalMs: Date.now() - start, errorName: err.name, errorMessage: err.message,
+      });
+      throw error;
+    } finally {
+      release();
+    }
+  }
+
+  /** A cancelled caller stops waiting at once; a channel that comes free for it later is given back. */
+  private async acquireUnlessAborted(semaphore: ChannelSemaphore, ms: number, signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) { throw new AbortedError(); }
+    const waiting = semaphore.acquire(ms);
+    if (!signal) { return waiting; }
+    let onAbort!: () => void;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => {
+        waiting.then((release) => release(), () => undefined);
+        reject(new AbortedError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([waiting, aborted]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   /**

@@ -1,14 +1,9 @@
 /**
- * Docker integration test: "Open Terminal Here" and the server monitor on a real server.
+ * Docker integration test: "Open Terminal Here" on a real server.
  *
  * - A folder name is never run as a command by "Open Terminal Here", and the terminal still
  *   ends up in that folder (names with quotes, $(...), backticks, "!", control characters).
  * - Characters split over two packets reach the terminal whole.
- * - On busybox (no CPU column, no ps --sort, no vmstat) the monitor still lists processes,
- *   does not list or parse its own commands, and does not call the server healthy when it
- *   could not measure it.
- * - Values sent by the monitor panel never reach the shell unchecked, and the panel keeps
- *   working after a reconnect.
  *
  * Run: npm run test:docker
  */
@@ -18,17 +13,15 @@ import { execFileSync } from 'child_process';
 import * as vscode from 'vscode';
 import { activate } from '../extension';
 import { SSHConnection, setGlobalState } from '../connection/SSHConnection';
-import { ConnectionManager } from '../connection/ConnectionManager';
 import { CommandGuard } from '../services/CommandGuard';
 import { CredentialService } from '../services/CredentialService';
-import { ServerMonitorService } from '../services/ServerMonitorService';
 import { TerminalService } from '../services/TerminalService';
 import { FileTreeItem } from '../providers/FileTreeProvider';
 import { IRemoteFile } from '../types';
 
 const CONTAINER = 'hybr8-prod-web-01';
 const ID = '127.0.0.1:2201:testuser';
-const BASE = '/tmp/docker-hosts-monitor';
+const BASE = '/tmp/docker-hosts-terminal';
 
 const knownHosts: Record<string, unknown> = {};
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -68,15 +61,7 @@ function captureTerminal(): { type(text: string): void; close(): void; output():
   return { type: (text) => pty!.handleInput!(text), close: () => pty!.close(), output: () => output };
 }
 
-function captureOutput(): string[] {
-  const lines: string[] = [];
-  (ServerMonitorService.getInstance() as any).outputChannel = {
-    show: jest.fn(), dispose: jest.fn(), appendLine: (line: string) => lines.push(line),
-  };
-  return lines;
-}
-
-describe('Docker: Terminal Here and server monitor', () => {
+describe('Docker: Terminal Here', () => {
   let connection: SSHConnection;
   let commands: Record<string, (...args: unknown[]) => unknown>;
 
@@ -143,51 +128,5 @@ describe('Docker: Terminal Here and server monitor', () => {
     terminal.type("printf '<\\xe4'; sleep 0.4; printf '\\xb8\\xad>\\n'\r");
     expect(await waitFor(() => terminal.output().includes('<中>'), 3000)).toBe(true);
     terminal.close();
-  });
-
-  it('panel data comes from the server, not from the monitor command in the process list', async () => {
-    const monitor = ServerMonitorService.getInstance() as any;
-    const hostname = remote('hostname').trim();
-    for (const sortBy of ['cpu', 'mem', 'vsz', 'rss']) {
-      const status = await monitor.fetchServerStatus(connection, sortBy, 50);
-      expect(status.hostname).toBe(hostname);
-      expect(status.loadAverage).toMatch(/^[\d.]+ [\d.]+ [\d.]+$/);
-      expect(status.memoryPercent).toBeGreaterThan(0);
-      expect(status.networkConnections).toBeGreaterThan(0);
-      const processes: Array<{ command: string; cpu: number | null; rss: number | null }> = status.topProcesses;
-      expect(processes.some((p) => p.command.includes('sshd'))).toBe(true);
-      expect(processes.filter((p) => /LC_ALL=C|^ps |^head /.test(p.command))).toEqual([]);
-      expect(processes.every((p) => p.cpu === null && p.rss !== null)).toBe(true); // busybox has no CPU column
-    }
-  });
-
-  it('diagnosis and quick status name what busybox cannot measure', async () => {
-    const lines = captureOutput();
-    await ServerMonitorService.getInstance().diagnoseSlowness(connection);
-    await ServerMonitorService.getInstance().quickStatus(connection);
-    const text = lines.join('\n');
-    expect(text).not.toMatch(/NaN|undefined|null|Error|appears healthy/);
-    expect(text).toMatch(/I\/O Wait: \d+%/);
-    expect(text).toMatch(/Could not be checked on this server: .*CPU use per process/);
-    expect(text).toMatch(/Top Memory Processes:\n {2}\d+ \S+ MEM - \S+/);
-  });
-
-  it('the panel cannot send commands to the server and survives a reconnect', async () => {
-    const proof = `${BASE}/PANEL`;
-    await ServerMonitorService.getInstance().openLiveMonitorPanel(connection);
-    const panel = (vscode.window.createWebviewPanel as jest.Mock).mock.results.slice(-1)[0].value;
-    panel._fireMessage({ command: 'setProcessCount', count: `1; touch ${proof}; echo ` });
-    await sleep(800);
-    expect(remote('ls "$1"', BASE)).not.toContain('PANEL');
-
-    await connection.disconnect();
-    connection = await connect();
-    const current = jest.spyOn(ConnectionManager.getInstance(), 'getConnection').mockImplementation((id) => (id === ID ? connection : undefined));
-    panel.webview.postMessage.mockClear();
-    panel._fireMessage({ command: 'refresh' });
-    await waitFor(() => panel.webview.postMessage.mock.calls.length >= 2, 5000);
-    expect(panel.webview.postMessage.mock.calls.map((c: any) => c[0].command)).toEqual(['refreshing', 'updateStatus']);
-    current.mockRestore();
-    panel._fireDispose();
   });
 });

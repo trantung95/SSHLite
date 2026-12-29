@@ -75,7 +75,7 @@ so the length of a command does not limit the patterns or a list of files. It is
 
 | Feature | On a Windows server |
 |---|---|
-| Processes, Server Monitor | .NET first, Windows Management Instrumentation (WMI) only for what .NET lacks. CPU use is measured over a short time, as percent of one processor. What the account may not read is shown as "not available", never as 0. There is no load average |
+| Processes, Server Monitor | .NET first, Windows Management Instrumentation (WMI) only for what .NET lacks. CPU use is measured over a short time, as percent of one processor. What the account may not read is shown as "not available", never as 0. There is no load average. The monitor waits up to 45 seconds for an answer, because a virus scanner can make every start of PowerShell take more than ten seconds |
 | End a process | `taskkill /F`; Windows has no signals. The question says that the program cannot save first |
 | Services | Stop and restart are refused while running services depend on the service, and the message names them |
 | Crontab, Sudo Mode | Not available; the user gets a message |

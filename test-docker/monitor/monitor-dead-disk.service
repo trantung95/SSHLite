@@ -1,0 +1,7 @@
+# A network disk whose other end never answers: whoever asks for its size waits for ever.
+[Unit]
+Description=Disk that does not answer
+[Service]
+ExecStart=/bin/sh -c "mkdir -p /mnt/dead; exec 5<>/dev/fuse; mount -i -t fuse -o fd=5,rootmode=40000,user_id=0,group_id=0,allow_other dead-server /mnt/dead; exec sleep infinity"
+[Install]
+WantedBy=multi-user.target

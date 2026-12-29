@@ -17,9 +17,13 @@ const MAX_COMMAND_LENGTH = 8000;
 
 export type ScriptValue = string | number | boolean | readonly string[];
 
-type CommandRunner = IConnection & {
+/** All that a script needs. Whoever sets a deadline passes an object that keeps to it. */
+export interface ScriptRunner {
+  readonly host: { readonly name: string };
   execWithExitCode(command: string): Promise<{ stdout: string; stderr: string; code: number }>;
-};
+}
+
+type CommandRunner = IConnection & ScriptRunner;
 
 export function isWindowsServer(connection: IConnection): boolean {
   return connection.isWindowsServer === true;
@@ -72,7 +76,7 @@ export function withoutProgress(stderr: string): string {
 
 /** Run a script (see powerShellCommand) and return what it wrote. Rejects when it failed. */
 export async function runPowerShell(
-  connection: CommandRunner,
+  connection: ScriptRunner,
   script: string,
   values: Record<string, ScriptValue> = {}
 ): Promise<string> {

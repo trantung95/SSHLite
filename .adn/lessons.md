@@ -5,6 +5,24 @@ Add new entries as bugs are found, mistakes are made, or better approaches are d
 
 ---
 
+## 2026-12-29 - Server monitor written from scratch
+
+LESSONS:
+1. The processor column of `ps aux` is an average since the process started. A process that worked an hour ago and sleeps now is still shown as busy, and one that is busy only now looks idle. Read `/proc/[pid]/stat` twice and take the difference.
+2. `/proc/meminfo` and `/proc/loadavg` in a container describe the host. The limits are in `/sys/fs/cgroup`, with other file names in versions 1 and 2.
+3. `df` hangs for ever on a network disk that is gone. Run it on a channel of its own with a deadline, never in the command that measures the rest.
+4. Closing a channel does not free the caller that still waits for one: whoever cancels a command that has not started must leave the queue at once and give back a channel that arrives late (`acquireUnlessAborted()` in `CommandGuard.ts`).
+5. `netstat -p` prints nothing useful without root and does not exist in every BusyBox. Fall back to `netstat -tuln`, and say "hidden" for the process instead of leaving the port out.
+6. On a busy Windows computer with a virus scanner, `powershell -Command 1` alone took 11 seconds and a real script 21. A deadline of 20 or 25 seconds reports a healthy server as silent.
+7. `exec()` in a scratch test must close the input as `SSHConnection` does, or PowerShell waits for it.
+8. A menu of nine similar entries grew because each new idea got its own entry. Ask which question an entry answers; entries with the same question belong on one screen.
+9. A question to the user can stay open for hours. Check what it was about again **after** the answer, on the connection of that moment: a process number can belong to another program by then, and a service can be repaired. A process is its number, name and start time, never its command line, which programs change.
+10. A status such as "ready" after a reconnect says nothing about the age of the numbers. Keep a separate `old` flag that only a successful check clears.
+11. When two commands share a deadline and there may be one free channel, ask for the important one first.
+12. A build in the background that ends with `; echo "exit $?"` always reports success. Read the printed code, not the state of the task.
+13. Two sessions share the test servers: container names and ports are fixed (2201-2216, 2230-2234), and 2207 and 2208 are used by both the FTP and the search servers. When one port is taken, `compose up` fails as a whole and no test runs. Agree with the other session who uses which servers. Chaos needs all eight: with the five of `docker-compose.multios.yml` stopped it fails with "sessions that checked nothing", which is not a fault of the product.
+14. Look at the recordings of a new screen as a user would. They showed that the folders and ports a click asks for appeared below the window; no test had noticed.
+
 ## 2026-12-23 - Hosts panel sweep: every feature, real servers, several operating systems
 
 LESSONS:

@@ -14,14 +14,15 @@ import { PortForwardService } from './services/PortForwardService';
 import { CredentialService } from './services/CredentialService';
 import { GoogleDriveSyncService } from './services/GoogleDriveSyncService';
 import { AuditService } from './services/AuditService';
-import { ServerMonitorService, showMonitorQuickPick } from './services/ServerMonitorService';
+import { MonitorPanel } from './webviews/MonitorPanel';
+import { MonitorFleetPanel } from './webviews/MonitorFleetPanel';
 import { FolderHistoryService } from './services/FolderHistoryService';
 import { FilenameIndexService } from './services/FilenameIndexService';
 import { RemoteClipboardService } from './services/RemoteClipboardService';
 import { SnippetService } from './services/SnippetService';
 import { CommandGuard } from './services/CommandGuard';
 import { RemoteEnvDocumentProvider, RemoteCronDocumentProvider, ENV_SCHEME, CRON_SCHEME } from './providers/VirtualDocProviders';
-import { registerSshToolsCommands } from './commands/sshToolsCommands';
+import { pickConnection, registerSshToolsCommands } from './commands/sshToolsCommands';
 import { registerConnectionSyncCommands } from './commands/connectionSyncCommands';
 import {
   applyHostEdit,
@@ -406,7 +407,6 @@ export function activate(context: vscode.ExtensionContext): void {
   const portForwardService = PortForwardService.getInstance();
   const credentialService = CredentialService.getInstance();
   const auditService = AuditService.getInstance();
-  const monitorService = ServerMonitorService.getInstance();
   const commandGuard = CommandGuard.getInstance();
 
   // Initialize each service via safeStep so one bad init doesn't kill the
@@ -416,6 +416,7 @@ export function activate(context: vscode.ExtensionContext): void {
   safeStep('global-state',     () => setGlobalState(context.globalState));
   safeStep('connection-mgr',   () => connectionManager.initialize(context));
   safeStep('port-forward-svc', () => portForwardService.initialize(context));
+  safeStep('monitor-panel',    () => { MonitorPanel.initialize(context); MonitorFleetPanel.initialize(context); });
 
   const folderHistoryService = FolderHistoryService.getInstance();
   safeStep('folder-history-svc', () => folderHistoryService.initialize(context));
@@ -3303,84 +3304,23 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
 
-    // Monitor commands
-    vscode.commands.registerCommand('sshLite.monitor', async (item?: ServerTreeItem | ConnectionTreeItem) => {
-      let connection: SSHConnection | undefined;
-      if (item instanceof ConnectionTreeItem) {
-        connection = item.connection;
-      } else if (item instanceof ServerTreeItem) {
-        // Find first connected user for this server
-        for (const host of item.hosts) {
-          connection = connectionManager.getConnection(host.id);
-          if (connection) break;
-        }
-      }
-      if (!connection) {
-        connection = await selectConnection(connectionManager, 'supportsExec');
-      }
+    // Monitor commands. Quick Status and Diagnose Slowness stay for the key bindings of users.
+    ...['sshLite.monitor', 'sshLite.quickStatus', 'sshLite.diagnoseSlowness'].map((command) =>
+      vscode.commands.registerCommand(command, async (item?: ServerTreeItem | ConnectionTreeItem) => {
+        const connection = await pickConnection('Pick a server to monitor', item);
+        if (!connection) { return; }
+        logCommand(command.replace('sshLite.', ''), connection.host.name);
+        MonitorPanel.show(connection);
+      })
+    ),
 
-      if (!connection) {
-        vscode.window.showWarningMessage('No active connection selected');
+    vscode.commands.registerCommand('sshLite.monitorAll', () => {
+      if (MonitorFleetPanel.servers().length === 0) {
+        vscode.window.showInformationMessage('Connect to an SSH server first, then monitor all connected servers.');
         return;
       }
-
-      if (!ensureCapability(connection, 'supportsExec')) {
-        return;
-      }
-
-      await showMonitorQuickPick(connection);
-    }),
-
-    vscode.commands.registerCommand('sshLite.quickStatus', async (item?: ServerTreeItem | ConnectionTreeItem) => {
-      let connection: SSHConnection | undefined;
-      if (item instanceof ConnectionTreeItem) {
-        connection = item.connection;
-      } else if (item instanceof ServerTreeItem) {
-        for (const host of item.hosts) {
-          connection = connectionManager.getConnection(host.id);
-          if (connection) break;
-        }
-      }
-      if (!connection) {
-        connection = await selectConnection(connectionManager, 'supportsExec');
-      }
-
-      if (!connection) {
-        vscode.window.showWarningMessage('No active connection selected');
-        return;
-      }
-
-      if (!ensureCapability(connection, 'supportsExec')) {
-        return;
-      }
-
-      await monitorService.quickStatus(connection);
-    }),
-
-    vscode.commands.registerCommand('sshLite.diagnoseSlowness', async (item?: ServerTreeItem | ConnectionTreeItem) => {
-      let connection: SSHConnection | undefined;
-      if (item instanceof ConnectionTreeItem) {
-        connection = item.connection;
-      } else if (item instanceof ServerTreeItem) {
-        for (const host of item.hosts) {
-          connection = connectionManager.getConnection(host.id);
-          if (connection) break;
-        }
-      }
-      if (!connection) {
-        connection = await selectConnection(connectionManager, 'supportsExec');
-      }
-
-      if (!connection) {
-        vscode.window.showWarningMessage('No active connection selected');
-        return;
-      }
-
-      if (!ensureCapability(connection, 'supportsExec')) {
-        return;
-      }
-
-      await monitorService.diagnoseSlowness(connection);
+      logCommand('monitorAll');
+      MonitorFleetPanel.show();
     }),
 
     // Clear all credentials for a server
@@ -4679,7 +4619,6 @@ export function deactivate(): void {
   const terminalService = TerminalService.getInstance();
   const credentialService = CredentialService.getInstance();
   const auditService = AuditService.getInstance();
-  const monitorService = ServerMonitorService.getInstance();
   const folderHistory = FolderHistoryService.getInstance();
   const activityService = ActivityService.getInstance();
   const portForwardService = PortForwardService.getInstance();
@@ -4688,7 +4627,6 @@ export function deactivate(): void {
   terminalService.dispose();
   credentialService.dispose();
   auditService.dispose();
-  monitorService.dispose();
   folderHistory.dispose();
   activityService.dispose();
   portForwardService.dispose();

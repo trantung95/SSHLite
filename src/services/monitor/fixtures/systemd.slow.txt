@@ -1,0 +1,60 @@
+===SYSTEMD:abc===
+===RUNNING:abc===
+dbus-broker.service       loaded active running D-Bus System Message Bus
+monitor-dead-disk.service loaded active running Disk that does not answer
+monitor-runs.service      loaded active running Service that runs
+sshd.service              loaded active running OpenSSH server daemon
+systemd-journald.service  loaded active running Journal Service
+===FAILED:abc===
+Result=exit-code
+ExecMainStatus=3
+Id=monitor-fails.service
+Description=Service that fails
+StateChangeTimestampMonotonic=98403075715
+===BOOTED:abc===
+98480.29 2047327.35
+===MOUNTS:abc===
+overlay / overlay rw,relatime 0 0
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+tmpfs /dev tmpfs rw,nosuid,size=65536k,mode=755 0 0
+devpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=666 0 0
+sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+cgroup /sys/fs/cgroup cgroup2 rw,nosuid,nodev,noexec,relatime 0 0
+mqueue /dev/mqueue mqueue rw,nosuid,nodev,noexec,relatime 0 0
+shm /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=65536k 0 0
+tmpfs /run tmpfs rw,nosuid,nodev,noexec,relatime,mode=755 0 0
+D:\134 /monitor 9p ro,noatime,aname=drvfs;path=D:\;uid=0;gid=0;metadata;symlinkroot=/mnt/host/,cache=5,access=client,msize=65536,trans=fd,rfd=5,wfd=5 0 0
+tmpfs /run/lock tmpfs rw,nosuid,nodev,noexec,relatime 0 0
+/dev/sde /etc/resolv.conf ext4 rw,relatime 0 0
+/dev/sde /etc/hostname ext4 rw,relatime 0 0
+/dev/sde /etc/hosts ext4 rw,relatime 0 0
+hugetlbfs /dev/hugepages hugetlbfs rw,relatime,pagesize=2M 0 0
+debugfs /sys/kernel/debug debugfs rw,nosuid,nodev,noexec,relatime 0 0
+tracefs /sys/kernel/tracing tracefs rw,nosuid,nodev,noexec,relatime 0 0
+fusectl /sys/fs/fuse/connections fusectl rw,nosuid,nodev,noexec,relatime 0 0
+configfs /sys/kernel/config configfs rw,nosuid,nodev,noexec,relatime 0 0
+dead-server /mnt/dead fuse rw,relatime,user_id=0,group_id=0,allow_other 0 0
+===DF:abc===
+Filesystem     1024-blocks     Used Available Capacity Mounted on
+overlay         1055762868 44025256 958034140       5% /
+tmpfs                65536        0     65536       0% /dev
+shm                  65536        0     65536       0% /dev/shm
+tmpfs              8103244     8224   8095020       1% /run
+tmpfs              8103244        0   8103244       0% /run/lock
+/dev/sde        1055762868 44025256 958034140       5% /etc/resolv.conf
+/dev/sde        1055762868 44025256 958034140       5% /etc/hostname
+/dev/sde        1055762868 44025256 958034140       5% /etc/hosts
+===INODES:abc===
+Filesystem       Inodes   IUsed    IFree IUse% Mounted on
+overlay        67108864 1480472 65628392    3% /
+tmpfs           2025811     199  2025612    1% /dev
+shm             2025811       1  2025810    1% /dev/shm
+tmpfs           2025811      89  2025722    1% /run
+tmpfs           2025811       2  2025809    1% /run/lock
+/dev/sde       67108864 1480472 65628392    3% /etc/resolv.conf
+/dev/sde       67108864 1480472 65628392    3% /etc/hostname
+/dev/sde       67108864 1480472 65628392    3% /etc/hosts
+===REMOTE:abc===
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+D:\              511998972 215870848 296128124      43% /monitor
+===END:abc===

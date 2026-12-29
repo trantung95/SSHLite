@@ -19,7 +19,7 @@ Instead of `ps aux` and `kill`.
 ## See also
 
 - [Manage services](services.md)
-- [Watch a server live](monitor.md)
+- [See what a server is doing](monitor.md)
 
 ---
 

@@ -51,6 +51,8 @@ fi
 mkdir -p $images/guide
 for name in ${@:-$(in_vscode node -p "Object.keys(require('./guide.js')).join(' ')")}; do
   echo "== guide $name"
+  # A backup that is compressed while the scene looks for the reason why the server is slow.
+  [ "$name" != diagnose ] || docker compose exec -d -u deploy shop-web-01 timeout 60 sh -c 'xz -3 -T2 -c /dev/zero > /dev/null'
   in_vscode timeout 150 node guide.js "$name" || continue
   in_vscode bash gif.sh "$name"
   docker compose cp "vscode:/home/node/out/$name.gif" "$images/guide/$name.gif"

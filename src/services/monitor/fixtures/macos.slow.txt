@@ -1,0 +1,18 @@
+Not recorded: written from the manual pages of macOS 15 (mount, df). Two disk images are open.
+===MOUNTED:abc===
+/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)
+devfs on /dev (devfs, local, nobrowse)
+/dev/disk3s6 on /System/Volumes/VM (apfs, local, noexec, journaled, noatime, nobrowse)
+/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)
+map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
+/dev/disk5s1 on /Volumes/Some App (2) (hfs, local, nodev, nosuid, read-only, noowners, quarantine, mounted by me)
+/dev/disk6s1 on /Volumes/USB (exfat, local, nodev, nosuid, noowners)
+===DF:abc===
+Filesystem     1024-blocks      Used Available Capacity  Mounted on
+/dev/disk3s1s1   482797652  10000000 100000000    10%    /
+devfs                  205       205         0   100%    /dev
+/dev/disk3s6     482797652   1048596 100000000     2%    /System/Volumes/VM
+/dev/disk3s5     482797652 360000000 100000000    79%    /System/Volumes/Data
+/dev/disk5s1        204800    204700       100   100%    /Volumes/Some App (2)
+/dev/disk6s1      31000000   1000000  30000000     4%    /Volumes/USB
+===END:abc===

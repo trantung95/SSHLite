@@ -1,0 +1,284 @@
+===SELF:abc===
+120
+===HOST:abc===
+monitor-busybox
+===OS:abc===
+Linux 6.6.87.2-microsoft-standard-WSL2
+PRETTY_NAME="Alpine Linux v3.19"
+===UNIT:abc===
+100
+4096
+===LOAD:abc===
+4.67 4.35 4.53 1/1335 131
+===MEM:abc===
+MemTotal:       16206492 kB
+MemFree:         4208744 kB
+MemAvailable:   13373952 kB
+Buffers:         1258400 kB
+Cached:          6740576 kB
+SwapCached:         4716 kB
+Active:          5727856 kB
+Inactive:        4051660 kB
+Active(anon):     201500 kB
+Inactive(anon):  1648992 kB
+Active(file):    5526356 kB
+Inactive(file):  2402668 kB
+Unevictable:           0 kB
+Mlocked:               0 kB
+SwapTotal:       4194304 kB
+SwapFree:        4125460 kB
+Dirty:               124 kB
+Writeback:             0 kB
+AnonPages:       1777292 kB
+Mapped:           599628 kB
+Shmem:             69952 kB
+KReclaimable:    1484224 kB
+Slab:            1846148 kB
+SReclaimable:    1484224 kB
+SUnreclaim:       361924 kB
+KernelStack:       21940 kB
+PageTables:        33780 kB
+SecPageTables:         0 kB
+NFS_Unstable:          0 kB
+Bounce:                0 kB
+WritebackTmp:          0 kB
+CommitLimit:    12297548 kB
+Committed_AS:   12883612 kB
+VmallocTotal:   34359738367 kB
+VmallocUsed:       54364 kB
+VmallocChunk:          0 kB
+Percpu:            25248 kB
+HardwareCorrupted:     0 kB
+AnonHugePages:         0 kB
+ShmemHugePages:        0 kB
+ShmemPmdMapped:        0 kB
+FileHugePages:         0 kB
+FilePmdMapped:         0 kB
+Unaccepted:            0 kB
+HugePages_Total:       0
+HugePages_Free:        0
+HugePages_Rsvd:        0
+HugePages_Surp:        0
+Hugepagesize:       2048 kB
+Hugetlb:               0 kB
+DirectMap4k:      183296 kB
+DirectMap2M:    10131456 kB
+DirectMap1G:    14680064 kB
+===ARC:abc===
+===PSI:abc===
+cpu some avg10=1.09 avg60=1.52 avg300=1.65 total=836097279
+memory some avg10=0.00 avg60=0.00 avg300=0.00 total=22430726
+io some avg10=0.00 avg60=0.11 avg300=0.10 total=119874003
+===LIMIT:abc===
+cpu.max max 100000
+memory.max max
+memory.current 5091328
+inactive_file 8192
+oom_kill 0
+===MEMBER:abc===
+===BLOCK:abc===
+loop0
+loop1
+loop2
+loop3
+loop4
+loop5
+loop6
+loop7
+ram0
+ram1
+ram10
+ram11
+ram12
+ram13
+ram14
+ram15
+ram2
+ram3
+ram4
+ram5
+ram6
+ram7
+ram8
+ram9
+sda
+sdb
+sdc
+sdd
+sde
+sdf
+===ARGS:abc===
+PID   USER     COMMAND
+    1 root     /bin/sh -c /usr/sbin/sshd -D -e 2>&1 | tee /var/log/sshd/sshd.log
+    8 root     sshd: /usr/sbin/sshd -D -e [listener] 0 of 10-100 startups
+    9 root     tee /var/log/sshd/sshd.log
+  120 testuser sh -c M=:abc; L=$LC_ALL; LC_ALL=C; export LC_ALL; E() { echo "===$1$M==="; }; if [ -r /proc/stat ]; then A() { E UP$1; cat /proc/uptime; E STAT$1; grep -E "^(cpu|procs_running)" /proc/stat; E CGROUP$1; cat /sys/fs/cgroup/cpu.stat 2>/dev/null || cat /sys/fs/cgroup/cpu/cpu.stat 2>/dev/null; [ -r /sys/fs/cgroup/cpuacct/cpuacct.usage ] && echo "usage_ns $(cat /sys/fs/cgroup/cpuacct/cpuacct.usage)"; }; B() { E AT$1; cat /proc/uptime; E NET$1; cat /proc/net/dev; E IO$1; cat /proc/diskstats 2>/dev/null; E VM$1; grep -E "^(pswpin|oom_kill) " /proc/vmstat 2>/dev/null; E PS$1; cat /proc/[0-9]*/stat 2>/dev/null | awk '{s=index($0,"(");match($0,/.*[)]/);e=RLENGTH;p=$1;n=substr($0,s+1,e-s-1);$0=substr($0,e+2);print p,$1,$2,$12,$13,$20,$22,n}'; }; E SELF; echo $$; E HOST; uname -n; E OS; uname -sr; grep "^PRETTY_NAME=" /etc/os-release 2>/dev/null; E UNIT; getconf CLK_TCK 2>/dev/null || echo 100; getconf PAGESIZE 2>/dev/null || echo 4096; E LOAD; cat /proc/loadavg; E MEM; cat /proc/meminfo; E ARC; grep -E "^(size|c_min) " /proc/spl/kstat/zfs/arcstats 2>/dev/null; E PSI; for r in cpu memory io; do echo "$r $(grep "^some" /proc/pressure/$r 2>/dev/null)"; done; E LIMIT; for f in cpu.max memory.max memory.current cpu/cpu.cfs_quota_us cpu/cpu.cfs_period_us memory/memory.limit_in_bytes memory/memory.usage_in_bytes; do [ -r "/sys/fs/cgroup/$f" ] && echo "${f##*/} $(cat "/sys/fs/cgroup/$f")"; done; grep -hE "^(total_)?inactive_file " /sys/fs/cgroup/memory.stat /sys/fs/cgroup/memory/memory.stat 2>/dev/null; grep -h "^oom_kill " /sys/fs/cgroup/memory.events 2>/dev/null; E MEMBER; for i in /sys/class/net/*; do [ -e "$i/master" ] && echo "${i##*/}"; done; E BLOCK; ls /sys/block 2>/dev/null; E ARGS; LC_ALL=$L; ps -eo pid,user:32,args 2>/dev/null || ps -eo pid,user,args 2>/dev/null || ps -o pid,user,args 2>/dev/null; LC_ALL=C; B 1; A 1; sleep 1; A 2; B 2; else E SELF; echo $$; E HOST; uname -n; E OS; uname -sr; sw_vers -productVersion 2>/dev/null; E SYSCTL; sysctl hw.ncpu hw.memsize hw.physmem hw.pagesize vm.loadavg kern.boott
+  144 testuser ps -eo pid,user,args
+===AT1:abc===
+98480.52 2047331.60
+===NET1:abc===
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+  eth0:   20864     144    0    0    0     0          0         0    42612     177    0    0    0     0       0          0
+===IO1:abc===
+   1       0 ram0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       1 ram1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       2 ram2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       3 ram3 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       4 ram4 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       5 ram5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       6 ram6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       7 ram7 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       8 ram8 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       9 ram9 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      10 ram10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      11 ram11 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      12 ram12 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      13 ram13 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      14 ram14 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      15 ram15 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       0 loop0 3839 0 723708 11366 0 0 0 0 0 1380 11366 0 0 0 0 0 0
+   7       1 loop1 24264 0 3432518 25046 0 0 0 0 0 230812 25046 0 0 0 0 0 0
+   7       2 loop2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       3 loop3 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       4 loop4 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       5 loop5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       6 loop6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       7 loop7 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   8       0 sda 1964 429 199770 581 0 0 0 0 0 400 581 0 0 0 0 0 0
+   8      16 sdb 374 106 41458 162 0 0 0 0 0 396 162 0 0 0 0 0 0
+   8      32 sdc 3550 789 38384 3177 15129 342689 2862536 147211 0 61052 150393 0 0 0 0 1 4
+   8      48 sdd 1383 90 106522 1040 76 127 1608 352 0 592 1473 2 0 4136 0 13 78
+   8      64 sde 2083648 79423 34355098 582706 939593 4958623 142431584 4501142 0 1072008 5540207 28196 14409 2358986408 4692 219911 451665
+   8      80 sdf 47995 13482 4309946 19207 92436 28436 2068160 339389 0 174132 404709 626 78 5170896 140 11380 45972
+===VM1:abc===
+pswpin 4241
+oom_kill 31
+===PS1:abc===
+1 S 0 3 1 9840182 220 sh
+120 S 0 1 1 9848043 220 sh
+149 R 120 0 0 9848052 176 cat
+150 R 120 0 0 9848052 220 awk
+8 S 1 0 0 9840271 1144 sshd
+9 S 1 0 0 9840271 176 tee
+===UP1:abc===
+98480.52 2047331.71
+===STAT1:abc===
+cpu  5262078 611 5032515 204733173 105413 0 701064 0 0 0
+cpu0 156176 0 434797 9032024 4432 0 430413 0 0 0
+cpu1 216411 0 173308 9388063 7503 0 80516 0 0 0
+cpu2 265441 0 278848 9226986 5980 0 20062 0 0 0
+cpu3 224667 0 165208 9405489 9190 0 25806 0 0 0
+cpu4 254578 0 276580 9238770 6043 0 13992 0 0 0
+cpu5 211050 406 156225 9428314 7604 0 17580 0 0 0
+cpu6 280176 0 271960 9226077 3940 0 6974 0 0 0
+cpu7 197497 4 161126 9447398 2896 0 11732 0 0 0
+cpu8 269278 194 276160 9233186 3464 0 7165 0 0 0
+cpu9 221917 0 161519 9424092 1973 0 9122 0 0 0
+cpu10 275118 0 271937 9231517 3327 0 6123 0 0 0
+cpu11 228669 0 148770 9430032 2226 0 7565 0 0 0
+cpu12 250193 0 280634 9226941 2957 0 7415 0 0 0
+cpu13 204213 0 158824 9424788 1805 0 8016 0 0 0
+cpu14 248317 0 269430 9252518 3177 0 6159 0 0 0
+cpu15 220736 0 153062 9425241 1832 0 6195 0 0 0
+cpu16 271526 0 307288 9173899 8547 0 6744 0 0 0
+cpu17 226234 0 187222 9368603 8709 0 6297 0 0 0
+cpu18 272751 0 301848 9179171 9459 0 6245 0 0 0
+cpu19 248048 3 171200 9367002 5819 0 5674 0 0 0
+cpu20 291775 0 269199 9199420 2593 0 5997 0 0 0
+cpu21 227298 0 157360 9403629 1924 0 5262 0 0 0
+procs_running 2
+===CGROUP1:abc===
+usage_usec 360502
+user_usec 131477
+system_usec 229024
+nr_periods 0
+nr_throttled 0
+throttled_usec 0
+nr_bursts 0
+burst_usec 0
+===UP2:abc===
+98481.53 2047351.80
+===STAT2:abc===
+cpu  5262152 611 5032606 204735182 105413 0 701070 0 0 0
+cpu0 156178 0 434807 9032111 4432 0 430418 0 0 0
+cpu1 216414 0 173312 9388153 7503 0 80517 0 0 0
+cpu2 265443 0 278853 9227077 5980 0 20062 0 0 0
+cpu3 224672 0 165210 9405581 9190 0 25806 0 0 0
+cpu4 254583 0 276582 9238861 6043 0 13992 0 0 0
+cpu5 211052 406 156231 9428406 7604 0 17580 0 0 0
+cpu6 280182 0 271964 9226166 3940 0 6974 0 0 0
+cpu7 197500 4 161128 9447493 2896 0 11732 0 0 0
+cpu8 269282 194 276164 9233277 3464 0 7165 0 0 0
+cpu9 221920 0 161523 9424185 1973 0 9122 0 0 0
+cpu10 275122 0 271942 9231609 3327 0 6123 0 0 0
+cpu11 228673 0 148775 9430124 2226 0 7565 0 0 0
+cpu12 250197 0 280638 9227030 2957 0 7415 0 0 0
+cpu13 204218 0 158828 9424880 1805 0 8016 0 0 0
+cpu14 248322 0 269435 9252607 3177 0 6159 0 0 0
+cpu15 220740 0 153065 9425335 1832 0 6195 0 0 0
+cpu16 271529 0 307293 9173988 8547 0 6744 0 0 0
+cpu17 226238 0 187226 9368696 8709 0 6297 0 0 0
+cpu18 272755 0 301851 9179263 9459 0 6245 0 0 0
+cpu19 248051 3 171205 9367094 5819 0 5674 0 0 0
+cpu20 291776 0 269203 9199512 2593 0 5997 0 0 0
+cpu21 227299 0 157363 9403725 1924 0 5262 0 0 0
+procs_running 1
+===CGROUP2:abc===
+usage_usec 364839
+user_usec 131512
+system_usec 233327
+nr_periods 0
+nr_throttled 0
+throttled_usec 0
+nr_bursts 0
+burst_usec 0
+===AT2:abc===
+98481.53 2047351.87
+===NET2:abc===
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+  eth0:   20864     144    0    0    0     0          0         0    42612     177    0    0    0     0       0          0
+===IO2:abc===
+   1       0 ram0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       1 ram1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       2 ram2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       3 ram3 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       4 ram4 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       5 ram5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       6 ram6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       7 ram7 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       8 ram8 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1       9 ram9 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      10 ram10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      11 ram11 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      12 ram12 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      13 ram13 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      14 ram14 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   1      15 ram15 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       0 loop0 3839 0 723708 11366 0 0 0 0 0 1380 11366 0 0 0 0 0 0
+   7       1 loop1 24264 0 3432518 25046 0 0 0 0 0 230812 25046 0 0 0 0 0 0
+   7       2 loop2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       3 loop3 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       4 loop4 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       5 loop5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       6 loop6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   7       7 loop7 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+   8       0 sda 1964 429 199770 581 0 0 0 0 0 400 581 0 0 0 0 0 0
+   8      16 sdb 374 106 41458 162 0 0 0 0 0 396 162 0 0 0 0 0 0
+   8      32 sdc 3550 789 38384 3177 15129 342689 2862536 147211 0 61052 150393 0 0 0 0 1 4
+   8      48 sdd 1383 90 106522 1040 76 127 1608 352 0 592 1473 2 0 4136 0 13 78
+   8      64 sde 2083648 79423 34355098 582706 939593 4958623 142431584 4501142 0 1072008 5540207 28196 14409 2358986408 4692 219911 451665
+   8      80 sdf 47995 13482 4309946 19207 92436 28436 2068160 339389 0 174132 404709 626 78 5170896 140 11380 45972
+===VM2:abc===
+pswpin 4241
+oom_kill 31
+===PS2:abc===
+1 S 0 3 1 9840182 220 sh
+120 S 0 1 2 9848043 220 sh
+162 R 120 0 0 9848153 176 cat
+8 S 1 0 0 9840271 1144 sshd
+9 S 1 0 0 9840271 176 tee
+===END:abc===

@@ -24,7 +24,6 @@ import { registerBatchAndScriptCommands } from '../commands/batchAndScriptComman
 import { registerEnvAndCronCommands } from '../commands/envAndCronCommands';
 import { registerProcessAndServiceCommands } from '../commands/processAndServiceCommands';
 import { registerSnippetCommands } from '../commands/snippetCommands';
-import { ServerMonitorService } from './ServerMonitorService';
 import { SnippetService } from './SnippetService';
 import { SshKeyService } from './SshKeyService';
 import { SystemToolsService } from './SystemToolsService';
@@ -137,37 +136,6 @@ describe('processes and services', () => {
   });
 });
 
-describe('server monitor', () => {
-  const monitor = ServerMonitorService.getInstance();
-  const report = async (run: () => Promise<void>): Promise<string> => {
-    const lines: string[] = [];
-    (monitor as any).outputChannel = { show: jest.fn(), appendLine: (s: string) => lines.push(s), dispose: jest.fn() };
-    await run();
-    return lines.join('\n');
-  };
-
-  it('fills the panel, and says that there is no load average', async () => {
-    const status = await (monitor as any).fetchServerStatus(windowsServer(JSON.stringify(STATUS)));
-    expect(status).toMatchObject({
-      hostname: 'WIN', uptime: 'up 1 days, 1:01:01', loadAverage: '', loadNote: 'Windows has none. CPU in use: 95.5%',
-      cpuUsage: 95.5, memoryPercent: 88, networkConnections: 7,
-    });
-    expect(status.diskUsage[0]).toMatchObject({ mountPoint: 'C:\\', percent: 95 });
-    expect(status.topProcesses[0]).toMatchObject({ pid: 5000000, command: 'app.exe --x', time: '1:02:05', mem: 12.5 });
-  });
-
-  it('diagnoses, and names what could not be checked', async () => {
-    const text = await report(() => monitor.diagnoseSlowness(windowsServer(JSON.stringify(STATUS))));
-    expect(text).toContain('HIGH CPU USE: 95.5%');
-    expect(text).toContain('DISK FULL: C:\\ at 95%');
-    expect(text).toContain('Could not be checked on this server: I/O wait, page file.');
-  });
-
-  it('shows why nothing could be read', async () => {
-    expect(await report(() => monitor.quickStatus(windowsServer(new Error('Access is denied'))))).toContain('Error: Access is denied');
-  });
-});
-
 describe('environment and crontab', () => {
   it('says that there is no crontab, without running anything', async () => {
     const c = windowsServer();
@@ -247,12 +215,6 @@ describe('Run Local Script', () => {
     expect(errors()).toContain('disk full');
     expect(scriptOf(c.commands[1])).toContain('[IO.Directory]::Delete');
   });
-});
-
-it('orders processes by their memory also when the rounded percentages are equal', () => {
-  const proc = (pid: number, rss: number): any => ({ pid, command: `p${pid}`, cpu: 0, mem: 1.8, rss, vsz: 0 });
-  const top = (ServerMonitorService.prototype as any).topProcesses([proc(1, 589200), proc(2, 609220)], 'mem', 5, 'nonce');
-  expect(top.map((p: any) => p.pid)).toEqual([2, 1]);
 });
 
 describe('Run Local Script that does not start', () => {

@@ -1,0 +1,11 @@
+# A service that really fails, so that the monitor has something to find.
+[Unit]
+Description=Sends the invoices of the day
+After=network.target
+
+[Service]
+User=deploy
+ExecStart=/usr/local/bin/node -e "console.error('No answer from mail.example.com:587'); process.exit(1)"
+
+[Install]
+WantedBy=multi-user.target

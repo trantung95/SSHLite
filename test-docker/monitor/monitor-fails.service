@@ -1,0 +1,6 @@
+[Unit]
+Description=Service that fails
+[Service]
+ExecStart=/bin/sh -c "echo it cannot start; exit 3"
+[Install]
+WantedBy=multi-user.target

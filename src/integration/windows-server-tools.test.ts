@@ -17,7 +17,9 @@ import { askSudoPassword } from '../commands/hostAccounts';
 import { registerSnippetCommands } from '../commands/snippetCommands';
 import { CRON_SCHEME, ENV_SCHEME, RemoteCronDocumentProvider, RemoteEnvDocumentProvider, buildUri } from '../providers/VirtualDocProviders';
 import { CredentialService } from '../services/CredentialService';
-import { ServerMonitorService, ServerStatus } from '../services/ServerMonitorService';
+import { ServerMonitorService } from '../services/ServerMonitorService';
+import { collect } from '../services/monitor/collect';
+import { listPorts, scanFolder } from '../services/monitor/details';
 import { SnippetService } from '../services/SnippetService';
 import { SshKeyService } from '../services/SshKeyService';
 import { SystemToolsService } from '../services/SystemToolsService';
@@ -145,40 +147,41 @@ describeWindowsServer('Windows server: system tools', () => {
   });
 
   describe('server monitor', () => {
-    const monitor = ServerMonitorService.getInstance();
-    const lines: string[] = [];
-    beforeAll(() => { (monitor as any).outputChannel = { show: jest.fn(), appendLine: (l: string) => lines.push(l), dispose: jest.fn() }; });
-    const run = async (action: () => Promise<void>): Promise<string> => {
-      lines.length = 0;
-      await action();
-      return lines.join('\n');
-    };
-
-    it('fills the panel with the values of this computer', async () => {
+    it('measures this computer', async () => {
       const busy = start(true);
       await wait(300);
-      const status: ServerStatus = await (monitor as any).fetchServerStatus(c, 'cpu', 10);
-      expect(status.hostname).toBe(os.hostname());
-      expect(status.memoryTotal).toBe(os.totalmem());
-      expect(Math.abs(status.memoryUsed - (os.totalmem() - os.freemem()))).toBeLessThan(os.totalmem() * 0.05);
-      expect(status.loadAverage).toBe('');
-      expect(status.cpuUsage).toBeGreaterThan(0);
-      expect(status.networkConnections).toBeGreaterThan(5);
-      expect(status.swapTotal).toBeGreaterThan(0);
-      const disk = status.diskUsage.find((d) => d.mountPoint === 'C:\\')!;
+      const now = await collect(c);
+      busy.kill();
+      expect(now).toMatchObject({ system: 'windows', host: os.hostname(), processors: os.cpus().length, memory: { total: os.totalmem() }, limits: null });
+      expect(now.os).toMatch(/^Windows /);
+      expect(Math.abs(now.memory!.available - os.freemem())).toBeLessThan(os.totalmem() * 0.05);
+      expect(now.cpu!.busy).toBeGreaterThan(0);
       const truth = fs.statfsSync('C:\\');
-      expect(Math.abs(disk.percent - (1 - truth.bfree / truth.blocks) * 100)).toBeLessThan(2);
-      expect(status.topProcesses).toHaveLength(10);
-      const mine = status.topProcesses.find((p) => p.pid === busy.pid)!;
+      expect(Math.abs(now.disks!.find((d) => d.mount === 'C:')!.usedPercent! - (1 - truth.bfree / truth.blocks) * 100)).toBeLessThan(2);
+      const mine = now.processes!.find((p) => p.pid === busy.pid)!;
       expect(mine.command).toContain('sshlite-tools-test');
       expect(mine.cpu).toBeGreaterThan(50);
-      expect(mine.time).toMatch(/^\d+:\d\d:\d\d$/);
-      busy.kill();
+      expect(now.network!.length).toBeGreaterThan(0);
+      expect(now.services!.running).toBeGreaterThan(20);
+      expect(now.services!.failed).toBeNull();
+    });
 
-      const byMemory: ServerStatus = await (monitor as any).fetchServerStatus(c, 'mem', 5);
-      const rss = byMemory.topProcesses.map((p) => p.rss!);
-      expect(rss).toEqual([...rss].sort((a, b) => b - a));
-      expect(rss[0]).toBeGreaterThan(50 * 1024);
+    it('measures a folder, also with strange names', async () => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), "sshlite-tools-test it's [x] "));
+      fs.mkdirSync(path.join(folder, 'big & $big', 'deep'), { recursive: true });
+      fs.writeFileSync(path.join(folder, 'big & $big', 'deep', 'a'), Buffer.alloc(3_000_000));
+      fs.writeFileSync(path.join(folder, 'b'), Buffer.alloc(1_000_000));
+      const sizes = await scanFolder(c, folder);
+      fs.rmSync(folder, { recursive: true });
+      expect(sizes).toMatchObject({ partial: false, denied: 0 });
+      expect(sizes.children.map((x) => x.name)).toEqual(['big & $big']);
+      expect(Math.abs(sizes.children[0].size - 3_000_000)).toBeLessThan(10_000);
+      expect(Math.abs(sizes.files! - 1_000_000)).toBeLessThan(10_000);
+      expect(Math.abs(sizes.total! - 4_000_000)).toBeLessThan(20_000);
+    });
+
+    it('lists the open ports with their programs', async () => {
+      expect((await listPorts(c)).find((p) => p.port === server!.port && p.protocol === 'tcp')).toMatchObject({ process: expect.stringMatching(/sshd/i) });
     });
 
     it('measures the CPU use of the whole computer', async () => {
@@ -189,32 +192,6 @@ describeWindowsServer('Windows server: system tools', () => {
       const truth = 100 - ((after[0] - before[0]) / (after[1] - before[1])) * 100;
       expect(Math.abs(status.cpu! - truth)).toBeLessThan(15);
       expect(Math.abs(status.uptimeSeconds - os.uptime())).toBeLessThan(60);
-    });
-
-    it('writes a quick status, a diagnosis and a watch without Unix commands', async () => {
-      const quick = await run(() => monitor.quickStatus(c));
-      expect(/Error/.test(quick)).toBe(false);
-      for (const part of [/up \d+/i, /Memory/, /C:\\/, /% CPU - /, /% MEM - /, /Network Connections: \d+/]) { expect(part.test(quick)).toBe(true); }
-      const diagnosis = await run(() => monitor.diagnoseSlowness(c));
-      expect(/Error/.test(diagnosis)).toBe(false);
-      for (const part of [/CPU use: \d/, /RAM: \d+MB \/ \d+MB/, /DIAGNOSIS SUMMARY/, /not be checked on this server: .*I\/O wait/]) { expect(part.test(diagnosis)).toBe(true); }
-      expect(/Load: /.test(diagnosis)).toBe(false);
-      const watch = await run(() => monitor.watchStatus(c, 2));
-      expect(/\d+(\.\d+)?% CPU/.test(watch)).toBe(true);
-    });
-
-    it('lists running services, checks one, and shows logs and the network', async () => {
-      const services = await run(() => monitor.listServices(c));
-      expect(/^\s*EventLog /m.test(services)).toBe(true);
-      expect(/State: +Running/.test(await run(() => monitor.checkService(c, 'EventLog')))).toBe(true);
-      expect(await run(() => monitor.checkService(c, 'no such'))).toContain('There is no service named no such');
-      const logs = await run(() => monitor.recentLogs(c));
-      expect(logs.split('\n').filter((l) => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d /.test(l)).length).toBe(50);
-      const network = await run(() => monitor.networkDiagnostics(c));
-      expect(/Error/.test(network)).toBe(false);
-      expect(new RegExp(`TCP.*:${server!.port}\\b`).test(network)).toBe(true);
-      expect(network.includes('127.0.0.1')).toBe(true);
-      for (const part of ['INTERFACES', 'LISTENING PORTS', 'ROUTING TABLE', 'DNS']) { expect(network).toContain(`=== ${part} ===`); }
     });
   });
 

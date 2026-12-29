@@ -176,16 +176,20 @@
     "title": "Monitor Server"
   },
   {
+    "id": "sshLite.monitorAll",
+    "title": "Monitor All Connected Servers"
+  },
+  {
     "id": "sshLite.reconnectOrphanedFile",
     "title": "Reconnect to Server"
   },
   {
     "id": "sshLite.quickStatus",
-    "title": "Quick Status (runs 10+ server commands)"
+    "title": "Quick Status (opens Monitor Server)"
   },
   {
     "id": "sshLite.diagnoseSlowness",
-    "title": "Diagnose Slowness"
+    "title": "Diagnose Slowness (opens Monitor Server)"
   },
   {
     "id": "sshLite.clearCredentials",

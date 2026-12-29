@@ -10,6 +10,7 @@ import {
   IHostConfig,
   IRemoteFile,
   ConnectionState,
+  AbortedError,
   AuthenticationError,
   ConnectionError,
   SFTPError,
@@ -1493,6 +1494,80 @@ export class SSHConnection implements ISSHConnection {
       });
 
       stream.end(); // see exec()
+    });
+  }
+
+  /**
+   * Execute a command that may never answer, such as one that touches a network disk that is
+   * gone. After `ms` milliseconds, or when `signal` is aborted, the channel is closed.
+   * At the deadline this resolves with what has arrived so far and `finished: false`; it
+   * rejects when it was aborted or when the connection was lost.
+   */
+  async execWithDeadline(
+    command: string,
+    ms: number,
+    signal?: AbortSignal
+  ): Promise<{ stdout: string; stderr: string; code: number | null; finished: boolean }> {
+    if (!this._client || this.state !== ConnectionState.Connected) {
+      throw new ConnectionError('Not connected');
+    }
+    logSSHCommand(this.host.name, command);
+
+    return new Promise((resolve, reject) => {
+      const stdoutChunks: Buffer[] = [];
+      const stderrChunks: Buffer[] = [];
+      let stream: ClientChannel | undefined;
+      let ended = false;
+
+      const end = (): boolean => {
+        if (ended) { return false; }
+        ended = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        return true;
+      };
+      const closeChannel = () => {
+        try { stream?.signal('TERM'); } catch { /* signal not supported */ }
+        stream?.close();
+      };
+      const result = (finished: boolean, code: number | null = null) => ({
+        code,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        finished,
+      });
+      const onAbort = () => {
+        if (!end()) { return; }
+        closeChannel();
+        reject(new AbortedError());
+      };
+      const timer = setTimeout(() => {
+        if (!end()) { return; }
+        infoLog('ssh-connect', 'execWithDeadline/deadline', { connectionId: this.id, ms, opened: !!stream, bytes: stdoutChunks.reduce((n, c) => n + c.length, 0) });
+        closeChannel();
+        resolve(result(false));
+      }, ms);
+      if (signal?.aborted) { onAbort(); return; }
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      this._execChannel(command).then((opened) => {
+        stream = opened;
+        opened.on('error', (err: Error) => { if (end()) { reject(new SFTPError(`Failed to execute command: ${err.message}`, err)); } });
+        opened.stderr.on('error', () => { /* reported by the channel itself */ });
+        if (ended) { closeChannel(); return; }
+        opened.on('data', (data: Buffer) => { stdoutChunks.push(data); });
+        opened.stderr.on('data', (data: Buffer) => { stderrChunks.push(data); });
+        opened.on('close', (code: number | null | undefined, exitSignal?: string) => {
+          const cutOff = this.hasNoResult(code, exitSignal);
+          if (!end()) { return; }
+          if (cutOff) { reject(new SFTPError(this.noResultMessage())); } else { resolve(result(true, code ?? null)); }
+        });
+        // ssh2 sends no signal once the input has been ended, and without it whatever hangs would
+        // stay on the server. The command must not read its input. Windows knows no signals.
+        if (this.isWindowsServer) { opened.end(); }
+      }, (err: Error) => {
+        if (end()) { reject(new SFTPError(`Failed to execute command: ${err.message}`, err)); }
+      });
     });
   }
 

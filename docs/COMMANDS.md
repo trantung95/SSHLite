@@ -64,9 +64,10 @@ For steps with recordings, see the [guides](FEATURES.md).
 | Export Audit Log | `sshLite.exportAuditLog` | — | Command Palette only |
 | Clear Audit Log | `sshLite.clearAuditLog` | — | Command Palette only |
 | Monitor Server | `sshLite.monitor` | — | Tree context menu |
+| Monitor All Connected Servers | `sshLite.monitorAll` | — | View toolbar |
 | Reconnect to Server | `sshLite.reconnectOrphanedFile` | — | Command Palette only |
-| Quick Status (runs 10+ server commands) | `sshLite.quickStatus` | — | Command Palette only |
-| Diagnose Slowness | `sshLite.diagnoseSlowness` | — | Command Palette only |
+| Quick Status (opens Monitor Server) | `sshLite.quickStatus` | — | Own keybindings only |
+| Diagnose Slowness (opens Monitor Server) | `sshLite.diagnoseSlowness` | — | Own keybindings only |
 | Clear Saved Credentials | `sshLite.clearCredentials` | — | Tree context menu |
 | Add Credential | `sshLite.addCredential` | — | Command Palette only |
 | Connect with Credential | `sshLite.connectWithCredential` | — | Tree context menu |

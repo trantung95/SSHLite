@@ -5,6 +5,7 @@
 // styles.css), and copies index.html verbatim. The extension reads these
 // artifacts at runtime via webview.asWebviewUri():
 //   - search:  SearchPanel.getWebviewContent()
+//   - monitor: MonitorPanel
 //   - support: SupportViewProvider.getHtml()
 
 const esbuild = require('esbuild');
@@ -17,6 +18,7 @@ const ROOT = path.resolve(__dirname, '..');
 // change to this file is needed.
 const ENTRIES = [
   { name: 'search', src: path.join(ROOT, 'webview-src', 'search'), out: path.join(ROOT, 'media', 'search') },
+  { name: 'monitor', src: path.join(ROOT, 'webview-src', 'monitor'), out: path.join(ROOT, 'media', 'monitor') },
   { name: 'support', src: path.join(ROOT, 'webview-src', 'support'), out: path.join(ROOT, 'media', 'support') },
 ];
 

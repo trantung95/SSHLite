@@ -35,6 +35,9 @@ for (const entry of [...viewTitleMenus, ...itemContextMenus]) {
   menuMap[entry.command].push(entry);
 }
 
+// Commands that the Command Palette does not show
+const hiddenInPalette = new Set((menus.commandPalette || []).filter((e) => e.when === 'false').map((e) => e.command));
+
 // command id → keybinding string
 const keybindMap = {};
 for (const kb of keybindings || []) {
@@ -75,7 +78,7 @@ function surfaceFor(id) {
   const inItemContext = entries.some((e) => itemContextMenus.includes(e));
   if (inViewTitle) { surfaces.push('View toolbar'); }
   if (inItemContext) { surfaces.push('Tree context menu'); }
-  if (surfaces.length === 0) { surfaces.push('Command Palette only'); }
+  if (surfaces.length === 0) { surfaces.push(hiddenInPalette.has(id) ? 'Own keybindings only' : 'Command Palette only'); }
   return surfaces.join(', ');
 }
 
