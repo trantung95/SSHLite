@@ -1,12 +1,17 @@
 /** WinSCP saved sites: WinSCP.ini or the registry. */
 import { Findings, unescapeName } from './common';
-import { puttyRoute, PuttySession } from './putty';
+import { puttyRoute, PuttySession, skipSettings } from './putty';
 import { RegKey, SESSION_VALUES } from './regFile';
 
 /** A site; `name` still holds its folders, separated by '/'. */
 export type WinscpSession = PuttySession;
 
-export function winscpSessionsFromIni(content: string): WinscpSession[] {
+/** WinSCP writes every text as %XX, in the registry too, except the proxy command. */
+function plain(name: string, value: string, codePage?: string): string {
+  return name === 'ProxyTelnetCommand' ? value : unescapeName(value, codePage);
+}
+
+export function winscpSessionsFromIni(content: string, codePage?: string): WinscpSession[] {
   const sessions: WinscpSession[] = [];
   let values: Map<string, string> | undefined;
   for (const line of content.replace(/^\uFEFF/, '').split(/\r?\n/)) {
@@ -15,14 +20,14 @@ export function winscpSessionsFromIni(content: string): WinscpSession[] {
       const name = /^Sessions\\(.+)$/.exec(section[1])?.[1];
       values = name === undefined ? undefined : new Map();
       if (values) {
-        sessions.push({ name: unescapeName(name as string), values });
+        sessions.push({ name: unescapeName(name as string, codePage), values });
       }
       continue;
     }
     const equals = line.indexOf('=');
     const key = line.slice(0, Math.max(equals, 0));
     if (values && SESSION_VALUES.has(key)) {
-      values.set(key, unescapeName(line.slice(equals + 1)));
+      values.set(key, plain(key, line.slice(equals + 1), codePage));
     }
   }
   if (sessions.length === 0) {
@@ -31,10 +36,14 @@ export function winscpSessionsFromIni(content: string): WinscpSession[] {
   return sessions;
 }
 
-export function winscpSessionsFromRegistry(keys: readonly RegKey[]): WinscpSession[] {
+export function winscpSessionsFromRegistry(keys: readonly RegKey[], codePage?: string): WinscpSession[] {
   return keys.flatMap((key) => {
     const found = /\\martin prikryl\\winscp 2\\sessions\\([^\\]+)$/i.exec(key.path);
-    return found ? [{ name: unescapeName(found[1]), values: key.values }] : [];
+    if (!found) {
+      return [];
+    }
+    const values = [...key.values].map(([name, value]) => [name, typeof value === 'string' ? plain(name, value, codePage) : value] as const);
+    return [{ name: unescapeName(found[1], codePage), values: new Map(values) }];
   });
 }
 
@@ -90,11 +99,17 @@ export function addWinscpSessions(sessions: readonly WinscpSession[], findings: 
       continue;
     }
     if (tunnel && text('TunnelPublicKeyFile')) {
-      findings.warn(`"${name}": the key file of the tunnel is not imported.`);
+      findings.jumpKey(name, {
+        host: text('TunnelHostName'),
+        port: num('TunnelPortNumber', 22),
+        username: text('TunnelUserName'),
+        privateKeyPath: text('TunnelPublicKeyFile'),
+      });
     }
     if (tunnel && proxy) {
       findings.warn(`"${name}": it also has a proxy setting, which is not imported; only the tunnel is.`);
     }
+    skipSettings(session, findings, name);
     const anonymous = ftp && text('UserName') === 'anonymous';
     findings.add({
       name,

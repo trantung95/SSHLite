@@ -38,8 +38,8 @@ export const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 
-/** UTF-16 or UTF-8 with a byte order mark, else UTF-8, else the Windows Western code page. */
-export function decodeText(bytes: Uint8Array): string {
+/** UTF-16 or UTF-8 with a byte order mark, else UTF-8, else the code page of the Windows that wrote it. */
+export function decodeText(bytes: Uint8Array, codePage = 'windows-1252'): string {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) {
     return new TextDecoder('utf-16le').decode(bytes);
   }
@@ -49,13 +49,16 @@ export function decodeText(bytes: Uint8Array): string {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    return new TextDecoder('windows-1252').decode(bytes);
+    return new TextDecoder(codePage).decode(bytes);
   }
 }
 
 /** Session names as PuTTY and WinSCP store them: bytes as %XX. */
-export function unescapeName(text: string): string {
-  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => decodeText(Buffer.from(run.replace(/%/g, ''), 'hex')));
+export function unescapeName(text: string, codePage?: string): string {
+  const decode = (part: string): string =>
+    decodeText(Buffer.from(part.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))), 'latin1'), codePage);
+  // The whole name at once: in Asian code pages a letter can end with a plain character, as in %81[
+  return /^[\x00-\x7f]*$/.test(text) ? decode(text) : text.replace(/(?:%[0-9A-Fa-f]{2})+/g, decode);
 }
 
 /** `user@host` typed into a host field; the user in it wins. */
@@ -98,6 +101,9 @@ export class Findings implements ImportFindings {
   readonly warnings: string[] = [];
   private readonly warned = new Set<string>();
   private readonly names = new Map<string, string>();
+  /** What of an entry is not imported, and the entries that have it. */
+  private readonly notImported = new Map<string, Set<string>>();
+  private readonly jumpKeys: Array<{ of: string; host: string; port: number; username: string; privateKeyPath: string; proxyJump?: string }> = [];
 
   leave(name: string, reason: string): void {
     this.leftOut.push({ name: tidy(name), reason });
@@ -108,6 +114,11 @@ export class Findings implements ImportFindings {
       this.warned.add(message);
       this.warnings.push(message);
     }
+  }
+
+  /** Something the other program saved for an entry and SSH Lite does not take over. */
+  skip(name: string, what: string): void {
+    this.notImported.set(what, (this.notImported.get(what) ?? new Set()).add(tidy(name)));
   }
 
   /** Check an entry and keep it, or note why not. */
@@ -146,8 +157,51 @@ export class Findings implements ImportFindings {
     this.connections.push(connection);
   }
 
-  /** A server without accounts says nothing new when the same server is also listed with a user. */
+  /** The key file of a jump host. A route holds no key: the jump host needs an entry of its own for it. */
+  jumpKey(of: string, key: { host: string; port: number; username: string; privateKeyPath: string; proxyJump?: string }): void {
+    if (key.username) {
+      this.jumpKeys.push({ of: tidy(of), ...key });
+    } else {
+      this.warn(`"${tidy(of)}": the key file of its jump host is not imported, because no user is saved for it.`);
+    }
+  }
+
+  private addJumpHosts(): void {
+    for (const { of, ...jump } of this.jumpKeys) {
+      const host = cleanHost(jump.host);
+      const user = this.connections.some((c) => c.name === of);
+      if (!host || !user) {
+        continue; // the entry that needs it was left out
+      }
+      const id = buildHostId({ ...jump, host });
+      const same = this.connections.find((c) => buildHostId(c) === id);
+      if (!same) {
+        const name = `Jump host ${host}`;
+        this.names.set(id, name);
+        this.connections.push({ ...routeFields(jump), name, host, port: jump.port, username: jump.username, privateKeyPath: jump.privateKeyPath });
+        this.warn(`"${name}" is added to the list because "${of}" goes through it with a key file.`);
+      } else if (same.privateKeyPath !== jump.privateKeyPath) {
+        this.warn(`"${of}" goes through "${same.name}" with the key file ${jump.privateKeyPath}, which is not imported; SSH Lite uses what is set for "${same.name}".`);
+      }
+    }
+    this.jumpKeys.length = 0;
+  }
+
+  private warnNotImported(): void {
+    const imported = new Set(this.connections.map((c) => c.name));
+    for (const [what, names] of this.notImported) {
+      const used = [...names].filter((name) => imported.has(name)).map((name) => `"${name}"`);
+      if (used.length) {
+        this.warn(`Not imported: ${what} of ${used.slice(0, 10).join(', ')}${used.length > 10 ? ` and ${used.length - 10} more` : ''}.`);
+      }
+    }
+    this.notImported.clear();
+  }
+
+  /** Call once after the last entry. */
   finish(): this {
+    this.addJumpHosts();
+    // A server without accounts says nothing new when the same server is also listed with a user
     const server = (c: FoundConnection): string => `${c.connectionType ?? 'ssh'} ${buildServerKey(c)}`;
     const withUser = new Map(this.connections.filter((c) => !c.isEndpoint).map((c) => [server(c), c.name]));
     this.connections = this.connections.filter((c) => {
@@ -157,6 +211,7 @@ export class Findings implements ImportFindings {
       }
       return other === undefined;
     });
+    this.warnNotImported();
     return this;
   }
 }

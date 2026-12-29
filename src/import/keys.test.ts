@@ -4,8 +4,8 @@ import * as path from 'path';
 import { utils } from 'ssh2';
 import { Findings } from './common';
 import { checkKeys } from './keys';
-import { ppkVersion2 } from '../__mocks__/ppkFixture';
 
+const ppk = (name: string) => path.join(__dirname, 'fixtures', 'keys', name); // written by puttygen
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keys-'));
 const write = (name: string, content: string | Buffer): string => {
   const file = path.join(dir, name);
@@ -23,22 +23,22 @@ async function check(...paths: string[]): Promise<Findings> {
 describe('key files of imported connections', () => {
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  it('keeps an OpenSSH key, a PuTTY key of version 2 and a key with a passphrase, without a word', async () => {
+  it('keeps an OpenSSH key and a PuTTY key of any version, also with a passphrase, without a word', async () => {
     const plain = write('plain', utils.generateKeyPairSync('ed25519').private);
     const locked = write('locked', utils.generateKeyPairSync('ed25519', { passphrase: 'x', cipher: 'aes256-ctr', rounds: 4 }).private);
-    const ppk = write('two.ppk', ppkVersion2().ppk);
-    const found = await check(plain, locked, ppk);
-    expect(found.connections.map((c) => c.privateKeyPath)).toEqual([plain, locked, ppk]);
+    const files = [plain, locked, ...['v2-rsa-plain', 'v2-ecdsa256-locked', 'v3-ed25519-plain', 'v3-rsa-locked'].map((name) => ppk(`${name}.ppk`))];
+    const found = await check(...files);
+    expect(found.connections.map((c) => c.privateKeyPath)).toEqual(files);
     expect(found.warnings).toEqual([]);
   });
 
   it('leaves out a key file SSH Lite cannot use and says what to do, once per file', async () => {
-    const three = write('three.ppk', 'PuTTY-User-Key-File-3: ssh-ed25519\r\nEncryption: none\r\nComment: x\r\n');
-    const found = await check(three, three);
-    expect(found.connections.map((c) => c.privateKeyPath)).toEqual([undefined, undefined]);
+    const cut = write('cut.ppk', fs.readFileSync(ppk('v3-ed25519-plain.ppk')).subarray(0, 200));
+    const found = await check(ppk('v3-ed448-locked.ppk'), ppk('v3-ed448-locked.ppk'), cut);
+    expect(found.connections.map((c) => c.privateKeyPath)).toEqual([undefined, undefined, undefined]);
     expect(found.warnings).toEqual([
-      `The key file ${three} (PuTTY key of version 3) cannot be used by SSH Lite and is not set for "s0", "s1". ` +
-        'Open it in PuTTYgen, choose Conversions > Export OpenSSH key, and set the new file with Edit Host.',
+      expect.stringMatching(/^The key file .*v3-ed448-locked\.ppk is not set for "s0", "s1"\. .*ssh-ed448.*PuTTYgen.*[^.]\.$/),
+      expect.stringMatching(/^The key file .*cut\.ppk is not set for "s2"\. .*damaged or cut off\.$/),
     ]);
   });
 

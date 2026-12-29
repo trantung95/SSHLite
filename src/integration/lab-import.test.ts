@@ -15,7 +15,6 @@ import { CredentialService } from '../services/CredentialService';
 import { HostService } from '../services/HostService';
 import { HostGroupTreeItem, HostTreeProvider, ServerTreeItem } from '../providers/HostTreeProvider';
 import { createMockExtensionContext } from '../__mocks__/vscode';
-import { ppkVersion2 } from '../__mocks__/ppkFixture';
 import { IHostConfig } from '../types';
 import { connectLab, DISTRIBUTIONS, LAB } from './labServers';
 
@@ -28,7 +27,7 @@ jest.mock('../import/registry', () => {
     ...actual,
     queryRegistry: jest.fn(async (key: string) => {
       const root = process.env.SSHLITE_LAB_REGISTRY;
-      if (!root) { return undefined; }
+      if (!root || !key.startsWith('HKCU\\Software\\')) { return undefined; }
       const found = await actual.queryRegistry(key.replace('HKCU\\Software\\', `HKCU\\Software\\${root}\\`));
       // The readers know the sessions by their real path
       return found?.map((k: { path: string }) => ({ ...k, path: k.path.replace(`\\${root}\\`, '\\') }));
@@ -38,10 +37,16 @@ jest.mock('../import/registry', () => {
 
 const OFF_PORT = 23309; // nothing listens there
 const tag = `rm-hosts-${Math.random().toString(36).slice(2, 8)}`;
-const KEY_SERVERS = ['alpineBare', 'ubuntu', 'arch'] as const;
+/** A server and the kind of PuTTY key that logs in to it. */
+const KEY_SERVERS = [['alpineBare', 'v3-ed25519'], ['ubuntu', 'v2-rsa'], ['arch', 'v3-ecdsa521']] as const;
 const hostnameOf = (name: string) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-import-'));
+/** Keys written by puttygen, see src/import/fixtures/README.md. */
+const KEYS = path.join(__dirname, '..', 'import', 'fixtures', 'keys');
+const KEY_PASSPHRASE = 'fixture pass';
+const publicKey = (kind: string): string =>
+  `${fs.readFileSync(path.join(KEYS, `${kind}.pub`), 'utf8').split(' ').slice(0, 2).join(' ')} ${tag}`;
 const file = (name: string, content: string | Buffer): string => {
   const target = path.join(root, name);
   fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -163,13 +168,15 @@ async function asAdmin(name: keyof typeof LAB, command: string): Promise<void> {
   }
 }
 
+/** Let these keys log in as "admin", or take all keys of this test away again. */
+const allowKeys = (name: keyof typeof LAB, kinds: readonly string[]) =>
+  asAdmin(name, `printf '%s\\n' ${kinds.map((kind) => `'${publicKey(kind)}'`).join(' ')} >> "$HOME/.ssh/authorized_keys"`);
+const removeKeys = (name: keyof typeof LAB) => asAdmin(name, `sed -i '/ ${tag}$/d' "$HOME/.ssh/authorized_keys"`);
+
 const dword = (n: number) => `dword:${n.toString(16).padStart(8, '0')}`;
 const regPath = (value: string) => value.replace(/\\/g, '\\\\');
 
 describe('a PuTTY .reg export', () => {
-  const key = ppkVersion2(tag);
-  let ppk: string;
-  let v3: string;
   let page: string;
 
   const session = (name: string, values: Record<string, string | number>) => [
@@ -181,16 +188,16 @@ describe('a PuTTY .reg export', () => {
 
   beforeAll(async () => {
     await forgetEverything();
-    ppk = file('keys/lab key.ppk', key.ppk);
-    v3 = file('keys/new.ppk', 'PuTTY-User-Key-File-3: ssh-ed25519\r\nEncryption: none\r\nComment: x\r\n');
-    for (const name of KEY_SERVERS) {
-      await asAdmin(name, `printf '%s\\n' '${key.publicKey.trim()} ${tag}' >> "$HOME/.ssh/authorized_keys"`);
+    for (const [name, kind] of KEY_SERVERS) {
+      file(`keys/my ${kind}.ppk`, fs.readFileSync(path.join(KEYS, `${kind}-plain.ppk`)));
+      await allowKeys(name, [kind]);
     }
     const content = [
       'Windows Registry Editor Version 5.00', '',
       ...DISTRIBUTIONS.map((name) => session(`${name} (PuTTY)`, { UserName: 'testuser', PortNumber: LAB[name] })),
-      ...KEY_SERVERS.map((name) => session(`key ${name}`, { UserName: 'admin', PortNumber: LAB[name], PublicKeyFile: ppk })),
-      session('Máy chủ cũ', { UserName: 'admin', PortNumber: LAB.debian, PublicKeyFile: v3 }),
+      ...KEY_SERVERS.map(([name, kind]) =>
+        session(`key ${name}`, { UserName: 'admin', PortNumber: LAB[name], PublicKeyFile: path.join(root, 'keys', `my ${kind}.ppk`) })),
+      session('Máy chủ cũ', { UserName: 'admin', PortNumber: LAB.debian, PublicKeyFile: path.join(KEYS, 'v3-ed448-plain.ppk') }),
       session('serial line', { Protocol: 'serial' }),
       session('switched off', { UserName: 'testuser', PortNumber: OFF_PORT }),
     ].join('\r\n');
@@ -199,9 +206,8 @@ describe('a PuTTY .reg export', () => {
 
   afterAll(async () => {
     await disconnectAll();
-    for (const name of KEY_SERVERS) {
-      // Only the line of this test
-      await asAdmin(name, `sed -i '/ ${tag}$/d' "$HOME/.ssh/authorized_keys"`);
+    for (const [name] of KEY_SERVERS) {
+      await removeKeys(name);
     }
   });
 
@@ -219,7 +225,7 @@ describe('a PuTTY .reg export', () => {
     expect(prompts.at(-1)).toContain('testuser@127.0.0.1');
   });
 
-  it.each(KEY_SERVERS)('logs in with the imported .ppk key on %s, without any question', async (name) => {
+  it.each(KEY_SERVERS)('logs in with the imported .ppk key on %s (%s), without any question', async (name) => {
     const asked = prompts.length;
     const connection = await connect(`key ${name}`);
     expect((await connection!.exec('id -un')).trim()).toBe('admin');
@@ -230,6 +236,48 @@ describe('a PuTTY .reg export', () => {
     const before = errors().length;
     expect(await connect('switched off', 'testpass')).toBeUndefined();
     expect(errors().slice(before).join()).toMatch(/refused|ECONNREFUSED/i);
+  });
+});
+
+describe('every kind of key PuTTYgen writes', () => {
+  // DSA is not here: OpenSSH switched it off in 2015 and has removed it
+  const files = fs.readdirSync(KEYS).filter((name) => name.endsWith('.ppk') && !/dsa-|ed448|certificate/.test(name.replace('ecdsa', '')));
+  const kindOf = (name: string) => name.split('-').slice(0, 2).join('-');
+
+  /** One entry whose key file is `name`. */
+  async function connectWith(name: string, ...typed: string[]): Promise<SSHConnection | undefined> {
+    await forgetEverything();
+    await HostService.getInstance().saveHost({
+      name: 'by key', host: '127.0.0.1', port: LAB.debian, username: 'admin', privateKeyPath: path.join(KEYS, name),
+    });
+    passwords.push(...typed);
+    return connect('by key');
+  }
+
+  beforeAll(() => allowKeys('debian', [...new Set(files.map(kindOf))]));
+  afterAll(async () => {
+    await forgetEverything();
+    await removeKeys('debian');
+  });
+
+  it.each(files)('logs in with %s, asking only for a passphrase', async (name) => {
+    const locked = !/plain|utf8/.test(name);
+    const connection = await connectWith(name, ...(locked ? [KEY_PASSPHRASE] : []));
+    expect((await connection!.exec('id -un')).trim()).toBe('admin');
+    expect(prompts).toEqual(locked ? [expect.stringMatching(/passphrase/i)] : []);
+  });
+
+  it('says that the passphrase is wrong, and logs in with the right one', async () => {
+    const before = errors().length;
+    expect(await connectWith('v3-ed25519-locked.ppk', 'wrong')).toBeUndefined();
+    expect(errors().slice(before).join()).toContain('bad passphrase?');
+    expect(await connect('by key', KEY_PASSPHRASE)).toBeDefined();
+  });
+
+  it('names PuTTYgen for a key that cannot be used', async () => {
+    const before = errors().length;
+    expect(await connectWith('v3-ed448-locked.ppk')).toBeUndefined();
+    expect(errors().slice(before).join()).toMatch(/ssh-ed448.*PuTTYgen/);
   });
 });
 
