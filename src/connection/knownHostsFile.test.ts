@@ -14,12 +14,14 @@ import { window } from '../__mocks__/vscode';
 import type { IKnownHostsFiles } from '../types';
 import { setDiagOutputChannel } from '../utils/diagnosticLog';
 import { checkKnownHosts, knownHostsPath, preferListedKeys, systemKnownHostsPath } from './knownHostsFile';
-import { SSHConnection } from './SSHConnection';
+import { setGlobalState, SSHConnection } from './SSHConnection';
 
 const ecdsaPair = () => (utils as any).generateKeyPairSync('ecdsa', { bits: 256 }) as { private: string; public: string };
 const ed = newKeyPair();
 const otherEd = newKeyPair();
 const ecdsa = ecdsaPair();
+const otherEcdsa = ecdsaPair();
+const rsa = (utils as any).generateKeyPairSync('rsa', { bits: 2048 }) as { private: string; public: string };
 const text = (pair: { public: string }): string => pair.public.trim().split(' ').slice(0, 2).join(' ');
 const blob = (pair: { public: string }): Buffer => Buffer.from(pair.public.split(' ')[1], 'base64');
 const fingerprint = (pair: { public: string }): string => crypto.createHash('sha256').update(blob(pair)).digest('base64');
@@ -67,6 +69,26 @@ describe('which lines are about a server', () => {
   ])('%s', (_name, hosts, host, port, kind) => {
     given('# comment', '', 'broken', 'web ssh-ed25519 !!!', `${hosts} ${text(ed)} me@laptop`);
     expect(checkKnownHosts(host as string, port as number, blob(ed)).kind).toBe(kind);
+  });
+
+  it.each([
+    ['in any case, without the port', 'gate', 'GATE', 'match'],
+    ['hashed', hashed('gate'), 'Gate', 'match'],
+    ['wildcards', 'g*', 'gate', 'match'],
+    ['listed with a port', '[gate]:2222', 'gate', 'unknown'],
+    ['only the address is listed', '[web]:2222,web', 'gate', 'unknown'],
+  ])('HostKeyAlias takes the place of address and port: %s', (_name, hosts, alias, kind) => {
+    given(`${hosts} ${text(ed)}`);
+    expect(checkKnownHosts('web', 2222, blob(ed), { alias }).kind).toBe(kind);
+    expect(!!preferListedKeys('web', 2222, { alias })).toBe(kind === 'match');
+  });
+
+  it('with HostKeyAlias, another key of the address says nothing, another one or a revoked one of the alias does', () => {
+    given(`web ${text(otherEd)}`, `gate ${text(ed)}`);
+    expect(checkKnownHosts('web', 22, blob(ed), { alias: 'gate' }).kind).toBe('match');
+    expect(checkKnownHosts('web', 22, blob(otherEd), { alias: 'gate' })).toEqual({ kind: 'changed', listed: blob(ed) });
+    given(`gate ${text(ed)}`, `@revoked gate ${text(ed)}`);
+    expect(checkKnownHosts('web', 22, blob(ed), { alias: 'gate' }).kind).toBe('revoked');
   });
 
   it('tells a changed key from a key of another type', () => {
@@ -207,6 +229,28 @@ describe('connecting', () => {
     expect(fs.readFileSync(knownHostsPath(), 'utf-8')).toBe(before);
   });
 
+  it('finds the key by HostKeyAlias, and stores it for the address as always', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private, ecdsa.private] });
+    given(`gate ${text(ecdsa)}`, `[127.0.0.1]:${port} ${text(otherEd)}`);
+    await connect(port, { alias: 'gate' });
+    expect(questions()).toBe(0);
+    expect(memory.state.get('sshLite.knownHosts')).toEqual({ [`127.0.0.1:${port}`]: fingerprint(ecdsa) });
+  });
+
+  it('a key stored for the address still counts when HostKeyAlias finds another one; without it, that one warns', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private] });
+    const before = { [`127.0.0.1:${port}`]: fingerprint(ed) };
+    memory.state.set('sshLite.knownHosts', before);
+    given(`gate ${text(otherEd)}`, `[127.0.0.1]:${port} ${text(ed)}`);
+    await connect(port, { alias: 'gate' });
+    expect(questions()).toBe(0);
+    expect(memory.state.get('sshLite.knownHosts')).toEqual(before);
+    memory.state.delete('sshLite.knownHosts');
+    window.showWarningMessage.mockResolvedValue('Reject');
+    await expect(connect(port, { alias: 'gate' })).rejects.toThrow('Host denied');
+    expect(window.showWarningMessage.mock.calls[0][0]).toContain('HOST KEY CHANGED');
+  });
+
   it('asks the server for the key type that is listed', async () => {
     const { port } = await startTestServer({ hostKeys: [ed.private, ecdsa.private] });
     given(`[127.0.0.1]:${port} ${text(ecdsa)}`);
@@ -222,6 +266,127 @@ describe('connecting', () => {
     await connect(port);
     expect(questions()).toBe(0);
     expect(stored(port)).toBe(fingerprint(ed));
+  });
+
+  describe('to a server with keys of several types, again and again', () => {
+    const all = [rsa.private, ecdsa.private, ed.private];
+    const address = (port: number): string => `127.0.0.1:${port}`;
+    const line = (port: number, pair: { public: string }): string => `[127.0.0.1]:${port} ${text(pair)}`;
+    const again = async (port: number): Promise<void> => {
+      await connection?.disconnect();
+      await connect(port);
+    };
+    const warned = async (port: number): Promise<string> => {
+      window.showWarningMessage.mockClear();
+      window.showWarningMessage.mockResolvedValue('Reject');
+      await connection?.disconnect();
+      await expect(connect(port)).rejects.toThrow('Host denied');
+      return window.showWarningMessage.mock.calls[0][0];
+    };
+
+    it.each([['ECDSA', ecdsa], ['RSA', rsa], ['Ed25519', ed]])('only the %s key is listed: no question, also after known_hosts is gone', async (_type, pair) => {
+      const { port } = await startTestServer({ hostKeys: all });
+      given(line(port, pair));
+      await again(port);
+      await again(port);
+      clearSshFolder();
+      await again(port);
+      given(line(port, pair === ed ? ecdsa : ed));
+      await again(port);
+      expect(questions()).toBe(0);
+      expect(memory.state.get('sshLite.knownHosts')).toEqual({ [address(port)]: fingerprint(pair) });
+    });
+
+    it('the listed key is outdated and the new one was accepted: no further question', async () => {
+      const { port } = await startTestServer({ hostKeys: all });
+      given(line(port, otherEcdsa));
+      window.showWarningMessage.mockResolvedValue('Accept New Key');
+      await again(port);
+      expect(questions()).toBe(1);
+      expect(stored(port)).toBe(fingerprint(ecdsa));
+      await again(port);
+      clearSshFolder();
+      await again(port);
+      expect(questions()).toBe(1);
+    });
+
+    it('a key accepted in the question stays the one that is asked for', async () => {
+      const server = await startTestServer({ hostKeys: [ecdsa.private] });
+      await again(server.port);
+      expect(questions()).toBe(1);
+      const { port } = await startTestServer({ hostKeys: all }); // the same server, with more keys now
+      for (const key of ['sshLite.knownHosts', 'sshLite.knownHostKeyTypes']) {
+        memory.state.set(key, { [address(port)]: memory.state.get(key)[address(server.port)] });
+      }
+      await again(port);
+      expect(questions()).toBe(1);
+    });
+
+    it('a fingerprint of an older version has no type: the usual order, and the type is added', async () => {
+      const { port } = await startTestServer({ hostKeys: all });
+      memory.state.set('sshLite.knownHosts', { [address(port)]: fingerprint(ed) });
+      given(line(port, ecdsa));
+      await again(port);
+      await again(port);
+      expect(questions()).toBe(0);
+      expect(memory.state.get('sshLite.knownHosts')).toEqual({ [address(port)]: fingerprint(ed) });
+      expect(memory.state.get('sshLite.knownHostKeyTypes')).toEqual({ [address(port)]: `${fingerprint(ed)} ssh-ed25519` });
+    });
+
+    it('a type that cannot be written down stops no login', async () => {
+      const { port } = await startTestServer({ hostKeys: all });
+      const known = { [address(port)]: fingerprint(ed) };
+      setGlobalState({ get: (key: string, fallback: unknown) => (key === 'sshLite.knownHosts' ? known : fallback), update: async () => { throw new Error('disk full'); } } as any);
+      await again(port);
+      expect(questions()).toBe(0);
+    });
+
+    it('a type of a fingerprint that an older version has replaced since does not count', async () => {
+      const { port } = await startTestServer({ hostKeys: all });
+      given(line(port, ecdsa));
+      await again(port);
+      memory.state.set('sshLite.knownHosts', { [address(port)]: fingerprint(ed) });
+      await again(port);
+      expect(questions()).toBe(0);
+    });
+
+    it.each([
+      ['the server has no key of this type any more', [rsa.private, ed.private], ed],
+      ['the key of this type is another one', [rsa.private, otherEcdsa.private, ed.private], otherEcdsa],
+    ])('warns when %s, also when known_hosts lists the new key', async (_name, hostKeys, shown) => {
+      const { port } = await startTestServer({ hostKeys });
+      const before = { [address(port)]: fingerprint(ecdsa) };
+      const type = { [address(port)]: `${fingerprint(ecdsa)} ecdsa-sha2-nistp256` };
+      memory.state.set('sshLite.knownHosts', before);
+      memory.state.set('sshLite.knownHostKeyTypes', type);
+      for (const listed of [false, true]) {
+        if (listed) { given(line(port, shown)); }
+        const warning = await warned(port);
+        expect(warning).toContain('HOST KEY CHANGED for 127.0.0.1!');
+        expect(warning).toContain(`Old fingerprint: SHA256:${fingerprint(ecdsa).slice(0, 16)}`);
+        expect(warning).toContain(`New fingerprint: SHA256:${fingerprint(shown).slice(0, 16)}`);
+      }
+      expect(memory.state.get('sshLite.knownHosts')).toEqual(before);
+      expect(memory.state.get('sshLite.knownHostKeyTypes')).toEqual(type);
+    });
+
+    it('refuses the stored key once it is revoked, without falling back to another key', async () => {
+      const { port } = await startTestServer({ hostKeys: all });
+      given(line(port, ecdsa));
+      await again(port);
+      given(`@revoked ${line(port, ecdsa)}`, line(port, ed));
+      await connection!.disconnect();
+      await expect(connect(port)).rejects.toThrow('is marked as revoked');
+      expect(questions()).toBe(0);
+    });
+
+    it.each([[5], ['x'], [null], [{ 'other:22': 'x y' }]])('a damaged list of types (%j) does not matter', async (types) => {
+      const { port } = await startTestServer({ hostKeys: all });
+      memory.state.set('sshLite.knownHosts', { [address(port)]: fingerprint(ed) });
+      memory.state.set('sshLite.knownHostKeyTypes', typeof types === 'object' && types ? types : { [address(port)]: types });
+      await again(port);
+      expect(questions()).toBe(0);
+    });
   });
 
   it('warns when another key of the same type is listed', async () => {

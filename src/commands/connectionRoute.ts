@@ -1,6 +1,6 @@
 /** Asks how a server is reached, for Add Host and for "Set Connection Route...". */
 import * as vscode from 'vscode';
-import { checkJumpHosts, resolveJumpHost } from '../connection/jumpHosts';
+import { checkJumpHosts, resolveJumpHost, serversJumpingThrough } from '../connection/jumpHosts';
 import { expandProxyCommand } from '../connection/proxyCommand';
 import { saveProxyPassword } from '../connection/route';
 import type { ServerTreeItem } from '../providers/HostTreeProvider';
@@ -11,6 +11,35 @@ import { buildHostId, buildServerKey, describeRoute, isEndpointHost, routeFields
 import { parseProxyUrl, splitProxyPassword } from '../utils/proxyUrl';
 import { applyHostEdit, disconnectAccounts, liveAccounts } from './hostAccounts';
 import { unlinked } from '../utils/notificationText';
+
+/** Says which servers go through these accounts of one server by its name; '' when none does. */
+function throughByName(accounts: readonly IHostConfig[]): string {
+  const through = serversJumpingThrough(new Set(accounts.map((h) => h.id)));
+  if (through.length === 0) {
+    return '';
+  }
+  const names = through.slice(0, 10).map((n) => `"${n}"`).join(', ') + (through.length > 10 ? ` and ${through.length - 10} more` : '');
+  return `${names} ${through.length === 1 ? 'goes' : 'go'} through "${accounts[0].name}" by that name. `;
+}
+
+/** Asks before a server gets another name that others use to go through it. True when it may. */
+export async function mayRename(accounts: readonly IHostConfig[], newName: string): Promise<boolean> {
+  const through = accounts.every((h) => h.name === newName) ? '' : throughByName(accounts);
+  return !through || 'Rename' === await vscode.window.showWarningMessage(
+    `${through}If you rename it, their route must be set again. Rename it?`,
+    { modal: true },
+    'Rename'
+  );
+}
+
+/** The part of the Remove Host question about servers that go through this one. */
+export function lostRoutes(accounts: readonly IHostConfig[]): string {
+  const service = HostService.getInstance();
+  // An entry of the SSH config file with the same name takes its place
+  const nameStays = accounts.some((h) => service.isInSSHConfig(h.id) && !service.isInSSHConfig(h.id, h.name));
+  const through = nameStays ? '' : throughByName(accounts);
+  return through && ` ${through}If you remove it, they cannot connect until their route is set again.`;
+}
 
 /** The answer of {@link askRoute}. `keepPassword` saves a password that was typed in a proxy address. */
 export interface RouteAnswer {

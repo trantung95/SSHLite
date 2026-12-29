@@ -125,6 +125,15 @@ export function parseHostId(id: string): ParsedHostId {
   };
 }
 
+/** {@link describeRoute} for a server of which only the id is known. */
+export function describeIdRoute(id: string): string {
+  if (!id.startsWith(ROUTE_MARK) || !id.includes('/')) {
+    return '';
+  }
+  const [, kind, value] = /^(\S+) (.*)$/s.exec(decodeURIComponent(id.slice(ROUTE_MARK.length, id.indexOf('/')))) ?? [];
+  return describeRoute(kind === 'jump' ? { proxyJump: value } : kind === 'proxy' ? { proxyUrl: value } : { proxyCommand: value });
+}
+
 /** True when a host config represents an endpoint (a server with no account yet). */
 export function isEndpointHost(h: { isEndpoint?: boolean; username?: string }): boolean {
   return h.isEndpoint === true;

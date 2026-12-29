@@ -21,6 +21,21 @@ export class EventEmitter<T> {
 }
 
 // URI mock
+/** The authority of a URI as text, written the way the real class writes it: encoded and in lower case. */
+function encodeAuthority(authority: string): string {
+  const encode = (text: string, keep: RegExp) => text.replace(/[^A-Za-z0-9\-._~]/gu, (c) =>
+    keep.test(c) ? c : encodeURIComponent(c).replace(/[!'()*]/g, (x) => `%${x.charCodeAt(0).toString(16).toUpperCase()}`));
+  const at = authority.indexOf('@');
+  const user = authority.slice(0, Math.max(at, 0));
+  const server = authority.slice(at + 1).toLowerCase();
+  const colon = user.lastIndexOf(':');
+  const port = server.lastIndexOf(':');
+  const none = /(?!)/;
+  const brackets = /[[\]:]/;
+  return (at < 0 ? '' : colon < 0 ? `${encode(user, none)}@` : `${encode(user.slice(0, colon), none)}:${encode(user.slice(colon + 1), brackets)}@`)
+    + (port < 0 ? encode(server, brackets) : encode(server.slice(0, port), brackets) + server.slice(port));
+}
+
 export class Uri {
   static file(path: string): Uri {
     return new Uri('file', '', path, '', '');
@@ -30,10 +45,10 @@ export class Uri {
     // Parse scheme://authority/path?query#fragment
     const match = value.match(/^([a-zA-Z][a-zA-Z0-9+\-.]*):\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/);
     if (match) {
-      // Real vscode.Uri.parse percent-decodes the path, so `.path` is always the
-      // DECODED path. Without this the mock let product code decode twice.
+      // Real vscode.Uri.parse percent-decodes authority and path once. Without this
+      // the mock let product code decode twice.
       const decode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
-      return new Uri(match[1], match[2], decode(match[3] || '/'), match[4] || '', match[5] || '');
+      return new Uri(match[1], decode(match[2]), decode(match[3] || '/'), match[4] || '', match[5] || '');
     }
     return new Uri('file', '', value, '', '');
   }
@@ -66,7 +81,7 @@ export class Uri {
   }
 
   toString(): string {
-    const auth = this.authority ? `//${this.authority}` : '';
+    const auth = this.authority ? `//${encodeAuthority(this.authority)}` : '';
     const q = this.query ? `?${this.query}` : '';
     const f = this.fragment ? `#${this.fragment}` : '';
     return `${this.scheme}:${auth}${this.path}${q}${f}`;

@@ -10,7 +10,7 @@ import { HostService } from '../services/HostService';
 import { ConnectionState, type IHostConfig } from '../types';
 import { buildHostId } from '../utils/hostId';
 import { ConnectionManager } from './ConnectionManager';
-import { checkJumpHosts, parseJumpHost, resolveJumpHost } from './jumpHosts';
+import { checkJumpHosts, parseJumpHost, resolveJumpHost, serversJumpingThrough } from './jumpHosts';
 import { isPermanentRouteError, isRouteError } from './routeErrors';
 import { SSHConnection } from './SSHConnection';
 
@@ -94,6 +94,12 @@ describe('finding a jump host by name', () => {
     expect(via('me@10.0.0.1:2222').privateKeyPath).toBe('/key');
   });
 
+  it('servers that go too are not named as going through', () => {
+    saved(host({ name: 'gate', host: 'g' }), host({ name: 'one', host: '1', proxyJump: 'gate' }), host({ name: 'two', host: '2', proxyJump: 'gate' }));
+    expect(serversJumpingThrough(new Set(['g:22:u']))).toEqual(['one', 'two']);
+    expect(serversJumpingThrough(new Set(['g:22:u', buildHostId(host({ host: '1', proxyJump: 'gate' }))]))).toEqual(['two']);
+  });
+
   it('takes the key of a saved host that is reached through the same jump host', () => {
     saved({ name: 'second', host: '10.0.0.2', port: 22, username: 'me', proxyJump: 'a@first', privateKeyPath: '/key' });
     expect(via('a@first,me@10.0.0.2').privateKeyPath).toBe('/key');
@@ -128,6 +134,19 @@ describe('finding a jump host by name', () => {
     expect(last).toMatchObject({ host: 'gw-web', port: 2022, username: 'deploy', proxyJump: 'bastion.example.com' });
     expect(resolveJumpHost(last)).toMatchObject({ host: 'bastion.example.com', username: own });
     expect(resolveJumpHost(db)).toMatchObject({ host: 'gate', username: 'jump' });
+  });
+
+  it('logs in to every jump host of a list without a user as the user of the target', () => {
+    const all = (h: IHostConfig): string[] => (h.proxyJump ? [...all(resolveJumpHost(h)), h.username] : [h.username]);
+    const users = (proxyJump: string, more = {}): string[] => all(host({ username: 'deploy', proxyJump, ...more }));
+    expect(users('b1')).toEqual(['deploy', 'deploy']);
+    expect(users('b1,admin@b2')).toEqual(['deploy', 'admin', 'deploy']);
+    expect(users('b1,admin@b2,b3,root@b4')).toEqual(['deploy', 'admin', 'deploy', 'root', 'deploy']);
+    // A jump host with a route of its own is a target itself: that route means its own user, as when it is opened alone
+    saved({ name: 'inner', host: 'inner', port: 22, username: 'op', proxyJump: 'b1' });
+    expect(users('inner')).toEqual(['op', 'op', 'deploy']);
+    const own = os.userInfo().username;
+    expect(users('b1,admin@b2,b3', { source: 'ssh-config' })).toEqual([own, 'admin', own, 'deploy']);
   });
 
   it('goes through the hosts in front of it instead of its own route, and then does not use its password', () => {

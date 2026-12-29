@@ -19,14 +19,14 @@ To change it later, right-click the server and choose **Set Connection Route...*
 
 - Files, terminals, search, monitoring and port forwards all work through the jump host. Nothing is installed on it.
 - `ProxyJump` lines in `~/.ssh/config` work without any steps here.
-- For several jump hosts in a row, choose **Type an address...** and separate them with commas, nearest first: `user@first,user@second:2222`.
+- For several jump hosts in a row, choose **Type an address...** and separate them with commas, nearest first: `user@first,user@second:2222`. Without a user, SSH Lite takes the user of the server.
 - Servers behind the same jump host share one login to it. It closes with the last of them.
 - Two servers with the same internal address behind different jump hosts are two servers: each has its own passwords, backups and open files.
 
 ## If something goes wrong
 
 - **The error names the jump host.** The login there failed, or it does not allow forwarding. Ask its administrator to set `AllowTcpForwarding` to `yes`.
-- **The jump host is not found any more.** It was renamed or removed. SSH Lite asks before you rename a server that others go through. Set the route of those servers again.
+- **The jump host is not found any more.** It was renamed or removed. SSH Lite tells you before you rename or remove a server that others go through. Set the route of those servers again.
 - **The server comes from your SSH config file.** Change its `ProxyJump` line there, then click **Refresh Hosts**.
 
 ## See also

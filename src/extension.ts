@@ -41,7 +41,7 @@ import {
   removalConsequences,
   saveNewCredential,
 } from './commands/hostAccounts';
-import { askRoute, setConnectionRoute } from './commands/connectionRoute';
+import { askRoute, lostRoutes, mayRename, setConnectionRoute } from './commands/connectionRoute';
 import { ProgressiveDownloadManager } from './services/ProgressiveDownloadManager';
 import { BeaconService } from './services/BeaconService';
 import { AiActivityWatchService } from './services/AiActivityWatchService';
@@ -76,7 +76,6 @@ import { withDestinationNames, withoutNested } from './utils/destinationNames';
 import { collapseViews, expandAllInViews, expandFirstLevelInViews, ExpandableTreeView, SSH_LITE_TREE_VIEWS } from './utils/treeExpand';
 import { formatErrorMessage } from './ui/nativeFeedback';
 import { unlinked } from './utils/notificationText';
-import { serversJumpingThrough } from './connection/jumpHosts';
 
 let outputChannel: vscode.OutputChannel;
 
@@ -1525,7 +1524,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
       infoLog('host-edit', 'editHost/editing', { hostName: savedHost.name, hostId: savedHost.id });
       const edit = await hostService.promptEditHost(savedHost, savedHosts);
-      if (!edit) {
+      if (!edit || !(await mayRename(savedHosts, edit.host.name))) {
         return;
       }
 
@@ -1588,7 +1587,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // An account that is also in the SSH config stays listed, with its credentials
       const leaving = savedHosts.filter(h => !hostService.isInSSHConfig(h.id));
       const confirm = await vscode.window.showWarningMessage(
-        `Remove all saved users for "${item.primaryHost.name}"?${removalConsequences(leaving)}`,
+        `Remove all saved users for "${item.primaryHost.name}"?${removalConsequences(leaving)}${lostRoutes(savedHosts)}`,
         { modal: true },
         'Remove'
       );
@@ -1649,18 +1648,8 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      const through = newName.trim() === savedHost.name ? [] : serversJumpingThrough(new Set(savedHosts.map(h => h.id)));
-      if (through.length > 0) {
-        const names = through.slice(0, 10).map(n => `"${n}"`).join(', ') + (through.length > 10 ? ` and ${through.length - 10} more` : '');
-        const choice = await vscode.window.showWarningMessage(
-          `${names} ${through.length === 1 ? 'goes' : 'go'} through "${savedHost.name}" by that name. ` +
-            `If you rename it, their route must be set again. Rename it?`,
-          { modal: true },
-          'Rename'
-        );
-        if (choice !== 'Rename') {
-          return;
-        }
+      if (!(await mayRename(savedHosts, newName.trim()))) {
+        return;
       }
 
       await hostService.renameHost(savedHosts.map(h => h.id), newName.trim());
