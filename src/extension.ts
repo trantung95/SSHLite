@@ -3572,7 +3572,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // work on first connect. Otherwise prompt for a password.
       let effectiveCredential = credential;
       if (!effectiveCredential) {
-        if (hostConfig.privateKeyPath) {
+        if (hostConfig.privateKeyPath && !hostConfig.privateKeyPaths) {
           const expanded = expandPath(hostConfig.privateKeyPath);
           if (!fs.existsSync(expanded)) {
             vscode.window.showErrorMessage(
@@ -3636,10 +3636,10 @@ export function activate(context: vscode.ExtensionContext): void {
               credentialService.setSessionCredential(hostConfig.id, 'temp', passphrase);
             }
           }
-        } else if (hostConfig.anonymous || (hostConfig.connectionType !== 'ftp' && hasAgentOrDefaultKey())) {
-          // Nothing to ask first: anonymous FTP has no password, and an SSH agent or a default
-          // key may be all the server needs. If it is not, the login itself asks for the password.
-          log(`connectWithCredential: no saved credential, trying ${hostConfig.anonymous ? 'anonymous login' : 'the SSH agent or default key'}`);
+        } else if (hostConfig.anonymous || (hostConfig.connectionType !== 'ftp' && (hostConfig.privateKeyPaths || hasAgentOrDefaultKey()))) {
+          // Nothing to ask first: anonymous FTP has no password, and an SSH agent, a default key or
+          // one of the several keys of the host may be all the server needs. If it is not, the login itself asks for the password.
+          log(`connectWithCredential: no saved credential, trying ${hostConfig.anonymous ? 'anonymous login' : 'the SSH agent or the keys'}`);
         } else {
           const password = await askLoginInput({
             prompt: `Enter password for ${hostConfig.username}@${hostConfig.host}`,

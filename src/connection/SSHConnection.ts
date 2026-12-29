@@ -194,7 +194,7 @@ function findAgent(): string | undefined {
   return undefined;
 }
 
-/** A key at one of the default locations. */
+/** A key at one of the default locations, or one of several keys of a host. */
 interface DefaultKey {
   path: string;
   data: Buffer;
@@ -202,10 +202,10 @@ interface DefaultKey {
   passphrase?: string;
 }
 
-/** The default keys ssh2 can use. A damaged key or an unknown format must not stop the other login methods. */
-function readDefaultKeys(): DefaultKey[] {
+/** The keys ssh2 can use. A damaged key or an unknown format must not stop the other login methods. */
+function readKeys(paths: readonly string[]): DefaultKey[] {
   const keys: DefaultKey[] = [];
-  for (const path of DEFAULT_KEY_PATHS) {
+  for (const path of paths) {
     const file = expandPath(path);
     if (!fs.existsSync(file)) { continue; }
     try {
@@ -215,11 +215,13 @@ function readDefaultKeys(): DefaultKey[] {
       if (parsed instanceof Error) { throw parsed; }
       keys.push({ path, data, encrypted });
     } catch (err) {
-      infoLog('ssh-connect', 'default-key-skipped', { path, errorMessage: (err as Error).message });
+      infoLog('ssh-connect', 'key-skipped', { path, errorMessage: (err as Error).message });
     }
   }
   return keys;
 }
+
+const readDefaultKeys = (): DefaultKey[] => readKeys(DEFAULT_KEY_PATHS);
 
 /** True when the SSH agent holds the key with this public key file. */
 function agentHolds(agent: string, publicKeyFile: string): Promise<boolean> {
@@ -875,6 +877,22 @@ export class SSHConnection implements ISSHConnection {
   }
 
   /**
+   * Keys in the order to try them: those that open without a question first.
+   * `ready` says whether the first one does.
+   */
+  private async readyKeysFirst(keys: DefaultKey[]): Promise<{ keys: DefaultKey[]; ready: boolean; savedAsPassword?: string }> {
+    let savedAsPassword: string | undefined;
+    for (const key of keys.filter((k) => k.encrypted)) {
+      const saved = await this.savedPassphrase(key.data);
+      key.passphrase = saved?.value;
+      if (saved?.savedAsPassword) { savedAsPassword = saved.value; }
+    }
+    const isReady = (k: DefaultKey): boolean => !k.encrypted || k.passphrase !== undefined;
+    const ready = keys.filter(isReady);
+    return { keys: [...ready, ...keys.filter((k) => !isReady(k))], ready: ready.length > 0, savedAsPassword };
+  }
+
+  /**
    * True for the "Default" account without a saved password when there is a key or an agent to log in
    * with. It is left like that by savedPassphrase(), by a refused password and by "Clear saved
    * passwords", and is then no reason to ask for a password first.
@@ -1036,6 +1054,10 @@ export class SSHConnection implements ISSHConnection {
       } else if (this._credential.type === 'privateKey' && this._credential.privateKeyPath) {
         // Use private key from credential
         const keyPath = expandPath(this._credential.privateKeyPath);
+        const otherKeys = this.host.privateKeyPaths?.map(expandPath) ?? [];
+        if (otherKeys.includes(keyPath)) {
+          moreKeys.push(...(await this.readyKeysFirst(readKeys(otherKeys.filter((k) => k !== keyPath)))).keys);
+        }
         if (fs.existsSync(keyPath)) {
           authMethods.privateKey = fs.readFileSync(keyPath);
           // Get passphrase if stored
@@ -1043,7 +1065,7 @@ export class SSHConnection implements ISSHConnection {
           if (passphrase) {
             authMethods.passphrase = passphrase;
           }
-        } else {
+        } else if (moreKeys.length === 0) {
           throw new AuthenticationError(`Private key not found: ${keyPath}`);
         }
       }
@@ -1059,7 +1081,12 @@ export class SSHConnection implements ISSHConnection {
     let notAPassword: string | undefined; // a passphrase found in the place of the password
 
     // Check configured private key
-    if (this.host.privateKeyPath) {
+    if (this.host.privateKeyPaths && this.host.privateKeyPaths.length > 1) {
+      const { keys, ready, savedAsPassword } = await this.readyKeysFirst(readKeys(this.host.privateKeyPaths));
+      key = ready ? keys.shift() : undefined;
+      moreKeys.push(...keys);
+      notAPassword = savedAsPassword;
+    } else if (this.host.privateKeyPath) {
       const keyPath = expandPath(this.host.privateKeyPath);
       if (fs.existsSync(keyPath)) {
         key = { data: fs.readFileSync(keyPath) };
@@ -1072,17 +1099,11 @@ export class SSHConnection implements ISSHConnection {
     }
 
     // Without one, the keys at the default locations: those that open without a question first
-    if (!key) {
-      const defaults = readDefaultKeys();
-      for (const k of defaults.filter((d) => d.encrypted)) {
-        const saved = await this.savedPassphrase(k.data);
-        k.passphrase = saved?.value;
-        if (saved?.savedAsPassword) { notAPassword = saved.value; }
-      }
-      const isReady = (k: DefaultKey): boolean => !k.encrypted || k.passphrase !== undefined;
-      const ready = defaults.filter(isReady);
-      key = ready.shift();
-      moreKeys.push(...ready, ...defaults.filter((k) => !isReady(k)));
+    if (!key && moreKeys.length === 0) {
+      const { keys, ready, savedAsPassword } = await this.readyKeysFirst(readDefaultKeys());
+      key = ready ? keys.shift() : undefined;
+      moreKeys.push(...keys);
+      notAPassword ??= savedAsPassword;
     }
 
     const haveKey = !!key || moreKeys.length > 0;

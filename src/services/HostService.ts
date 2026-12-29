@@ -8,6 +8,7 @@ import { expandPath, validatePort } from '../utils/helpers';
 import { pickPrivateKeyPath } from '../utils/keyFilePicker';
 import { buildHostId, isEndpointHost, routeFields } from '../utils/hostId';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { hostNames, proxyCommandText, readSSHConfigTree } from './sshConfigFiles';
 
 /**
  * Resolve a saved host's effective port, defaulting by connection type:
@@ -48,14 +49,11 @@ export interface IHostEdit {
   privateKeyPath?: string;
 }
 
-/** The names on a `Host` line of an SSH config file, one or several. */
-function hostNames(value: unknown): string[] {
-  return Array.isArray(value) ? value.map((v) => (typeof v === 'string' ? v : v.val)) : [value as string];
-}
-
 /** Keywords in an SSH config file are case-insensitive, but the ssh-config library only knows this spelling. */
 const SSH_CONFIG_KEYWORDS = new Map(
-  ['Host', 'Match', 'HostName', 'Port', 'User', 'IdentityFile'].map((k): [string, string] => [k.toLowerCase(), k])
+  [
+    'Host', 'Match', 'HostName', 'Port', 'User', 'IdentityFile', 'Include', 'ProxyJump', 'ProxyCommand',
+  ].map((k): [string, string] => [k.toLowerCase(), k])
 );
 
 /** True for a line that starts a `Host` or `Match` block. */
@@ -74,7 +72,9 @@ export class HostService {
 
   // Cache for SSH config hosts (parsed once, invalidated manually)
   private sshConfigHostsCache: IHostConfig[] | null = null;
-  private sshConfigMtime: number = 0;
+  private sshConfigIsCurrent: () => boolean = () => false;
+  /** Host name to the file its `Host` line is in: an included file, or the SSH config file itself. */
+  private sshConfigFileOf = new Map<string, string>();
 
   private constructor() {
     this.savedHostsSignature = this.getSavedHostsSignature();
@@ -171,68 +171,51 @@ export class HostService {
       return [];
     }
 
-    // Check if file has been modified since last cache
-    let mtime = 0;
-    try {
-      const stats = fs.statSync(configPath);
-      if (this.sshConfigHostsCache !== null && stats.mtimeMs === this.sshConfigMtime) {
-        // Return cached hosts - file hasn't changed
-        return this.sshConfigHostsCache;
-      }
-      mtime = stats.mtimeMs;
-    } catch {
-      // If stat fails, proceed to parse
+    if (this.sshConfigHostsCache !== null && this.sshConfigIsCurrent()) {
+      return this.sshConfigHostsCache;
     }
 
     try {
-      const content = fs.readFileSync(configPath, 'utf-8');
-      const parsed = this.parseSSHConfig(content, configPath);
-      const hosts: IHostConfig[] = [];
-
-      for (const section of parsed) {
-        if (section.type !== SSHConfig.DIRECTIVE || section.param !== 'Host') {
-          continue;
-        }
-        for (const hostPattern of hostNames(section.value)) {
-          // Skip wildcard patterns and exclusions ("Host * !local")
-          if (hostPattern.includes('*') || hostPattern.includes('?') || hostPattern.startsWith('!')) {
-            continue;
-          }
-
-          // Compute effective config for this host
-          const computed = parsed.compute(hostPattern);
-
-          const hostnameVal = computed.HostName || hostPattern;
-          const hostname = Array.isArray(hostnameVal) ? hostnameVal[0] : hostnameVal;
-          const portVal = computed.Port;
-          const port = parseInt(Array.isArray(portVal) ? portVal[0] : (portVal as string), 10) || 22;
-          const userVal = computed.User || os.userInfo().username;
-          const username = Array.isArray(userVal) ? userVal[0] : userVal;
-          const identityFile = computed.IdentityFile;
-
-          // Get first identity file if it's an array
-          let privateKeyPath: string | undefined;
-          if (Array.isArray(identityFile)) {
-            privateKeyPath = identityFile[0];
-          } else if (identityFile) {
-            privateKeyPath = identityFile;
-          }
-
-          hosts.push({
-            id: buildHostId({ host: hostname, port, username }),
-            name: hostPattern,
-            host: hostname,
-            port,
-            username,
-            privateKeyPath: privateKeyPath ? expandPath(privateKeyPath) : undefined,
-            source: 'ssh-config',
-          });
-        }
-      }
+      const tree = readSSHConfigTree(configPath, {
+        parse: (content, file) => this.parseSSHConfig(content, file),
+        onUnreadable: (file, error) => {
+          infoLog('host-service', 'ssh-config-include-unreadable', { file, message: error.message });
+          void vscode.window.showWarningMessage(
+            `SSH Lite could not read ${file}, which your SSH config includes: ${error.message}. ` +
+              'The hosts in that file are not listed. Correct this, then click Refresh Hosts.'
+          );
+        },
+      });
+      const hosts = tree.hosts.map(({ name, settings }): IHostConfig => {
+        const first = (value: string | string[] | undefined): string | undefined => [value].flat()[0];
+        const host = first(settings.HostName) || name;
+        const port = parseInt(first(settings.Port) ?? '', 10) || 22;
+        const username = first(settings.User) || os.userInfo().username;
+        const keys = [settings.IdentityFile ?? []].flat().filter((key) => key && key.toLowerCase() !== 'none').map(expandPath);
+        // As in OpenSSH, the first of the two in the file wins, also when it says "none"
+        const via = Object.keys(settings).find((key) => key === 'ProxyJump' || key === 'ProxyCommand');
+        const route = routeFields({
+          proxyJump: via === 'ProxyJump' ? first(settings.ProxyJump) : undefined,
+          proxyCommand: via === 'ProxyCommand' ? proxyCommandText(first(settings.ProxyCommand)!) : undefined,
+        });
+        return {
+          id: buildHostId({ host, port, username, ...route }),
+          name,
+          host,
+          port,
+          username,
+          privateKeyPath: keys[0],
+          ...(keys.length > 1 ? { privateKeyPaths: keys } : {}),
+          source: 'ssh-config',
+          ...route,
+        };
+      });
 
       // Cache the parsed hosts
       this.sshConfigHostsCache = hosts;
-      this.sshConfigMtime = mtime;
+      this.sshConfigIsCurrent = tree.isCurrent;
+      this.sshConfigFileOf = new Map(tree.hosts.map(({ name, file }): [string, string] => [name, file]));
+      diagLog('host-service', 'ssh-config-read', { hosts: hosts.length });
       return hosts;
     } catch (error) {
       // Not cached: the next refresh reads the file again.
@@ -283,7 +266,6 @@ export class HostService {
    */
   invalidateCache(): void {
     this.sshConfigHostsCache = null;
-    this.sshConfigMtime = 0;
     this.notifyHostsChanged('ssh-config-cache-invalidated');
   }
 
@@ -597,12 +579,18 @@ export class HostService {
     await this.updateSavedHosts(config, filtered, 'saved-host-removed');
   }
 
+  /** The file the `Host` line of this name is in: the SSH config file or one it includes. */
+  getSSHConfigFileOf(hostName: string): string {
+    this.loadSSHConfigHosts();
+    return this.sshConfigFileOf.get(hostName) ?? this.getSSHConfigPath();
+  }
+
   /**
-   * Remove a host from the ~/.ssh/config file. When its `Host` line lists several names,
+   * Remove a host from the SSH config file it is in. When its `Host` line lists several names,
    * only this name goes. Everything else in the file stays as it was typed.
    */
   async removeHostFromSSHConfig(hostName: string): Promise<void> {
-    const configPath = this.getSSHConfigPath();
+    const configPath = this.getSSHConfigFileOf(hostName);
     const lines = fs.readFileSync(configPath, 'utf-8').split(/(?<=\n)/);
     const namesOn = (line: string): string[] => {
       try {
