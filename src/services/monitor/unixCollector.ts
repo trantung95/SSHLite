@@ -67,7 +67,7 @@ const NOT_DISKS = 'proc|sysfs|devtmpfs|devpts|cgroup*|pstore|bpf|tracefs|debugfs
 /** Answered by another computer or another program, so perhaps never */
 const REMOTE_DISKS = 'nfs|nfs4|cifs|smb3|smbfs|ceph|glusterfs|lustre|beegfs|gpfs|afs|ncpfs|davfs|9p|fuse|fuse.*';
 /** Asked one by one, so that one that never answers hides nothing else. NTFS and exFAT can be a fuseblk. */
-const ASKED_ALONE = `${REMOTE_DISKS}|fuseblk|virtiofs`;
+const ASKED_ALONE = `${REMOTE_DISKS}|fuseblk|virtiofs|gfs2|ocfs2|orangefs|vboxsf|vmhgfs|prl_fs`;
 
 /**
  * What can hang for ever, on a channel of its own. Every part gets three seconds on the server.
@@ -81,6 +81,7 @@ export const slowScript = (nonce: string): string => withSections(nonce, `
   ${WATCHDOG}
   T() { "$@" & p=$!; W 3 $p; wait $p; c=$?; kill $w 2>/dev/null; wait $w; return $c; };
   ${WAITING}
+  N() { case "$m" in *\\\\*) m=$(printf "$(printf %s "$m" | sed 's/%/%%/g')");; esac; };
   if [ -d /run/systemd/system ]; then E SYSTEMD;
   R=$(T systemctl list-units --type=service --state=running --no-legend --no-pager --plain) && E RUNNING && echo "$R";
   F=$(T systemctl list-units --state=failed,auto-restart,auto-restart-queued --no-legend --no-pager --plain) && { E FAILED; F=$(echo "$F" | awk 'NF{print ($1=="*"||$1=="●")?$2:$1}');
@@ -89,9 +90,10 @@ export const slowScript = (nonce: string): string => withSections(nonce, `
   if { cat /proc/mounts 2>/dev/null || mount; } | grep -qE " zfs |[(]zfs,"; then PATH=$PATH:/usr/sbin:/sbin;
   case "$D" in *"zfs list "*"zfs list "*) ;; *) E ZFS; T zfs list -Hp -d 0 -o name,used,avail 2>/dev/null;; esac; fi;
   if [ -r /proc/mounts ]; then E MOUNTS; cat /proc/mounts; set --;
-  while read -r d m t o; do case "$t" in ${NOT_DISKS}|${ASKED_ALONE}) continue;; overlay) [ "$m" = / ] || continue;; esac; set -- "$@" "$(printf %b "$m")"; done < /proc/mounts;
-  [ $# -gt 0 ] && { E DF; T df -kP "$@" 2>&1; E INODES; T df -iP "$@"; };
-  set --; while read -r d m t o; do case "$t" in ${NOT_DISKS}) continue;; ${ASKED_ALONE}) set -- "$@" "$(printf %b "$m")";; esac; done < /proc/mounts;
+  while read -r d m t o; do case "$t" in ${NOT_DISKS}|${ASKED_ALONE}) continue;; overlay) [ "$m" = / ] || continue;; esac; N; set -- "$@" "$m"; done < /proc/mounts;
+  case "$D" in *"P $* ]"*"P $* ]"*) E DF; set --;; esac;
+  [ $# -gt 0 ] && { E DF; T df -kP "$@" 2>&1; [ $c -gt 128 ] || { E INODES; T df -iP "$@"; }; };
+  set --; while read -r d m t o; do case "$t" in ${NOT_DISKS}) continue;; ${ASKED_ALONE}) N; set -- "$@" "$m";; esac; done < /proc/mounts;
   E REMOTE; P=; for m in "$@"; do case "$D" in *"df -kP $m ]"*"df -kP $m ]"*) continue;; esac; df -kP "$m" 2>&1 & P="$P $!"; done;
   [ -n "$P" ] && { W 3 $P; wait $P; kill $w 2>/dev/null; wait $w; };
   else E MOUNTED; mount; E DF; T df -kPl 2>/dev/null || T df -kP; fi;
@@ -337,6 +339,29 @@ export function disksInside(folder: string, s: Sections): { disks: string[]; sub
   return { disks: disks.map((d) => d.slice(0, -1)), subvolumes: own?.type === 'btrfs' };
 }
 
+/**
+ * busybox answers for a network disk with the name of the first mount of the same file system. So
+ * a name that comes more often than it is mounted stands for others. They have the same source or
+ * at least the same server; when there are fewer answers than candidates, nobody knows for which.
+ */
+function readTwins(s: Sections, silent: Mount[]): Map<string, string> {
+  const mounts = readMounts(s);
+  const spare = readDf(linesOf(s, 'REMOTE')).map((d) => d.mount);
+  for (const { mount } of mounts) {
+    if (spare.includes(mount)) { spare.splice(spare.indexOf(mount), 1); }
+  }
+  const twins = new Map<string, string>();
+  for (const source of [(m: Mount) => `${m.type} ${m.device}`, (m: Mount) => `${m.type} ${m.device.split(':')[0]}`]) {
+    for (const name of new Set(spare)) {
+      const from = mounts.find((m) => m.mount === name);
+      const group = silent.filter((m) => from && !twins.has(m.mount) && source(m) === source(from));
+      if (group.length > spare.filter((m) => m === name).length) { continue; }
+      for (const m of group) { twins.set(m.mount, name); spare.splice(spare.indexOf(name), 1); }
+    }
+  }
+  return twins;
+}
+
 function readDisks(s: Sections): { disks: DiskUse[] | null; missing: string[] } {
   const mounts = new Map(readMounts(s).map((m) => [m.mount, m]));
   const inodes = new Map(readDf(linesOf(s, 'INODES')).map((d) => [d.mount, d.percent]));
@@ -374,10 +399,12 @@ function readDisks(s: Sections): { disks: DiskUse[] | null; missing: string[] } 
   const pools = new Map<string, DiskUse>();
   for (const [key, disk] of seen) {
     // The parts of a ZFS pool share what is free, so they are one disk. A part with a quota has less.
-    // df rounds to the record size of each part, which is rarely more than 1 MB.
+    // Not exactly the same: df rounds to the record size of each part, and programs write meanwhile.
+    // A part with a quota that is this close is not missed: the pool is then at least as full.
     const pool = poolOf(key);
     const whole = pool === null ? undefined : wholes.get(pool);
-    const shared = pool !== null && Math.abs((whole?.free ?? mostFree.get(pool)!) - disk.free!) <= 1024 ** 2;
+    const isNear = (free: number) => Math.abs(free - disk.free!) <= Math.max(1024 ** 2, free * 0.05);
+    const shared = pool !== null && (isNear(mostFree.get(pool)!) || (whole !== undefined && isNear(whole.free)));
     const other = shared ? pools.get(pool) : undefined;
     if (other) {
       if (!whole) {
@@ -397,10 +424,14 @@ function readDisks(s: Sections): { disks: DiskUse[] | null; missing: string[] } 
   const missing: string[] = [];
   const answered = new Set(rows.map((d) => d.mount));
   const refused = lines.filter((line) => NO_ACCESS.test(line));
-  for (const from of mounts.values()) {
+  const reasonOf = (mount: string) => refused.find((line) => [` ${mount}: `, `'${mount}': `, `\`${mount}': `].some((name) => line.includes(name)));
+  const open = [...mounts.values()].filter((m) => !answered.has(m.mount) && !isHidden(m) && m.type !== 'tmpfs' && !seen.has(keyOf(m)));
+  const twins = readTwins(s, open.filter((m) => !reasonOf(m.mount)));
+  for (const from of open) {
     const { mount, type } = from;
-    if (answered.has(mount) || isHidden(from) || type === 'tmpfs' || seen.has(keyOf(from))) { continue; }
-    const why = refused.find((line) => [` ${mount}: `, `'${mount}': `, `\`${mount}': `].some((name) => line.includes(name)));
+    const twin = seen.get(`mount ${twins.get(mount)}`);
+    if (twin) { disks.push({ ...twin, mount }); continue; }
+    const why = reasonOf(mount);
     if (why) {
       missing.push(`${mount} (${NO_REASON.test(why) ? 'could not be read' : 'no access'})`);
     } else if (isNetwork(type) && s.has('REMOTE')) {

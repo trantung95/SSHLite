@@ -22,19 +22,22 @@ export function withSections(nonce: string, script: string): string {
 
 /**
  * "W SECONDS PID..." ends those processes when the time is up; "kill $w" calls it off. The trap
- * takes the sleep along, which would otherwise stay on the server until its time is over.
+ * takes the sleep along, which would otherwise stay on the server until its time is over. Often
+ * that sleep has only just been started: "s=$!" would not have run yet, and until it is a sleep
+ * it is a copy of the shell, which loses every signal that has a trap. Hence $! and -9.
  * A process that waits for a stuck disk outlives even kill -9; the signal ends the "wait" for it.
  */
 export const WATCHDOG =
-  "trap : USR1; W() { (trap 'kill $s; exit' TERM; sleep $1 & s=$!; shift; wait $s; kill -9 $*; kill -USR1 $$) >/dev/null 2>&1 & w=$!; };";
+  "trap : USR1; W() { (trap 'kill -9 $!; exit' TERM; sleep $1 & shift; wait $!; kill -9 $*; kill -USR1 $$) >/dev/null 2>&1 & w=$!; };";
 
 /**
- * Sets $D to every df, du and zfs that waits for a disk (state D), as "[df -kP /mnt/a ][du ... ]".
+ * Sets $D to every df, du and zfs of this account that waits for a disk (state D), as
+ * "[df -kP /mnt/a ][du ... ]". Other accounts could give a process any name and arguments.
  * Not from ps, which some servers do not have and which hides letters that are not ASCII. What
  * comes before the name can differ: "[/usr/bin/coreutils ... /usr/bin/df -kP /mnt/a ]".
  */
 export const WAITING =
-  "D=; set +f; for f in /proc/[0-9]*; do x=; read -r x < $f/stat; case \"$x\" in *\" (df) D \"*|*\" (du) D \"*|*\" (zfs) D \"*) D=\"$D[$(tr '\\0' ' ' < $f/cmdline)]\";; esac; done 2>/dev/null; set -f;";
+  "D=; set +f; for f in /proc/[0-9]*; do x=; read -r x < $f/stat; y=${x#* (}; case \"${y%) *}/${x##*) }\" in df/D*|du/D*|zfs/D*) [ -O $f ] && D=\"$D[$(tr '\\0' ' ' < $f/cmdline)]\";; esac; done 2>/dev/null; set -f;";
 
 export type Sections = Map<string, string>;
 

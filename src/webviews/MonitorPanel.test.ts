@@ -444,6 +444,15 @@ describe('stopping a process', () => {
 });
 
 describe('folders', () => {
+  it('measures a disk that it named as not counted, and no other folder', async () => {
+    const { send } = await open();
+    server.scan.mockResolvedValueOnce({ total: 10, children: [], files: 10, denied: 0, partial: false, otherDisks: ['/srv/other disk'], subvolumes: false });
+    await send({ type: 'scan', path: '/' });
+    await send({ type: 'scan', path: '/srv/other disk' });
+    await send({ type: 'scan', path: '/srv/else' });
+    expect(server.scan.mock.calls.map((c) => c[1])).toEqual(['/', '/srv/other disk']);
+  });
+
   it('goes down and up again', async () => {
     const { send, view } = await open();
     await send({ type: 'scan', path: '/' });

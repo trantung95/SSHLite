@@ -11,6 +11,7 @@ import { CredentialService } from '../services/CredentialService';
 import { collect } from '../services/monitor/collect';
 import { listPorts, scanFolder, serviceLog } from '../services/monitor/details';
 import { judge } from '../services/monitor/verdict';
+import { WATCHDOG } from '../services/monitor/script';
 import type { Snapshot } from '../services/monitor/types';
 import { shCommand } from '../utils/remoteShell';
 
@@ -139,6 +140,34 @@ it('a disk that took the place of a stuck one is asked', async () => {
   });
 });
 
+it.each([['systemd', 'bash'], ['systemd', 'dash'], ['limited', 'sh'], ['busybox', 'sh']] as Array<[Server, string]>)(
+  'the watchdog leaves no sleep behind, however early it is called off: %s, %s', (server, shell) => {
+    const script = `${WATCHDOG} i=0; while [ $i -lt 300 ]; do true & p=$!; W 77 $p; wait $p; kill $w 2>/dev/null; wait $w; i=$((i+1)); done; sleep 1; pgrep -fx "sleep 77" | wc -l`;
+    expect(Number(remote(server, 'PATH=/shells/$1:$PATH; export PATH; exec sh -c "$2"', shell, script))).toBe(0);
+  });
+
+it('two folders of one shared disk have both answered, also in busybox', async () => {
+  const s = await collect(connections.busybox);
+  show('shared', s.disks);
+  // Shared folders of Docker Desktop for Windows are a network disk; elsewhere they are part of a local one.
+  if (/ \/srv\/one 9p /.test(remote('busybox', 'cat /proc/mounts'))) {
+    expect(s.disks!.filter((d) => d.mount.startsWith('/srv/')).map((d) => [d.mount, d.size! > 0]).sort()).toEqual([['/srv/one', true], ['/srv/two', true]]);
+  }
+  expect(s.disks!.filter((d) => d.size === null)).toEqual([]);
+});
+
+it('another account cannot make a disk look stuck', async () => {
+  const name = "import ctypes,time; ctypes.CDLL(None).prctl(15, b'x (df) D x'); time.sleep(60)";
+  execFileSync('docker', ['exec', '-d', '-u', 'admin', 'sshlite-monitor-systemd', 'python3', '-c', name, 'df -kP /monitor ]', 'df -kP /monitor ]']);
+  // vfork leaves the parent in state D until its child ends.
+  execFileSync('docker', ['exec', '-d', '-u', 'admin', 'sshlite-monitor-systemd', 'python3', '-c',
+    "import ctypes; c = ctypes.CDLL(None); c.prctl(15, b'df'); c.vfork() or (c.sleep(60), c._exit(0))", 'df -kP /monitor ]', 'df -kP /monitor ]']);
+  try {
+    await new Promise((r) => setTimeout(r, 1000));
+    expect((await collect(connections.systemd)).disks!.find((d) => d.mount === '/monitor')!.size).toBeGreaterThan(0);
+  } finally { remote('systemd', 'pkill -9 -u admin -f "df -kP /monitor"; true'); }
+});
+
 it('a folder with a stuck disk inside is scanned twice at most', async () => {
   await withStuckDisk('/mnt/deep/stuck', async () => {
     for (const expected of [1, 2]) {
@@ -157,7 +186,7 @@ it('a folder with a stuck disk inside is scanned twice at most', async () => {
 // The same script in the shells of Debian and of BusyBox, on the server that can have such a disk.
 // Without ps, which not every server has, and with a name that ps would not show.
 it.each([
-  ['bash', 'fuse.sshfs'], ['dash', 'fuse.sshfs'], ['busybox', 'fuse.sshfs'], ['dash', 'fuseblk'], ['bash', 'virtiofs'],
+  ['bash', 'fuse.sshfs'], ['dash', 'fuse.sshfs'], ['busybox', 'fuse.sshfs'], ['dash', 'fuseblk'], ['bash', 'virtiofs'], ['bash', 'xfs'], ['dash', 'xfs'], ['busybox', 'xfs'],
 ])('%s and a stuck disk of the type %s', async (shell, type) => {
   const { slowScript } = await import('../services/monitor/unixCollector');
   const { readSections } = await import('../services/monitor/script');
@@ -169,20 +198,29 @@ it.each([
     copy('busybox', '/bin/busybox', '/shells/busybox/busybox');
     remote('systemd', 'cd /shells/busybox; for a in $(./busybox --list); do case $a in busybox|ps) ;; *) ln -sf busybox $a;; esac; done');
   }
-  const folder = '/mnt/d\u00fc \u6587';
+  // A digit after the space, which /proc/mounts writes as \0402
+  const folder = '/mnt/d\u00fc 2\u6587 100%s';
+  // One of the local disks, which are all asked at once
+  const isAlone = type !== 'xfs';
   try {
     remote('systemd', 'mv /usr/bin/ps /usr/bin/ps.away');
     await withStuckDisk(folder, async () => {
       for (const expected of [1, 2, 2]) {
         remote('systemd', 'sed "s/ fuse.sshfs / $1 /" /proc/mounts > /tmp/mounts', type);
         const script = slowScript('abc').replace(/\/proc\/mounts/g, '/tmp/mounts');
-        const started = Date.now();
-        const found = readSections(remote('systemd', 'PATH=/shells/$1:$PATH; export PATH; exec sh -c "$2"', shell, script), 'abc');
-        expect(Date.now() - started).toBeLessThan(8000);
+        // By the clock of the server: "docker exec" alone can take seconds.
+        const answer = remote('systemd', 'cat /proc/uptime; (PATH=/shells/$1:$PATH; export PATH; exec sh -c "$2"); echo; cat /proc/uptime', shell, script);
+        const [from, to] = [answer.split('\n')[0], answer.trim().split('\n').pop()!].map(parseFloat);
+        show(`${shell} ${type}`, to - from);
+        expect(to - from).toBeLessThan(isAlone ? 4 : 7);
+        const found = readSections(answer, 'abc');
         expect(found.has('END')).toBe(true);
-        expect(found.get('DF')).toMatch(/ \/\n/);
-        expect(found.get('INODES')).toMatch(/ \/\n/);
+        if (isAlone) {
+          expect(found.get('DF')).toMatch(/ \/\n/);
+          expect(found.get('INODES')).toMatch(/ \/\n/);
+        }
         expect(found.get('REMOTE')).not.toContain(folder);
+        expect(found.get('REMOTE')).toMatch(/ \/monitor$/m);
         expect(waitingFor('df')).toBe(expected);
       }
     });

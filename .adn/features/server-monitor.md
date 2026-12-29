@@ -39,10 +39,12 @@ Design and the reasons behind it: [`docs/superpowers/specs/2026-12-29-server-mon
 
 - The folder scan stays on one file system. Disks, btrfs subvolumes and ZFS datasets that are mounted inside the folder are named above the list, each with a button to measure it. A btrfs subvolume without a mount cannot be named; the page says that such subvolumes are not counted.
 - BusyBox `df` has one text for every reason. Such a disk is listed as "(could not be read)".
+- BusyBox `df` gives all mounts of one file system the name of the first one. Folders of one network share or one server are matched by counting the answers; when fewer answers than folders arrive, all but the named one are shown without an answer.
+- The parts of a ZFS pool are recognised by equal free space, with a tolerance of 5%, because programs write between the two measurements. A dataset with a quota that has almost as much free space as the pool is shown as part of it.
 - FreeBSD: folders that are mounted with `nullfs` in a jail are not listed.
 - macOS and BSD: network disks are listed as "(not measured)", because `df` could hang on them.
 - A FUSE disk whose program took the request and never answers (sshfs or rclone without a connection) holds `df` in state D, where even `kill -9` does nothing. Such a `df` stays on the server until that disk is back. While two wait, later checks do not ask that disk again; if another disk was mounted in its place meanwhile, it is still shown without an answer. The same limit of two holds for `zfs list` and for a scan of a folder with such a disk inside. `test-docker/monitor/stuck-disk.py` is such a disk.
-- FUSE, NTFS and exFAT through FUSE, virtiofs and network disks are asked one by one, so that one of them hides no other. All other local disks share one `df`: when one of those hangs, none of them has a size in that check.
+- FUSE, NTFS and exFAT through FUSE, virtiofs and network disks are asked one by one, so that one of them hides no other. All other local disks share one `df`: when one of those hangs, none of them has a size in that check. This `df` too is not started while two of them wait.
 - The size of a ZFS pool comes from `zfs list`. Where the account may not run it, only the mounted datasets count, and the pool can look emptier than it is.
 - A failed "service" can also be a mount, a timer or a socket. The title says which.
 - Not in this screen: IP addresses, routes, name servers, the log of the whole system, the Windows event log, and services of Linux systems without systemd.

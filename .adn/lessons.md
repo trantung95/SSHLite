@@ -32,6 +32,10 @@ LESSONS:
 22. A container with lxcfs has its own `/proc/uptime` and `/proc/meminfo` while `/proc/PID/stat` still counts from the start of the host. Never subtract one from the other without the shift between the two clocks.
 23. `df` does not know how full a ZFS pool is: volumes and datasets without a mount are missing. A kernel without the feature is no reason to skip the test: a virtual machine in a container (`/dev/kvm`, not privileged) found nine faults that recorded answers had not.
 24. The servers of `docker-compose.ci.yml` need `bash test-docker/generate-test-keys.sh` first, also in a new worktree. Without it Docker makes an empty key folder, the key tests are skipped and copying a public key fails with `Permission denied`.
+25. A shell loses a signal that arrives right after `&`: the new process is still a copy of the shell with its traps, and `s=$!` has not run yet. A watchdog that was called off at once left its `sleep` behind in 23% to 50% of the runs. `trap 'kill -9 $!; exit' TERM` left none in 6000.
+26. Never decode `/proc/mounts` with `printf %b`: `\0401` is a space and a 1 there, but one letter for `%b`. Test names with a digit after the space, a percent sign and letters that are not ASCII.
+27. Two measurements of a busy system are never equal. ZFS datasets were matched to their pool by equal free space, which failed in half of the checks while a program wrote. Test with a load, not only at rest.
+28. A test that cleans up with `pkill -x sleep` or `pkill -u admin` can end what another test needs. Match the exact command line that the test started, and use the clock of the server to measure a script: `docker exec` alone took up to two seconds.
 
 ## 2026-12-23 - Hosts panel sweep: every feature, real servers, several operating systems
 

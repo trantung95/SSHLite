@@ -283,6 +283,42 @@ describe('disks', () => {
     });
   });
 
+  describe('ZFS while programs write', () => {
+    const G = 1024 ** 2;
+    const parts = (free: number[]) => ({
+      MOUNTS: 'tank /tank zfs rw 0 0\ntank/a /tank/a zfs rw 0 0\ntank/b /tank/b zfs rw 0 0',
+      DF: ['/tank', '/tank/a', '/tank/b'].map((mount, i) => `${mount.slice(1)} ${5 * G + free[i]} ${5 * G} ${free[i]} 38% ${mount}`).join('\n'), INODES: '',
+      ZFS: `tank\t${992 * 1024 ** 3}\t${8 * 1024 ** 3}`,
+    });
+    it.each([
+      ['between zfs list and df', [8 * G - 2048, 8 * G - 2048, 8 * G - 2048]], ['a lot at once', [7 * G, 7 * G, 7 * G]],
+      ['while df looks at the parts', [8 * G, 8 * G - 90_000, 8 * G - 200_000]],
+    ])('it stays one disk that is nearly full: %s', (_name, free) => {
+      expect(disksOf(parts(free))).toEqual([expect.objectContaining({ mount: '/tank', size: 1000 * 1024 ** 3, usedPercent: expect.closeTo(99.2) })]);
+    });
+  });
+
+  describe('busybox, which gives every mount of one file system the same name', () => {
+    const row = (mount: string) => `share 1000 600 400 60% ${mount}`;
+    const of = (MOUNTS: string, answers: string[]) => disksOf({ MOUNTS, DF: '', INODES: '', REMOTE: answers.map(row).join('\n') })!.map((d) => [d.mount, d.usedPercent]);
+
+    it('folders of one share have all answered', () => {
+      const MOUNTS = 'D:\\134 /w 9p rw 0 0\nD:\\134 /config 9p rw 0 0\nD:\\134 /data 9p rw 0 0';
+      expect(of(MOUNTS, ['/w', '/w', '/w'])).toEqual([['/w', 60], ['/config', 60], ['/data', 60]]);
+      // One did not, and nobody knows which
+      expect(of(MOUNTS, ['/w', '/w'])).toEqual([['/w', 60], ['/config', null], ['/data', null]]);
+    });
+
+    it('folders of one server too, but not those of another one', () => {
+      const MOUNTS = 'nas:/v/a /a nfs4 rw 0 0\nnas:/v/b /b nfs4 rw 0 0\nold:/v /old nfs4 rw 0 0';
+      expect(of(MOUNTS, ['/a', '/a'])).toEqual([['/a', 60], ['/b', 60], ['/old', null]]);
+    });
+
+    it('a mount on top of another one stands for no third one', () => {
+      expect(of('nas:/a /a nfs4 rw 0 0\nnas:/a /a nfs4 rw 0 0\nnas:/b /b nfs4 rw 0 0', ['/a', '/a'])).toEqual([['/a', 60], ['/b', null]]);
+    });
+  });
+
   it('an answer that was cut off keeps what had arrived', () => {
     const slow = print(quick).split('===INODES')[0];
     expect(parseCheck(print(calm), slow, NONCE, 0, 0).disks).toEqual([expect.objectContaining({ mount: '/', inodesUsedPercent: null })]);

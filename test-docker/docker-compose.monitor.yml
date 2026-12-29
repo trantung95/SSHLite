@@ -35,6 +35,8 @@ services:
   busybox:
     build: { context: ., dockerfile: Dockerfile.busybox }
     container_name: sshlite-monitor-busybox
+    # Two folders of one shared disk
+    volumes: ["./monitor:/srv/one:ro", "./monitor-vm:/srv/two:ro"]
     # May only use two of the processors
     cpuset: "0,1"
     hostname: monitor-busybox

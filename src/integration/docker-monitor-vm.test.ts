@@ -104,6 +104,23 @@ describe('ZFS', () => {
     expect(judge(seen.vm).map((f) => f.id)).toContain('disk-full:/tank');
   });
 
+  it('a pool stays one disk while programs write to it', async () => {
+    const pool = await during('while :; do dd if=/dev/urandom of=/tank/home/busy bs=1M count=12 conv=fsync; done', async () => {
+      const answers: Array<{ mounts: string[]; percent: number }> = [];
+      for (let i = 0; i < 12; i++) {
+        const s = await collect(connections.vm);
+        answers.push({ mounts: s.disks!.map((d) => d.mount).filter((m) => /tank|srv/.test(m)).sort(), percent: diskOf(s, '/tank').usedPercent! });
+      }
+      return answers;
+    });
+    await root('rm -f /tank/home/busy');
+    show('busy pool', pool);
+    for (const { mounts, percent } of pool) {
+      expect(mounts).toEqual(['/srv/db', '/tank']);
+      expect(percent).toBeGreaterThan(60);
+    }
+  });
+
   it('memory that ZFS uses as a cache is available', async () => {
     // Enough in the cache to see the difference
     await root('cat /tank/home/file /srv/db/file >/dev/null');
