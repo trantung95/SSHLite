@@ -1012,3 +1012,9 @@ LESSONS:
 3. GitHub does not support `{#id}` after a heading. It shows the text and the anchor breaks.
 4. Never run a demo server with `privileged`. Its systemd cleared the `binfmt_misc` table of the Windows Subsystem for Linux virtual machine, which all containers share, so Ubuntu could not start Windows programs and Docker lost its emulators for other processors. Use `SYS_ADMIN` with a private cgroup and masked units, as `docs/screenshots/docker-compose.yml` does, and compare `/proc/sys/fs/binfmt_misc` before and after.
 5. Check a guide against the code and by clicking through it for a recording. Reading the old text only repeats its mistakes.
+
+## 2026-12-29 - Notifications and special files
+
+1. VS Code shows the `detail` of a message only when it is modal. In a normal notification it is dropped without a warning, so names belong in the text itself or behind a button.
+2. A listing uses `lstat`, so a link to `/dev/zero` looks like a file there. Check the target with `stat` in `SSHConnection` before a read (`assertReadEnds`), not in each caller. Opening a pipe already blocks the SFTP server, so the check comes before the open.
+3. After Docker restarts, one container can run without its published port (`docker port` prints nothing) and refuse connections. Create that container again before looking for a bug in the extension.

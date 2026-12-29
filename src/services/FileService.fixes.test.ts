@@ -267,13 +267,14 @@ describe('FileService fixes', () => {
     });
 
     it('skips folder links and broken links, downloads the rest, and warns with the list', async () => {
-      mockListFiles.mockResolvedValue([entry('good.txt'), entry('dirlink'), entry('dangling'), entry('after.txt')]);
+      mockListFiles.mockResolvedValue([entry('good.txt'), entry('dirlink'), entry('dangling'), entry('zero'), entry('after.txt')]);
       mockReadFile.mockImplementation(async (p: string) => {
-        if (p.endsWith('dirlink') || p.endsWith('dangling')) { throw new Error('read failed'); }
+        if (/dirlink|dangling|zero/.test(p)) { throw new Error('read failed'); }
         return Buffer.from('ok');
       });
       mockStat.mockImplementation(async (p: string) => {
         if (p.endsWith('dirlink')) { return { isDirectory: true }; }
+        if (p.endsWith('zero')) { return { isDirectory: false, isSpecial: true }; }
         throw new Error('no such file');
       });
 
@@ -282,10 +283,10 @@ describe('FileService fixes', () => {
       const written = (vscode.workspace.fs.writeFile as jest.Mock).mock.calls.map((c) => c[0].path);
       expect(written).toEqual([expect.stringContaining('good.txt'), expect.stringContaining('after.txt')]);
       expect(vscode.window.showWarningMessage).toHaveBeenCalledTimes(1);
-      const [msg, opts] = (vscode.window.showWarningMessage as jest.Mock).mock.calls[0];
-      expect(msg).toContain('2 link(s)');
-      expect(opts.detail).toContain('/r/d/dirlink (link to a folder, not followed)');
-      expect(opts.detail).toContain('/r/d/dangling (broken link)');
+      expect((vscode.window.showWarningMessage as jest.Mock).mock.calls[0]).toEqual([
+        'Downloaded folder d, but 3 link(s), devices, pipes or sockets were not downloaded: ' +
+        '/r/d/dirlink (link to a folder, not followed), /r/d/dangling (broken link), /r/d/zero (link to a device, pipe or socket)',
+      ]);
       expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
     });
 
@@ -296,9 +297,21 @@ describe('FileService fixes', () => {
       await service.downloadFolder(mockConnection as any, root as any);
 
       expect(mockReadFile.mock.calls.map((c) => c[0])).toEqual(['/r/d/after.txt']);
-      const [msg, opts] = (vscode.window.showWarningMessage as jest.Mock).mock.calls[0];
-      expect(msg).toContain('1 link(s), devices, pipes or sockets');
-      expect(opts.detail).toBe('/r/d/app.sock (device, pipe or socket)');
+      const [msg] = (vscode.window.showWarningMessage as jest.Mock).mock.calls[0];
+      expect(msg).toContain('1 link(s), devices, pipes or sockets were not downloaded: /r/d/app.sock (device, pipe or socket)');
+    });
+
+    it('lists all names on request when there are more than three', async () => {
+      const names = ['a', 'b', 'c', '[d](command:x)'];
+      mockListFiles.mockResolvedValue(names.map((n) => ({ ...entry(n), isSpecial: true })));
+      (vscode.window.showWarningMessage as jest.Mock).mockResolvedValueOnce('Show All');
+
+      await service.downloadFolder(mockConnection as any, root as any);
+      await new Promise((r) => setImmediate(r));
+
+      const [msg, button] = (vscode.window.showWarningMessage as jest.Mock).mock.calls[0];
+      expect([msg.endsWith('/r/d/c (device, pipe or socket) and 1 more'), button]).toEqual([true, 'Show All']);
+      expect(vscode.workspace.openTextDocument).toHaveBeenCalledWith({ content: names.map((n) => `/r/d/${n} (device, pipe or socket)`).join('\n') });
     });
 
     it('says why a pipe cannot be opened or downloaded, and does not touch it', async () => {

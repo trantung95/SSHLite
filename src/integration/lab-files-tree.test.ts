@@ -67,21 +67,35 @@ describe.each(DISTRIBUTIONS)('%s', (name) => {
 
   it('a device, pipe and socket are no folders, and are never read', async () => {
     const path = `/home/testuser/${folder}/kinds`;
-    await connection.exec(`mkdir -p ${path}/dir && cd ${path} && mkfifo pipe && ln -s dir link && echo x > file`);
+    await connection.exec(`mkdir -p ${path}/dir && cd ${path} && mkfifo pipe && ln -s dir link && ln -s /dev/zero endless && ln -s pipe waits && echo x > file`);
     await new Promise<void>((resolve, reject) => connection.client.openssh_forwardInStreamLocal(`${path}/socket`, (e?: Error) => (e ? reject(e) : resolve())));
     asRoot(name === 'alpineBare' ? 'alpine-bare' : name, `mknod ${path}/disk b 7 99 && mknod ${path}/zero c 1 5`);
     const files = await connection.listFiles(path);
     const kinds = files.map((f: any) => `${f.name}:${f.isDirectory ? 'folder' : f.isSpecial ? 'special' : 'file'}`);
-    expect(kinds).toEqual(['dir:folder', 'disk:special', 'file:file', 'link:file', 'pipe:special', 'socket:special', 'zero:special']);
+    expect(kinds).toEqual([
+      'dir:folder', 'disk:special', 'endless:file', 'file:file', 'link:file', 'pipe:special', 'socket:special', 'waits:file', 'zero:special',
+    ]);
 
     const service = FileService.getInstance() as any;
     const at = (n: string) => files.find((f: any) => f.name === n);
     for (const n of ['pipe', 'socket', 'disk', 'zero']) { await service.openRemoteFile(connection, at(n)); }
     window.showOpenDialog.mockResolvedValueOnce([vscode.Uri.file(require('os').tmpdir())]);
     await service.downloadFolder(connection, { ...at('dir'), name: `kinds-${name}`, path });
-    const [text, more] = window.showWarningMessage.mock.calls.at(-1);
-    expect(text).toContain('5 link(s), devices, pipes or sockets');
-    expect(more.detail).toContain('/socket (device, pipe or socket)');
+    const [text, button] = window.showWarningMessage.mock.calls.at(-1);
+    expect(text).toContain('7 link(s), devices, pipes or sockets were not downloaded');
+    expect([text.endsWith(' and 4 more'), button]).toEqual([true, 'Show All']);
+
+    // The same through a link, in every way to read a file. A pipe must not block the other file work either.
+    for (const n of ['endless', 'waits', 'pipe']) {
+      const reads = [
+        connection.readFile(`${path}/${n}`), connection.readFileChunked(`${path}/${n}`, () => undefined),
+        connection.readFileFirstLines(`${path}/${n}`, 3), connection.readFileLastLines(`${path}/${n}`, 3),
+        service.copyFileCrossHost(connection, `${path}/${n}`, connection, `${path}/copy`),
+      ];
+      const refused = expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('is a device, pipe or socket') }) });
+      expect(await Promise.allSettled(reads)).toEqual(reads.map(() => refused));
+    }
+    expect((await connection.readFile(`${path}/file`)).toString()).toBe('x\n');
     await connection.deleteFile(`${path}/socket`);
     expect((await connection.listFiles(path)).map((f: any) => f.name)).not.toContain('socket');
   });

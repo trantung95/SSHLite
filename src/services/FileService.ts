@@ -4740,12 +4740,13 @@ export class FileService {
       if (skipped.length > 0) {
         // Never drop entries silently: name every one that was not downloaded.
         infoLog('file-service', 'download-folder/skipped', { connectionId: connection.id, remotePath: remoteFile.path, skipped: skipped.length });
-        const shown = skipped.slice(0, 10).map((e) => `${e.path} (${e.reason})`).join('\n');
-        const more = skipped.length > 10 ? `\n…and ${skipped.length - 10} more` : '';
-        vscode.window.showWarningMessage(
-          `Downloaded folder ${remoteFile.name}, but ${skipped.length} link(s), devices, pipes or sockets were not downloaded.`,
-          { modal: false, detail: shown + more }
-        );
+        // The message itself holds the names: VS Code shows `detail` in modal messages only.
+        const all = skipped.map((e) => `${e.path} (${e.reason})`);
+        const rest = all.length > 3 ? ` and ${all.length - 3} more` : '';
+        const text = `Downloaded folder ${remoteFile.name}, but ${all.length} link(s), devices, pipes or sockets were not downloaded: ${all.slice(0, 3).join(', ')}${rest}`;
+        void vscode.window.showWarningMessage(unlinked(text), ...(rest ? ['Show All'] : [])).then(async (choice) => {
+          if (choice) { await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: all.join('\n') })); }
+        });
       } else {
         vscode.window.setStatusBarMessage(`$(check) Downloaded folder ${remoteFile.name}`, 3000);
       }
@@ -4799,7 +4800,7 @@ export class FileService {
           // two (like OpenSSH `sftp get -r`, folder links are not followed, so a
           // link to an ancestor cannot loop); any other read error still aborts.
           const reason = await connection.stat(file.path).then(
-            (st) => (st.isDirectory ? 'link to a folder, not followed' : undefined),
+            (st) => (st.isDirectory ? 'link to a folder, not followed' : st.isSpecial ? 'link to a device, pipe or socket' : undefined),
             () => 'broken link'
           );
           if (!reason) { throw readErr; }

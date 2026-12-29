@@ -332,6 +332,37 @@ describe('SSHConnection - Actual Class', () => {
     });
   });
 
+  describe('a device, pipe or socket is refused before it is opened', () => {
+    const stats = (mode: number) => ({ mode, size: 0, mtime: 1, atime: 1, isDirectory: () => false });
+    const sftp = { stat: jest.fn(), createReadStream: jest.fn() };
+    let exec: jest.SpyInstance;
+    beforeEach(() => {
+      sftp.createReadStream.mockReset();
+      (connection as any).getSFTP = async () => sftp;
+      (connection as any)._client = {};
+      connection.state = ConnectionState.Connected;
+      exec = jest.spyOn(connection, 'exec').mockResolvedValue('text');
+    });
+
+    const reads: Array<[string, () => Promise<unknown>]> = [
+      ['readFile', () => connection.readFile('/x/zero')],
+      ['readFileChunked', () => connection.readFileChunked('/x/zero', () => undefined)],
+      ['readFileFirstLines', () => connection.readFileFirstLines('/x/zero', 5)],
+      ['readFileLastLines', () => connection.readFileLastLines('/x/zero', 5)],
+    ];
+    it.each(reads)('%s', async (_name, read) => {
+      sftp.stat.mockImplementation((_path: string, done: any) => done(undefined, stats(0o020666)));
+      await expect(read()).rejects.toThrow('/x/zero is a device, pipe or socket');
+      expect(sftp.createReadStream).not.toHaveBeenCalled();
+      expect(exec).not.toHaveBeenCalled();
+    });
+
+    it('a file that cannot be described is still read, so that the read names the problem', async () => {
+      sftp.stat.mockImplementation((_path: string, done: any) => done(new Error('Permission denied')));
+      await expect(connection.readFileFirstLines('/x/file', 5)).resolves.toBe('text');
+    });
+  });
+
   describe('chaos readFile counters (backgroundIdle invariant)', () => {
     it('counts readFile / readFileChunked / readFileTail per connection AND globally', async () => {
       const other = new SSHConnection(createMockHostConfig({ host: '10.0.0.2', port: 2299, username: 'testuser' }));

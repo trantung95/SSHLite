@@ -318,6 +318,10 @@ A quick pick with one tick for each bit; the title shows the octal mode. After s
 
 ---
 
+## Devices, Pipes And Sockets
+
+`IRemoteFile.isSpecial` marks them in a listing and in `stat()`. `SSHConnection` refuses to read one (`assertReadEnds`, and a test in the shell command of `sudoReadFile`), because `/dev/zero` never ends and opening a pipe blocks the SFTP server. The check uses `stat`, so it also covers a link. A listing uses `lstat`: a link to a device still looks like a file there.
+
 ## Preloading
 
 Background preloading of directories and files for faster navigation:

@@ -341,6 +341,7 @@ export interface SearchResultRow {
 
 /** File types in a Unix mode: pipe, character device, block device, socket. */
 const SPECIAL_FILES = new Set([0o010000, 0o020000, 0o060000, 0o140000]);
+const neverRead = (remotePath: string): string => `${remotePath} is a device, pipe or socket. Reading one may never end.`;
 
 /**
  * SSH Connection implementation using ssh2 library
@@ -1802,6 +1803,7 @@ export class SSHConnection implements ISSHConnection {
     this.chaosReadFileCount++;
     logSFTPOperation(this.host.name, 'READ', remotePath);
     this.assertNameForServer(remotePath);
+    await this.assertReadEnds(remotePath);
     const sftp = await this.getSFTP();
 
     return new Promise((resolve, reject) => {
@@ -1844,6 +1846,7 @@ export class SSHConnection implements ISSHConnection {
 
     // Get file size first for progress calculation
     const stats = await this.stat(remotePath);
+    if (stats.isSpecial) { throw new SFTPError(neverRead(remotePath)); }
     const totalSize = stats.size;
 
     return new Promise((resolve, reject) => {
@@ -1901,6 +1904,7 @@ export class SSHConnection implements ISSHConnection {
       return readLastLines(this.byteReader(remotePath), validatedLineCount);
     }
     const escapedPath = remotePath.replace(/'/g, "'\\''");
+    await this.assertReadEnds(remotePath);
     const command = `tail -n ${validatedLineCount} '${escapedPath}'`;
 
     return this.exec(command);
@@ -1926,6 +1930,7 @@ export class SSHConnection implements ISSHConnection {
       return readLineRange(this.byteReader(remotePath), 1, validatedLineCount);
     }
     const escapedPath = remotePath.replace(/'/g, "'\\''");
+    await this.assertReadEnds(remotePath);
     const command = `head -n ${validatedLineCount} '${escapedPath}'`;
 
     return this.exec(command);
@@ -1951,6 +1956,12 @@ export class SSHConnection implements ISSHConnection {
         });
       },
     };
+  }
+
+  /** Refuses a device, pipe or socket, also behind a link. Asked before the file is opened: opening a pipe already waits. */
+  private async assertReadEnds(remotePath: string): Promise<void> {
+    const file = await this.stat(remotePath).catch(() => undefined); // the read itself reports what is wrong
+    if (file?.isSpecial) { throw new SFTPError(neverRead(remotePath)); }
   }
 
   /** Windows would take another file for it, or store it under another name or nowhere, and report success. */
@@ -2463,7 +2474,8 @@ export class SSHConnection implements ISSHConnection {
    */
   async sudoReadFile(remotePath: string, password: string, runAsUser?: string, offset: number = 0): Promise<Buffer> {
     const escaped = this.escapePath(remotePath);
-    const command = offset > 0 ? `tail -c +${Math.floor(offset) + 1} '${escaped}'` : `cat '${escaped}'`;
+    const command = offset > 0 ? `tail -c +${Math.floor(offset) + 1} '${escaped}'`
+      : `if [ -e '${escaped}' ] && [ ! -f '${escaped}' ] && [ ! -d '${escaped}' ]; then echo '${this.escapePath(neverRead(remotePath))}' >&2; exit 1; fi; cat '${escaped}'`;
     const result = await this._sudoExecRaw(command, password, undefined, { runAsUser });
     this.checkSudoResult(result, 'Sudo read');
     return result.stdout;
@@ -2754,6 +2766,7 @@ export class SSHConnection implements ISSHConnection {
           name,
           path: remotePath,
           isDirectory: stats.isDirectory(),
+          ...(SPECIAL_FILES.has(stats.mode & 0o170000) && { isSpecial: true }),
           size: stats.size,
           modifiedTime: stats.mtime * 1000,
           accessTime: stats.atime * 1000,

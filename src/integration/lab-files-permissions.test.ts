@@ -129,6 +129,15 @@ describe('a server of its own', () => {
     connection.disableSudoMode();
   });
 
+  it('a read with sudo refuses a device and a pipe behind a link, and still names a missing file', async () => {
+    asRoot(container, 'cd /srv/www; ln -s /dev/zero zero; mkfifo pipe; ln -s pipe waits');
+    for (const n of ['zero', 'pipe', 'waits']) {
+      await expect(connection.sudoReadFile(`/srv/www/${n}`, 'testpass')).rejects.toThrow(`/srv/www/${n} is a device, pipe or socket`);
+    }
+    await expect(connection.sudoReadFile('/srv/www/none', 'testpass')).rejects.toThrow(/No such file/i);
+    expect((await connection.sudoReadFile('/srv/www/sub/a', 'testpass')).toString()).toBe('1\n');
+  });
+
   it('set group that the server drops without an error is reported', async () => {
     asRoot(container, 'echo 1 > /srv/g; chown testuser:admin /srv/g; chmod 755 /srv/g');
     tick((ticked) => [...ticked, 'Set group']);
