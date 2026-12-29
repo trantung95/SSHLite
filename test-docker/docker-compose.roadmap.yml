@@ -52,7 +52,7 @@ services:
     networks: [front, inner-a]
   ftp:
     build: { context: ./roadmap, dockerfile: Dockerfile.ftp }
-    restart: on-failure # vsftpd of Alpine crashed once under many connections
+    init: true # as process 1, vsftpd crashes on the first child that is not its own
     ports: ["127.0.0.1:23030:21", "127.0.0.1:23031-23045:23031-23045"]
     networks: [front]
 
