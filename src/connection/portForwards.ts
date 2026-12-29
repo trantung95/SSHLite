@@ -11,6 +11,7 @@ import { unlinked } from '../utils/notificationText';
 import { ReverseForwards } from './reverseForwards';
 import { serveSocksClient, SocksConnect } from './socksServer';
 import { pipeTunnel } from './tunnelPipe';
+import { openOnWindows } from './windowsChannel';
 
 /** Reason code of RFC 4254: the server does not allow this channel. */
 const ADMINISTRATIVELY_PROHIBITED = 1;
@@ -29,7 +30,8 @@ export class PortForwards {
   constructor(
     private readonly client: Client,
     private readonly connectionId: string,
-    private readonly hostName: string
+    private readonly hostName: string,
+    private readonly onWindows = false
   ) {}
 
   get size(): number {
@@ -173,11 +175,14 @@ export class PortForwards {
       done(new ConnectionError('Not connected'));
       return;
     }
-    try {
-      this.client.forwardOut(sourceAddress || '127.0.0.1', sourcePort || 0, host, port, done);
-    } catch (error) {
-      done(error as Error); // ssh2 throws when the connection is just ending
-    }
+    const dial = (address: string, answer: typeof done): void => {
+      try {
+        this.client.forwardOut(sourceAddress || '127.0.0.1', sourcePort || 0, address, port, answer);
+      } catch (error) {
+        answer(error as Error); // ssh2 throws when the connection is just ending
+      }
+    };
+    if (this.onWindows) { openOnWindows(dial, host, done); } else { dial(host, done); }
   }
 
   /** Stop listening and destroy every established tunnel socket. */
