@@ -1,0 +1,37 @@
+# Import from PuTTY, WinSCP or FileZilla
+
+[All guides](../FEATURES.md) › [Connect to servers](../FEATURES.md#connect)
+
+Take over the servers that you saved in another program, instead of typing them again.
+
+![Importing sites from FileZilla](../images/guide/import-programs.gif)
+
+## Steps
+
+1. In the **Hosts** toolbar, open **Import / Export / Sync** and choose **Import from PuTTY, WinSCP or FileZilla...**.
+2. Choose the program. If its connections are found on this computer, pick them. Otherwise choose a file:
+
+   | Program | File |
+   |---|---|
+   | PuTTY | A registry export (`.reg`), or session files on Linux and macOS |
+   | WinSCP | `WinSCP.ini` |
+   | FileZilla | `sitemanager.xml`, or a file from **File › Export** |
+
+3. A page lists what was found. Untick what you do not want, then click **Import selected**.
+
+## Good to know
+
+- Passwords are not imported. You enter them when you first connect.
+- Folders become [server groups](server-groups.md). Jump hosts, tunnels and proxies are taken over as the [route](jump-host.md) of the server.
+- The page says what was left out and why, for example Telnet sessions or FTPS on its own port, which SSH Lite does not support.
+- A server that you already have keeps your version unless you choose the other one.
+- If a session runs a program to connect, the page shows the command. Import it only if you know it.
+
+## See also
+
+- [Import and export servers](import-export.md)
+- [Add a server and connect](add-server.md)
+
+---
+
+[Find another guide](../FEATURES.md) · [All commands](../COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)

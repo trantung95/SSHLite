@@ -372,7 +372,10 @@ describe('round 3: what goes wrong', () => {
       await new Promise((r) => setTimeout(r, 200));
       docker('bastion-a', `kill ${logins().filter((pid) => !others.includes(pid)).join(' ')}`);
       await settle(() => first.state === ConnectionState.Disconnected);
-      expect(await Promise.race([writing, new Promise((r) => setTimeout(() => r('open'), 70000))])).toBe('failed');
+      let limit: NodeJS.Timeout | undefined;
+      const tooLong = new Promise((r) => { limit = setTimeout(() => r('open'), 70000); });
+      expect(await Promise.race([writing, tooLong])).toBe('failed');
+      clearTimeout(limit);
       await settle(() => {
         const now = manager.getConnection(h.id);
         return !!now && now !== first && now.state === ConnectionState.Connected;
