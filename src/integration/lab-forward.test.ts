@@ -501,11 +501,16 @@ describe('100 MB', () => {
 
 describe('50 connections at the same time', () => {
   const payload = (i: number): Buffer => Buffer.alloc(200_000, i);
+  // busybox nc has a short queue: it drops clients that come at the same time, also without SSH
+  const ECHO_SERVER =
+    'use Socket; $SIG{CHLD}="IGNORE"; my $LISTEN_QUEUE=1024; socket($l,PF_INET,SOCK_STREAM,0); ' +
+    'bind($l,sockaddr_in($ARGV[0],INADDR_LOOPBACK)) or die; listen($l,$LISTEN_QUEUE); ' +
+    'while(1){ accept($c,$l) or next; if(!fork()){ close $l; open STDIN,"<&",$c; open STDOUT,">&",$c; close $c; exec "cat" } close $c }';
 
   it.each(['local', 'dynamic'] as const)('through a %s forward', async (kind) => {
     await withConnection(LAB.ubuntu, async (connection) => {
       const remote = serverPort();
-      await connection.exec(`nohup busybox nc -ll -p ${remote} -e cat >/dev/null 2>&1 &`);
+      await connection.exec(`nohup perl -e '${ECHO_SERVER}' ${remote} >/dev/null 2>&1 &`);
       try {
         await until(async () => (await listening(connection, remote)).length > 0);
         const port = await localPort();
@@ -519,7 +524,7 @@ describe('50 connections at the same time', () => {
 
         expect(answers.map((a, i) => a.equals(payload(i)))).toEqual(new Array(50).fill(true));
       } finally {
-        await connection.exec(`pkill -f 'nc -ll -p ${remote}'`);
+        await connection.exec(`pkill -f 'LISTEN_QUEUE.* ${remote}$'`);
       }
     });
   }, 120_000);
