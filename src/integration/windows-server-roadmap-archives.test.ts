@@ -245,6 +245,56 @@ describeWindowsServer('Windows server: archives', () => {
     expect(await extract('noend.tar', good.subarray(0, good.length - 1024))).toContain('the archive has no end mark. It may be incomplete');
   }, 300_000);
 
+  it('random names, sizes and cuts, other ones in each run', async () => {
+    const seed = Number(process.env.SSHLITE_TEST_SEED) || randomBytes(4).readUInt32LE(0);
+    let state = seed;
+    /** 0 to n-1 */
+    const any = (n: number): number => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return Math.floor((state / 2 ** 32) * n); };
+    const letters = [...'abcXYZ019 ._-+=,;[]{}()!#$%&\'`~^@éßñđạộ日本語Жω😀\u0301\u200f'];
+    const newNameOf = (): string => { let name = ''; do { name = Array.from({ length: 1 + any(30) }, () => letters[any(letters.length)]).join('').replace(/[. ]+$/, ''); } while (!name); return name; };
+    const sizes = [0, 1, 511, 512, 513, 1023, 1024, 65_535, 65_536, 1_048_575, 1_048_576, 1_048_577, 3_000_001];
+    try {
+      const folders = ['r'];
+      const used = new Set<string>();
+      fs.mkdirSync(l('r'));
+      const add = (): string | undefined => {
+        const at = `${folders[any(folders.length)]}/${newNameOf()}`;
+        const key = at.normalize('NFC').toLowerCase();
+        return used.has(key) || fs.existsSync(long(l(...at.split('/')))) ? undefined : (used.add(key), at);
+      };
+      for (let i = 0; i < 12; i++) { const at = add(); if (at && at.split('/').length < 7) { fs.mkdirSync(long(l(...at.split('/')))); folders.push(at); } }
+      for (let i = 0; i < 40; i++) {
+        const at = add();
+        const size = i < sizes.length ? sizes[i] : any(3000);
+        if (at) { fs.writeFileSync(long(l(...at.split('/'))), any(2) ? randomBytes(size) : Buffer.alloc(size, 'ab\n')); }
+      }
+      const sums = (at: string): string[] => Object.entries(tree(at)).map(([name, text]) => `${name} ${sha(Buffer.from(text))}`).sort();
+      // Two at the same time in one folder
+      window.showInputBox.mockImplementationOnce(async () => 'out.zip').mockImplementationOnce(async () => 'out.tar.gz');
+      const jobs = await Promise.all(['.zip', '.tar.gz'].map((format) => pack(format, `out${format}`, 'r')));
+      expect(jobs).toEqual([remote(dir), remote(dir)]);
+      const packed = gunzipSync(fs.readFileSync(l('out.tar.gz')));
+      expect(await Promise.all([extractHere(row('out.zip')), extractHere(row('out.tar.gz'))])).toEqual([remote(dir), remote(dir)]);
+      expect(warnings).toEqual([]);
+      for (const made of ['out', 'out (2)']) { expect(sums(l(made, 'r'))).toEqual(sums(l('r'))); }
+
+      const cuts = Array.from({ length: 3 }, () => any(packed.length)).sort((a, b) => a - b);
+      const parts = [0, ...cuts].map((from, i) => gzipSync(packed.subarray(from, cuts[i] ?? packed.length), { level: any(10) }));
+      const whole = Buffer.concat(parts);
+      expect(await extract('parts.tar.gz', whole)).toBe('');
+      expect(sums(l('parts', 'r'))).toEqual(sums(l('r')));
+      const before = fs.readdirSync(dir).length;
+      for (const at of [any(whole.length - 200), parts[0].length + any(20), whole.length - 1 - any(8)]) {
+        const said = await extract('cut.tar.gz', whole.subarray(0, at));
+        // Only exactly between two parts it looks like a complete file, of an archive without its end
+        expect([at, said]).toEqual([at, expect.stringMatching(/^failed: |no end mark/)]);
+        if (said.startsWith('failed')) { expect(fs.readdirSync(dir)).toHaveLength(before + 1); }
+      }
+    } catch (error) {
+      throw new Error(`SSHLITE_TEST_SEED=${seed}: ${(error as Error).message}`, { cause: error });
+    }
+  }, 300_000);
+
   it('Linux and Windows can read the archives of each other', async () => {
     const linux = await connectLab(LAB.ubuntu);
     try {
