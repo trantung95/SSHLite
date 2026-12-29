@@ -18,6 +18,8 @@ export interface GroupCommandContext {
   refresh(): void;
   /** The rows selected in the Hosts panel. */
   getSelection(): readonly unknown[];
+  /** The folder the Files panel shows for a connection. */
+  currentFolder(connectionId: string): string;
 }
 
 const FTP_LEFT_OUT = 'FTP servers cannot run commands or search';
@@ -266,7 +268,7 @@ async function runCommandOnGroup(item: unknown): Promise<void> {
   }
 }
 
-async function searchInGroup(item: unknown): Promise<void> {
+async function searchInGroup(context: GroupCommandContext, item: unknown): Promise<void> {
   const group = await chooseGroup(item, 'Search in which group?');
   if (!group) {
     return;
@@ -275,12 +277,13 @@ async function searchInGroup(item: unknown): Promise<void> {
   if (!found) {
     return;
   }
-  // Opening the panel fills its server list; then exactly the group's servers are ticked
+  // Opening the panel fills its server list; then exactly the group's servers are ticked,
+  // each at the folder the Files panel shows (what Search starts with)
   await vscode.commands.executeCommand('sshLite.showSearch');
   const panel = SearchPanel.getInstance();
   panel.clearScopes();
   for (const connection of found.connections) {
-    panel.toggleServer(connection.id, true);
+    panel.addScope(context.currentFolder(connection.id), connection);
   }
   if (found.leftOut.length > 0) {
     void vscode.window.showInformationMessage(`Not searched: ${found.leftOut.join('; ')}`);
@@ -302,7 +305,7 @@ export function registerGroupCommands(context: GroupCommandContext): vscode.Disp
     register('sshLite.renameGroup', (item) => renameGroup(context, item)),
     register('sshLite.removeGroup', (item) => removeGroup(context, item)),
     register('sshLite.runCommandOnGroup', (item) => runCommandOnGroup(item)),
-    register('sshLite.searchInGroup', (item) => searchInGroup(item)),
+    register('sshLite.searchInGroup', (item) => searchInGroup(context, item)),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('sshLite.hostGroups')) {
         context.refresh();

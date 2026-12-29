@@ -11,7 +11,7 @@ var live = new Map<string, unknown>();
 var failures = new Map<string, Error>();
 var mockDisconnect = jest.fn();
 var mockCredentials = jest.fn().mockReturnValue([]);
-var panel = { scopes: true, checked: new Set<string>() };
+var panel = { scopes: new Map<string, string>() };
 
 jest.mock('../services/HostService', () => ({
   HostService: {
@@ -46,8 +46,8 @@ jest.mock('../connection/ConnectionManager', () => ({
 jest.mock('../webviews/SearchPanel', () => ({
   SearchPanel: {
     getInstance: () => ({
-      clearScopes: () => { panel.scopes = false; panel.checked.clear(); },
-      toggleServer: (id: string, on: boolean) => { if (on) { panel.checked.add(id); } else { panel.checked.delete(id); } },
+      clearScopes: () => { panel.scopes.clear(); },
+      addScope: (path: string, connection: { id: string }) => { panel.scopes.set(connection.id, path); },
     }),
   },
 }));
@@ -88,15 +88,15 @@ describe('group commands', () => {
     listed = [host('a'), host('b'), host('c'), host('ftp', { port: 21, connectionType: 'ftp' })];
     live = new Map();
     failures = new Map();
-    panel.scopes = true;
-    panel.checked = new Set(['old']);
+    panel.scopes = new Map([['old', '/x']]);
     refresh = jest.fn();
     selection = [];
     batch = jest.fn();
     disposables = [
-      ...registerGroupCommands({ refresh, getSelection: () => selection }),
+      ...registerGroupCommands({ refresh, getSelection: () => selection, currentFolder: (id) => `/home/${id}` }),
       vscode.commands.registerCommand('sshLite.batchRun', batch),
-      vscode.commands.registerCommand('sshLite.showSearch', () => { panel.scopes = true; }),
+      // Opening Search adds the folders of all connections when nothing is selected yet
+      vscode.commands.registerCommand('sshLite.showSearch', () => { panel.scopes.set('default', '/'); }),
     ];
   });
 
@@ -274,18 +274,17 @@ describe('group commands', () => {
   describe('Search in Group', () => {
     beforeEach(all);
 
-    it('opens Search with exactly the servers of the group ticked', async () => {
+    it('opens Search with exactly the servers of the group ticked, at their current folder', async () => {
       stored.hostGroups = { 'a:22': 'Web', 'b:22': 'Web', 'ftp/ftp:21': 'Web' };
       ['a', 'b', 'c'].forEach(connected);
       await run('sshLite.searchInGroup', webRow());
-      expect([...panel.checked]).toEqual([host('a').id, host('b').id]);
-      expect(panel.scopes).toBe(false);
+      expect([...panel.scopes]).toEqual([host('a'), host('b')].map((h) => [h.id, `/home/${h.id}`]));
       expect(info().mock.calls[0][0]).toMatch(/FTP servers cannot run commands or search/);
     });
 
     it('leaves the search as it was when cancelled', async () => {
       await run('sshLite.searchInGroup', webRow());
-      expect([...panel.checked]).toEqual(['old']);
+      expect([...panel.scopes]).toEqual([['old', '/x']]);
     });
   });
 });

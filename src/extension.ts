@@ -4338,6 +4338,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ...registerGroupCommands({
       refresh: () => hostTreeProvider.refresh(),
       getSelection: () => hostTreeView?.selection ?? [],
+      currentFolder: (connectionId) => fileTreeProvider.getCurrentPath(connectionId),
     })
   );
 
