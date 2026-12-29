@@ -29,7 +29,7 @@ import {
 /**
  * Large file size threshold (100MB default)
  */
-const LARGE_FILE_THRESHOLD = 100 * 1024 * 1024;
+const DEFAULT_LARGE_FILE_THRESHOLD = 100 * 1024 * 1024;
 
 /** A file only root may read is checked less often: the server logs every use of sudo. */
 const SUDO_REFRESH_INTERVAL_MS = 10_000;
@@ -1165,7 +1165,7 @@ export class FileService {
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(localPath), showOpts);
 
     // The server may have this text after all, for example when only the record of it was lost
-    if (remoteFile.size < LARGE_FILE_THRESHOLD) {
+    if (remoteFile.size < this.getLargeFileThreshold()) {
       try {
         const content = await this.readRemoteFile(connection, remoteFile.path);
         if (!this.hasUnsavedEdit(localPath)) {
@@ -3134,8 +3134,6 @@ export class FileService {
 
           // Refresh focused file first if it belongs to this connection
           if (focusedMapping) {
-            const fileName = path.basename(focusedMapping[1].remotePath);
-            vscode.window.setStatusBarMessage(`$(sync~spin) Refreshing ${fileName}...`, 2000);
             await this.refreshSingleFile(focusedMapping[0], focusedMapping[1], true);
           }
 
@@ -3212,9 +3210,7 @@ export class FileService {
 
     const releaseLock = await this.acquireFileLock(localPath);
 
-    // Track loading state for UI indicators
-    this.filesLoading.add(mapping.remotePath);
-    this._onFileLoadingChanged.fire({ remotePath: mapping.remotePath, isLoading: true });
+    let spinner: vscode.Disposable | undefined;
 
     // With Sudo Mode on, also a file that only root may read
     const sudoAllowed = Date.now() - (this.sudoRefreshes.get(mapping) ?? 0) >= SUDO_REFRESH_INTERVAL_MS;
@@ -3248,6 +3244,13 @@ export class FileService {
       if (previousSize > 0 && previousMTime > 0 &&
           (currentSize === previousSize || currentSize === mapping.lastStatSize) && currentMTime === previousMTime) {
         return;
+      }
+
+      // Shown only from here on: most checks end above, with nothing to read
+      this.filesLoading.add(mapping.remotePath);
+      this._onFileLoadingChanged.fire({ remotePath: mapping.remotePath, isLoading: true });
+      if (isFocused) {
+        spinner = vscode.window.setStatusBarMessage(`$(sync~spin) Refreshing ${path.basename(mapping.remotePath)}...`);
       }
 
       const smartThreshold = this.getSmartRefreshThreshold();
@@ -3342,9 +3345,10 @@ export class FileService {
     } catch {
       // Ignore errors during refresh (connection might be temporarily down)
     } finally {
-      // Clear loading state
-      this.filesLoading.delete(mapping.remotePath);
-      this._onFileLoadingChanged.fire({ remotePath: mapping.remotePath, isLoading: false });
+      spinner?.dispose();
+      if (this.filesLoading.delete(mapping.remotePath)) {
+        this._onFileLoadingChanged.fire({ remotePath: mapping.remotePath, isLoading: false });
+      }
       releaseLock();
     }
   }
@@ -3418,9 +3422,9 @@ export class FileService {
     // Acquire lock to prevent concurrent operations
     const releaseLock = await this.acquireFileLock(localPath);
     let hasLocalChanges = false;
+    const spinner = vscode.window.setStatusBarMessage(`$(sync~spin) Refreshing ${path.basename(remotePath)}...`);
 
     try {
-      vscode.window.setStatusBarMessage(`$(sync~spin) Refreshing ${path.basename(remotePath)}...`, 5000);
 
       // Ensure temp directory exists
       fs.mkdirSync(path.dirname(localPath), { recursive: true });
@@ -3464,6 +3468,7 @@ export class FileService {
     } catch (error) {
       vscode.window.showErrorMessage(`Failed to refresh file: ${(error as Error).message}`);
     } finally {
+      spinner?.dispose();
       releaseLock();
       // Asked without the lock, which would block opening the file, and "Reload" reads the file again
       if (hasLocalChanges) {
@@ -3561,6 +3566,12 @@ export class FileService {
     } catch (error) {
       vscode.window.showErrorMessage(`Failed to show diff: ${(error as Error).message}`);
     }
+  }
+
+  /** From this size in bytes a file counts as large: the user is asked how to open it. */
+  private getLargeFileThreshold(): number {
+    const bytes = vscode.workspace.getConfiguration('sshLite').get<number>('largeFileSizeThreshold');
+    return typeof bytes === 'number' && bytes > 0 ? bytes : DEFAULT_LARGE_FILE_THRESHOLD;
   }
 
   /**
@@ -3742,10 +3753,10 @@ export class FileService {
 
     const activityService = ActivityService.getInstance();
 
-    // Check for very large files (>100MB) - use old large file handler.
+    // Check for very large files (default 100MB) - use old large file handler.
     // The large-file handler (head/tail preview, chunked download) needs a shell,
     // so FTP connections fall through to the plain readFile path below instead.
-    if (remoteFile.size >= LARGE_FILE_THRESHOLD && connection.capabilities.supportsExec) {
+    if (remoteFile.size >= this.getLargeFileThreshold() && connection.capabilities.supportsExec) {
       const activityId = activityService.startActivity(
         'download',
         connection.id,
@@ -3902,7 +3913,7 @@ export class FileService {
 
       // Download content in background with status bar indicator
       const fileSizeStr = formatFileSize(remoteFile.size);
-      vscode.window.setStatusBarMessage(`$(sync~spin) Downloading ${remoteFile.name} (${fileSizeStr})...`, 30000);
+      const spinner = vscode.window.setStatusBarMessage(`$(sync~spin) Downloading ${remoteFile.name} (${fileSizeStr})...`);
 
       // Mark download as active (store connection info so reveal-in-tree works during loading)
       this.activeDownloads.set(localPath, { connectionId: connection.id, remotePath: remoteFile.path });
@@ -3918,7 +3929,7 @@ export class FileService {
       );
 
       try {
-        const content = await this.readRemoteFile(connection, remoteFile.path);
+        const content = await this.readRemoteFile(connection, remoteFile.path).finally(() => spinner?.dispose());
         const contentStr = content.toString('utf-8');
 
         // Skip the save listener for this update (we're writing downloaded content, not user changes)
