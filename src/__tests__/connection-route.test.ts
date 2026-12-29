@@ -275,3 +275,25 @@ afterEach(() => {
   (CredentialService as any)._instance = undefined;
   (HostService as any)._instance = undefined;
 });
+
+describe('names in messages', () => {
+  const link = '[Fix](command:x)';
+
+  it.each([
+    ['an FTP server', { hosts: [box({ name: link, connectionType: 'ftp', port: 21 })] }],
+    ['a host of the SSH config file', { sshConfig: `Host ${link}\n  HostName web\n  User u\n` }],
+  ])('are no links: %s', async (_what, setup) => {
+    setupPanel(setup);
+    await run('setConnectionRoute', row(link));
+    expect(text()).toContain('[Fix] (command:x)');
+    expect(text()).not.toContain('](');
+  });
+
+  it('are no links when the route cannot be saved', async () => {
+    setupPanel({ hosts: [box({ name: link })] });
+    panel.failWrites = true;
+    await run('setConnectionRoute', row(link), 'Through a proxy', 'socks5://proxy:1080');
+    expect(text()).toContain('[Fix] (command:x)');
+    expect(text()).not.toContain('](');
+  });
+});

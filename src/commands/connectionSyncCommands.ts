@@ -11,6 +11,7 @@ import { CredentialService } from '../services/CredentialService';
 import { ConnectionImportPanel, ImportSide, ImportDiffRow } from '../webviews/ConnectionImportPanel';
 import { buildHostId, describeRoute, HostIdParts, parseHostId, routeFields } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 
 /** Stable connection id used for conflict detection and credential keying. */
 function hostId(h: HostIdParts): string {
@@ -68,6 +69,15 @@ function isValidCredential(c: unknown): boolean {
   );
 }
 
+/** The id of a row, undefined when the row holds something no id can be made of. */
+function idOf(h: Parameters<typeof hostId>[0]): string | undefined {
+  try {
+    return hostId(h);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Keep the good rows of an import file and describe each bad one. */
 function splitImport(payload: ConnectionsExport): { good: ConnectionsExport; problems: string[] } {
   const problems: string[] = [];
@@ -78,10 +88,12 @@ function splitImport(payload: ConnectionsExport): { good: ConnectionsExport; pro
     const name = isRow(h) && isText(h.name) ? ` "${h.name}"` : '';
     const label = `connection ${i + 1}${name}`;
     let problem = hostProblem(h);
+    const id = isRow(h) ? idOf(h) : undefined;
     if (!problem) {
-      const id = hostId(h);
-      const first = firstWithId.get(id);
-      if (first) {
+      const first = id === undefined ? undefined : firstWithId.get(id);
+      if (id === undefined) {
+        problem = 'has a route that cannot be read';
+      } else if (first) {
         problem = `is the same server and user as ${first}`;
       } else {
         firstWithId.set(id, label);
@@ -89,8 +101,8 @@ function splitImport(payload: ConnectionsExport): { good: ConnectionsExport; pro
     }
     if (problem) {
       problems.push(`${label} ${problem}`);
-      if (isRow(h)) {
-        badIds.add(hostId(h));
+      if (id !== undefined) {
+        badIds.add(id);
       }
     }
     return !problem;
@@ -204,7 +216,7 @@ async function importConnections(): Promise<void> {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     infoLog('connection-sync', 'import-invalid', { message });
-    vscode.window.showErrorMessage(`SSH Lite import failed: ${message}`);
+    vscode.window.showErrorMessage(unlinked(`SSH Lite import failed: ${message}`));
     return;
   }
 
@@ -273,10 +285,10 @@ async function applyImportFlow(
     const nothingLeft = payload.hosts.length === 0 && Object.keys(payload.credentials).length === 0;
     const shown = problems.slice(0, 10).join('; ') + (problems.length > 10 ? `; and ${problems.length - 10} more` : '');
     if (nothingLeft) {
-      vscode.window.showErrorMessage(`SSH Lite imported nothing from ${sourceLabel}: ${shown}.`);
+      vscode.window.showErrorMessage(unlinked(`SSH Lite imported nothing from ${sourceLabel}: ${shown}.`));
       return false;
     }
-    vscode.window.showWarningMessage(`SSH Lite skipped part of ${sourceLabel}: ${shown}. The rest can be imported.`);
+    vscode.window.showWarningMessage(unlinked(`SSH Lite skipped part of ${sourceLabel}: ${shown}. The rest can be imported.`));
   }
 
   const existing = existingSides();
@@ -470,7 +482,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'import-error', { message });
-        vscode.window.showErrorMessage(`SSH Lite import failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`SSH Lite import failed: ${message}`));
       }
     }),
     vscode.commands.registerCommand('sshLite.connectGoogleDrive', async () => {

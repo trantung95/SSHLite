@@ -232,6 +232,35 @@ describe('Rename Host and Set Tab Label', () => {
     expect(servers()[0].label).toBe('Zulu');
   });
 
+  it('asks before it renames a server that others name as their jump host', async () => {
+    const other = (name: string, proxyJump: string) => root({ name, host: name.toLowerCase(), proxyJump });
+    setupPanel({
+      hosts: [
+        root({ name: 'Gate', host: 'gate' }),
+        other('One', 'Gate'),
+        other('Two', 'me@Gate:2200,far'),
+        other('Three', 'gate'), // the address, not the name
+      ],
+    });
+    const gate = () => servers().find((s) => s.primaryHost.host === 'gate');
+
+    await run('renameHost', gate(), 'Door', undefined);
+    expect(panel.asked.at(-1)).toContain('"One", "Two" go through "Gate"');
+    expect(panel.asked.at(-1)).toContain('set again');
+    expect(saved().map((h) => h.name)).toContain('Gate');
+
+    await run('renameHost', gate(), 'Door', 'Rename');
+    expect(saved().map((h) => h.name)).toContain('Door');
+  });
+
+  it('does not ask when the name stays or nobody uses it', async () => {
+    setupPanel({ hosts: [root(), root({ name: 'One', host: 'one', proxyJump: 'Box' })] });
+    await run('renameHost', servers().find((s) => s.primaryHost.name === 'Box'), 'Box');
+    await run('renameHost', servers().find((s) => s.primaryHost.name === 'One'), 'Uno');
+    expect(text()).not.toContain('warning:');
+    expect(saved().map((h) => h.name)).toEqual(['Box', 'Uno']);
+  });
+
   it('gives an open connection the new name at once: Remote Files shows it', async () => {
     setupPanel({ hosts: [root()] });
     const connection = connect(ID);

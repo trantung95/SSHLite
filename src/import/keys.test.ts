@@ -62,3 +62,28 @@ describe('key files of imported connections', () => {
     ]);
   });
 });
+
+// Sync code cannot be interrupted by a test timeout, so the time itself is checked
+describe('very many entries', () => {
+  it('collects many different warnings fast', () => {
+    const findings = new Findings();
+    const start = Date.now();
+    for (let i = 0; i < 100000; i++) {
+      findings.warn(`warning ${i}`);
+    }
+    findings.warn('warning 0');
+    expect(findings.warnings).toHaveLength(100000);
+    expect(Date.now() - start).toBeLessThan(3000);
+  });
+
+  it('checks a key file that very many connections use fast', async () => {
+    const findings = new Findings();
+    for (let i = 0; i < 100000; i++) {
+      findings.connections.push({ name: 'n', host: 'h', port: 22, username: 'u', privateKeyPath: '/not/there' });
+    }
+    const start = Date.now();
+    await checkKeys(findings);
+    expect(findings.warnings).toHaveLength(1);
+    expect(Date.now() - start).toBeLessThan(3000);
+  }, 60000);
+});

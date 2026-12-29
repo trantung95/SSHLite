@@ -84,8 +84,19 @@ describe('FileZilla sites', () => {
   it('reads a very large file and a very deep folder tree', () => {
     const many = Array.from({ length: 20000 }, (_, i) => server({ Host: `h${i}`, Protocol: 1, User: 'u', Name: `s${i}` })).join('');
     expect(read(file(many)).connections).toHaveLength(20000);
+  });
+
+  it('keeps the connections of a very deep folder tree, with a shortened group name, and says so', () => {
     const deep = '<Folder>f'.repeat(20000) + server({ Host: 'h', Protocol: 1, User: 'u' }) + '</Folder>'.repeat(20000);
-    expect(read(file(deep)).connections).toHaveLength(1);
+    const found = read(file(deep));
+    expect(found.connections).toHaveLength(1);
+    expect(found.connections[0].group).toBe(Array(50).fill('f').join('/'));
+    expect(found.warnings).toEqual(['Folders are nested more than 50 deep: the deeper folder names are not part of the group name.']);
+  });
+
+  it('keeps entity names it does not know as they are written', () => {
+    const found = read(file(server({ Host: 'h', Protocol: 1, User: 'u', Name: 'a &constructor; &toString; &amp; b' })));
+    expect(found.connections[0].name).toBe('a &constructor; &toString; & b');
   });
 });
 

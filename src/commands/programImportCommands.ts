@@ -20,6 +20,7 @@ import { buildHostId } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
 import { ConnectionImportPanel, ImportDiffRow } from '../webviews/ConnectionImportPanel';
 import { addressOf, existingSides, routeSides } from './connectionSyncCommands';
+import { unlinked } from '../utils/notificationText';
 
 /** Where to look on this computer; tests give their own. */
 export interface ProgramPlaces {
@@ -81,7 +82,7 @@ async function registrySource(
       : [];
   } catch (error) {
     infoLog('program-import', 'registry-failed', { error: (error as Error).message });
-    void vscode.window.showWarningMessage(`SSH Lite: ${(error as Error).message} You can choose a file instead.`);
+    void vscode.window.showWarningMessage(unlinked(`SSH Lite: ${(error as Error).message} You can choose a file instead.`));
     return [];
   }
 }
@@ -226,7 +227,7 @@ async function review(program: string, source: string, findings: Findings): Prom
   if (findings.connections.length === 0) {
     const more = leftOut.length > 10 ? `; and ${leftOut.length - 10} more` : '';
     const why = leftOut.length ? ` Left out: ${leftOut.slice(0, 10).join('; ')}${more}.` : '';
-    vscode.window.showErrorMessage(`SSH Lite: no connection could be imported from ${source}.${why}`);
+    vscode.window.showErrorMessage(unlinked(`SSH Lite: no connection could be imported from ${source}.${why}`));
     return;
   }
 
@@ -323,7 +324,7 @@ export function registerProgramImportCommands(places: ProgramPlaces = thisComput
       } catch (error) {
         const message = (error as Error).message;
         infoLog('program-import', 'failed', { program: program.label, error: message });
-        vscode.window.showErrorMessage(`SSH Lite import from ${program.label} failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`SSH Lite import from ${program.label} failed: ${message}`));
       }
     }),
   ];

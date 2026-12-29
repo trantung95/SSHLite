@@ -133,13 +133,13 @@ describe('hostGroups', () => {
       { host: 'h2', port: 22 },
       { host: 'h3', group: '  ' },
       { host: 'h4', connectionType: 'ftp', group: 'Files' },
-    ]);
+    ], []);
     expect(stored.hostGroups).toEqual({ 'h1:22': 'Imported', 'h2:22': 'Prod', 'ftp/h4:21': 'Files' });
   });
 
   it('writes nothing when nothing changes', async () => {
     await forgetHostGroups([host()], []);
-    await importHostGroups([{ host: 'h1' }]);
+    await importHostGroups([{ host: 'h1' }], []);
     expect(stored.hostGroups).toBeUndefined();
   });
 

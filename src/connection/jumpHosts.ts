@@ -28,14 +28,38 @@ export function parseJumpHost(text: string): { username?: string; host: string; 
 }
 
 /** The host in the list, or in the SSH config file, that has this name. */
-function hostNamed(name: string, wanted: { username?: string; targetUser: string }): IHostConfig | undefined {
-  const listed = HostService.getInstance().getAllHosts().filter((h) => h.name === name && getConnectionType(h) === 'ssh');
+function hostNamed(
+  name: string,
+  wanted: { username?: string; targetUser: string },
+  all = HostService.getInstance().getAllHosts()
+): IHostConfig | undefined {
+  const listed = all.filter((h) => h.name === name && getConnectionType(h) === 'ssh');
   const accounts = listed.filter((h) => !isEndpointHost(h));
   const account = accounts.find((h) => h.username === (wanted.username ?? wanted.targetUser)) ?? accounts[0];
   if (account || !listed[0]) {
     return account;
   }
   return { ...listed[0], isEndpoint: undefined, username: wanted.username ?? wanted.targetUser };
+}
+
+/** Names of the other servers that reach one of these accounts as a jump host by its name. */
+export function serversJumpingThrough(accounts: ReadonlySet<string>): string[] {
+  const all = HostService.getInstance().getAllHosts();
+  const named = (hop: string, targetUser: string): IHostConfig | undefined => {
+    const whole = hostNamed(hop, { targetUser }, all);
+    if (whole) {
+      return whole;
+    }
+    try {
+      const { host, username } = parseJumpHost(hop);
+      return hostNamed(host, { username, targetUser }, all);
+    } catch {
+      return undefined; // not a jump host at all: connecting says so
+    }
+  };
+  const through = all.filter((h) => !accounts.has(h.id) && getConnectionType(h) === 'ssh' &&
+    (routeFields(h).proxyJump ?? '').split(',').some((hop) => accounts.has(named(hop.trim(), h.username)?.id ?? '')));
+  return [...new Set(through.map((h) => h.name))];
 }
 
 function resolveOne(text: string, before: string, target: IHostConfig): IHostConfig {
