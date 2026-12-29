@@ -10,6 +10,7 @@ import { utils } from 'ssh2';
 import { startTestServer, stopTestServers, useMemory } from '../__mocks__/testSshServer';
 import { newKeyPair } from '../__mocks__/testHelpers';
 import { window } from '../__mocks__/vscode';
+import { setDiagOutputChannel } from '../utils/diagnosticLog';
 import { checkKnownHosts, knownHostsPath } from './knownHostsFile';
 import { SSHConnection } from './SSHConnection';
 
@@ -135,8 +136,36 @@ describe('connecting', () => {
     const { port } = await startTestServer({ hostKeys: [ed.private] });
     given(`[127.0.0.1]:${port} ${text(ecdsa)}`);
     await connect(port);
-    expect(window.showInformationMessage.mock.calls[0][0]).toContain("The authenticity of host '127.0.0.1' can't be established");
+    const question = window.showInformationMessage.mock.calls[0][0];
+    expect(question).toContain("The authenticity of host '127.0.0.1' can't be established");
+    expect(question).toContain(`Your known_hosts file knows this server by another key (ecdsa-sha2-nistp256 SHA256:${fingerprint(ecdsa)}).`);
     expect(window.showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  it('says nothing about the file when the server is not in it', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private] });
+    given(`other ${text(ecdsa)}`);
+    await connect(port);
+    expect(window.showInformationMessage.mock.calls[0][0]).not.toContain('known_hosts');
+  });
+
+  it('says in the question that the file could not be read', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private] });
+    fs.mkdirSync(knownHostsPath(), { recursive: true });
+    await connect(port);
+    expect(window.showInformationMessage.mock.calls[0][0]).toMatch(/Your known_hosts file could not be read, so this server was not looked up in it \(EISDIR.*\)\./);
+    expect(stored(port)).toBe(fingerprint(ed));
+  });
+
+  it('connects without a question when the file cannot be read but the key is stored', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private] });
+    memory.state.set('sshLite.knownHosts', { [`127.0.0.1:${port}`]: fingerprint(ed) });
+    fs.mkdirSync(knownHostsPath(), { recursive: true });
+    const lines: string[] = [];
+    setDiagOutputChannel({ appendLine: (line: string) => lines.push(line) } as any);
+    await connect(port);
+    expect(questions()).toBe(0);
+    expect(lines.join('\n')).toMatch(/known-hosts.*read-failed.*EISDIR/);
   });
 
   it('refuses a revoked key without a question, also when it is stored', async () => {

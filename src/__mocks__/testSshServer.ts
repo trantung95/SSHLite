@@ -54,13 +54,15 @@ export async function startTestServer(o: TestServerOptions = {}): Promise<TestSe
       if (target === 'silent') { return; }
       if (typeof target !== 'number') {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const { _protocol, _chanMgr } = client as any;
-        if (target === 'unreachable') {
-          _protocol.channelOpenFail((info as unknown as { sender?: number }).sender ?? 0, 2, 'Connection refused');
-          void _chanMgr;
-        } else {
-          reject();
+        const protocol = (client as any)._protocol;
+        if (target === 'unreachable') { // ssh2 always refuses with reason 1
+          const { channelOpenFail } = protocol;
+          protocol.channelOpenFail = (channel: number) => {
+            protocol.channelOpenFail = channelOpenFail;
+            protocol.channelOpenFail(channel, 2, 'Connection refused');
+          };
         }
+        reject();
         return;
       }
       const socket = net.connect(target, '127.0.0.1', () => {

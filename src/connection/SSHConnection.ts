@@ -165,10 +165,20 @@ async function verifyHostKey(
     return false;
   }
 
+  const notes: string[] = [];
+  if (listed.kind === 'unknown' && listed.others.length > 0) {
+    const others = listed.others.map((o) => `${o.type} SHA256:${getHostKeyFingerprint(o.key)}`);
+    notes.push(`Your known_hosts file knows this server by another key (${others.join(', ')}).`);
+  }
+  if (listed.kind === 'unknown' && listed.unreadable) {
+    notes.push(`Your known_hosts file could not be read, so this server was not looked up in it (${listed.unreadable}).`);
+  }
+
   // New host - ask user to verify
   const choice = await vscode.window.showInformationMessage(
     `The authenticity of host '${host}' can't be established.\n\n` +
     `Fingerprint: SHA256:${fingerprint}\n\n` +
+    notes.map((note) => `${note}\n\n`).join('') +
     `Are you sure you want to continue connecting?`,
     { modal: true },
     'Yes, Connect',

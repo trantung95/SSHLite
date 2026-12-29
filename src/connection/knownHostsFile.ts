@@ -20,8 +20,8 @@ export type KnownHostsResult =
   | { kind: 'revoked'; line: number }
   /** Another key of the same type is listed. */
   | { kind: 'changed'; listed: Buffer }
-  /** Nothing about this server, or only keys of other types. */
-  | { kind: 'unknown' };
+  /** No key of this type is listed: `others` has the keys of other types, `unreadable` why the file could not be read. */
+  | { kind: 'unknown'; others: { type: string; key: Buffer }[]; unreadable?: string };
 
 /** ssh2's default order. An RSA key signs with any of the last three. */
 const HOST_KEY_ALGORITHMS = [
@@ -65,15 +65,17 @@ function isFor(hosts: string, name: string): boolean {
 }
 
 /** The keys listed for a server. The file is only read, never written. */
-function keysFor(host: string, port: number): KnownKey[] {
+function keysFor(host: string, port: number): { keys: KnownKey[]; unreadable?: string } {
   let content: string;
   try {
     content = fs.readFileSync(knownHostsPath(), 'utf-8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      infoLog('known-hosts', 'read-failed', { message: (error as Error).message });
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { keys: [] };
     }
-    return [];
+    const { message } = error as Error;
+    infoLog('known-hosts', 'read-failed', { message });
+    return { keys: [], unreadable: message };
   }
   const name = (port === 22 ? host : `[${host}]:${port}`).toLowerCase();
   const keys: KnownKey[] = [];
@@ -91,12 +93,12 @@ function keysFor(host: string, port: number): KnownKey[] {
       keys.push({ revoked: !!marker, type, blob, line: index + 1 });
     }
   });
-  return keys;
+  return { keys };
 }
 
 /** What `~/.ssh/known_hosts` says about the key a server showed. */
 export function checkKnownHosts(host: string, port: number, key: Buffer): KnownHostsResult {
-  const keys = keysFor(host, port);
+  const { keys, unreadable } = keysFor(host, port);
   const revoked = keys.find((k) => k.revoked && k.blob.equals(key));
   if (revoked) {
     return { kind: 'revoked', line: revoked.line };
@@ -107,7 +109,11 @@ export function checkKnownHosts(host: string, port: number, key: Buffer): KnownH
   }
   const type = keyType(key);
   const other = listed.find((k) => k.type === type);
-  return other ? { kind: 'changed', listed: other.blob } : { kind: 'unknown' };
+  if (other) {
+    return { kind: 'changed', listed: other.blob };
+  }
+  const others = listed.map((k) => ({ type: k.type, key: k.blob }));
+  return { kind: 'unknown', others, ...(unreadable ? { unreadable } : {}) };
 }
 
 /**
@@ -116,7 +122,7 @@ export function checkKnownHosts(host: string, port: number, key: Buffer): KnownH
  * a name that the Node.js version in use does not support.
  */
 export function preferListedKeys(host: string, port: number): ConnectConfig['algorithms'] {
-  const types = new Set(keysFor(host, port).filter((k) => !k.revoked).map((k) => k.type));
+  const types = new Set(keysFor(host, port).keys.filter((k) => !k.revoked).map((k) => k.type));
   const isListed = (algorithm: string): boolean => types.has(algorithm.startsWith('rsa-') ? 'ssh-rsa' : algorithm);
   const others = HOST_KEY_ALGORITHMS.filter((a) => !isListed(a));
   if (others.length === HOST_KEY_ALGORITHMS.length || others.length === 0) {
