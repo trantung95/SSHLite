@@ -2,24 +2,33 @@
 
 [All guides](../FEATURES.md) › [Browse and edit files](../FEATURES.md#browse-and-edit-files)
 
-Move files between your computer and a server.
+Move files and whole folders between your computer and a server.
 
-![Uploading a file into a folder and downloading it again](../images/guide/upload-download.gif)
+![Uploading several files into a folder and downloading one again](../images/guide/upload-download.gif)
 
-## Steps
+## Upload
 
-1. To upload, right-click a folder in **Remote Files**, choose **Upload File** and pick a file.
-2. To download, right-click a file or folder, choose **Download File** and pick where to save it.
+1. Drag files or folders from your computer, or from the **Explorer** of VS Code, onto a folder or a server in **Remote Files**.
+2. Or right-click a folder, choose **Upload Files...** or **Upload Folders...**, and pick one or more.
+3. If some of them exist on the server, choose **Overwrite All** or **Skip Existing**.
+
+## Download
+
+Right-click a file or folder, choose **Download File** and pick where to save it.
 
 ## Good to know
 
-- A file with the same name on the server is replaced without a question.
-- **Upload File** takes one file at a time.
+- Overwriting replaces the files on the server and cannot be undone. No backup is made.
+- A file appears under its name only when it is complete. If you cancel or the connection is lost, the old file is still there.
+- When some files fail, the message says how many. **Show List** names each one with the reason.
+- A file that is replaced keeps its permissions. If the server does not allow that, SSH Lite tells you.
+- With [Sudo Mode](edit-as-root.md) you can upload to folders that only root may write.
 
 ## See also
 
 - [Copy between folders and servers](copy-between-servers.md)
-- [Activity and audit log](activity-log.md)
+- [Change permissions](permissions.md)
+- [Compress and extract](archives.md)
 
 ---
 

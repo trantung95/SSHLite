@@ -1,0 +1,37 @@
+# Compress and extract
+
+[All guides](../FEATURES.md) › [Browse and edit files](../FEATURES.md#browse-and-edit-files)
+
+Pack or unpack files on the server itself. Nothing is downloaded.
+
+![Compressing a folder and extracting it again](../images/guide/archives.gif)
+
+## Compress
+
+1. Right-click a file or folder in **Remote Files** and choose **Compress...**. Several items of one folder can be selected.
+2. Choose `.tar.gz` or `.zip`. If the server has only one of them, there is no question.
+3. Enter the name of the archive.
+
+## Extract
+
+Right-click the archive and choose **Extract Here**. The files go into a new folder with the name of the archive. If that name is taken, the new folder gets a number, such as `photos (2)`.
+
+## Good to know
+
+- **Extract Here** knows `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tar.xz`, `.zip` and `.gz`.
+- Nothing is overwritten, and **Cancel** leaves nothing behind.
+- If one file cannot be read, no archive is made, so that you do not trust an incomplete one.
+- It needs SSH and a server that is not Windows.
+
+## If something goes wrong
+
+- **This needs the program "unzip"** (or another name): install it on the server.
+
+## See also
+
+- [Upload and download](upload-download.md)
+- [Restore an earlier version](backups.md)
+
+---
+
+[Find another guide](../FEATURES.md) · [All commands](../COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)

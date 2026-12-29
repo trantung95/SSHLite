@@ -18,6 +18,7 @@ See the details of a file or folder.
 
 ## See also
 
+- [Change permissions](permissions.md)
 - [Create, rename, move and delete](manage-files.md)
 
 ---

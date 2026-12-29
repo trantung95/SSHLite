@@ -20,6 +20,7 @@ Filter the list, group it, and mark the servers where you must be careful.
 ## See also
 
 - [Add a server and connect](add-server.md)
+- [Group servers and use a whole group](server-groups.md)
 - [Import and export servers](import-export.md)
 
 ---

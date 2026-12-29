@@ -126,7 +126,7 @@ describe('ubuntu', () => {
     expect(ending).toBe('2000 files uploaded.');
     expect((await connection.exec(`cd ${base}/many; find . -type f | wc -l; cat 19/1999.txt; find . -name '.sshlite*' | wc -l`)).split(/\s+/))
       .toEqual(['2000', 'file', '19990', '']);
-  });
+  }, 180000); // creating the files on a busy computer takes longer than the upload
 
   it('200 MB with the same checksum, and Cancel in the middle leaves the old file', async () => {
     const data = crypto.randomBytes(200 * 1024 * 1024);

@@ -15,8 +15,10 @@ New here? Start with **[Add a server and connect](guide/add-server.md)**, then *
 | Add a server and connect | **[Add a server and connect](guide/add-server.md)** |
 | Reach a server that is behind another server | **[Go through a jump host](guide/jump-host.md)** |
 | Connect through a SOCKS5 or HTTP proxy, or a program | **[Connect through a proxy](guide/proxy.md)** |
-| Find, group or label servers in a long list | **[Organize the server list](guide/organize-servers.md)** |
+| Find or label servers in a long list | **[Organize the server list](guide/organize-servers.md)** |
+| Put servers into groups, and run a command or search on a whole group | **[Group servers and use a whole group](guide/server-groups.md)** |
 | Move my servers to another computer, or share them | **[Import and export servers](guide/import-export.md)** |
+| Take over my servers from PuTTY, WinSCP or FileZilla | **[Import from PuTTY, WinSCP or FileZilla](guide/import-programs.md)** |
 | <a id="ftp-and-ftps-servers"></a>Work with an FTP or FTPS server | **[FTP and FTPS servers](guide/ftp.md)** |
 | Edit a file that my account may not write | **[Edit files as root](guide/edit-as-root.md)** |
 
@@ -28,15 +30,18 @@ New here? Start with **[Add a server and connect](guide/add-server.md)**, then *
 |---|---|
 | Open and edit a file on a server | **[Edit files on a server](guide/edit-files.md)** |
 | Create, rename, move or delete files | **[Create, rename, move and delete](guide/manage-files.md)** |
-| Upload or download files | **[Upload and download](guide/upload-download.md)** |
+| Upload or download files and folders | **[Upload and download](guide/upload-download.md)** |
+| Pack files into an archive, or unpack one | **[Compress and extract](guide/archives.md)** |
 | Copy files from one server to another | **[Copy between folders and servers](guide/copy-between-servers.md)** |
 | <a id="filter-by-name"></a>Show only files with a certain name | **[Filter files by name](guide/filter-files.md)** |
 | Jump to a folder by its path | **[Go to a path](guide/go-to-path.md)** |
 | Keep a folder one click away | **[Pin a folder](guide/pin-folder.md)** |
 | See size, permissions and owner | **[File properties](guide/file-properties.md)** |
+| Change who may read, change or run a file | **[Change permissions](guide/permissions.md)** |
 | Compare a server file with a file on my computer | **[Compare files](guide/compare-files.md)** |
 | Undo an edit or restore an earlier version | **[Restore an earlier version](guide/backups.md)** |
 | Open a very large file or log | **[Large files](guide/large-files.md)** |
+| Watch new lines of a log | **[Follow a log](guide/follow-log.md)** |
 
 <a id="search"></a><a id="multi-server-search"></a>
 

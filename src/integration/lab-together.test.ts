@@ -12,12 +12,15 @@ import * as vscode from 'vscode';
 import { activate } from '../extension';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { SSHConnection } from '../connection/SSHConnection';
+import { FileTreeItem } from '../providers/FileTreeProvider';
 import { HostGroupTreeItem, HostTreeProvider, ServerTreeItem } from '../providers/HostTreeProvider';
 import { CredentialService } from '../services/CredentialService';
 import { HostService } from '../services/HostService';
 import { PortForwardService } from '../services/PortForwardService';
+import { localFolder, localUri, useRealFiles } from '../__mocks__/realFiles';
 import { createMockExtensionContext } from '../__mocks__/vscode';
 import { IHostConfig } from '../types';
+import { tick } from './labFiles';
 import { LAB } from './labServers';
 
 jest.mock('../services/InstallRegistry', () => ({ recordInstall: jest.fn(() => ({ reinstalled: false })) }));
@@ -34,7 +37,7 @@ const picks: string[] = [];
 let provider: HostTreeProvider;
 let context: ReturnType<typeof createMockExtensionContext>;
 
-const run = (command: string, ...args: unknown[]) => vscode.commands.executeCommand(`sshLite.${command}`, ...args);
+const run = async (command: string, ...args: unknown[]): Promise<unknown> => vscode.commands.executeCommand(`sshLite.${command}`, ...args);
 const manager = () => ConnectionManager.getInstance();
 const forwards = () => PortForwardService.getInstance();
 const listed = (name: string) => HostService.getInstance().getAllHosts().find((h) => h.name === name) as IHostConfig;
@@ -106,8 +109,7 @@ beforeAll(async () => {
       update: async (key: string, value: unknown) => { stored[`${section}.${key}`] = value; },
     }) as unknown as vscode.WorkspaceConfiguration
   );
-  (vscode.workspace.fs.stat as jest.Mock).mockImplementation(async (uri: vscode.Uri) => ({ size: fs.statSync(uri.fsPath).size }));
-  (vscode.workspace.fs.readFile as jest.Mock).mockImplementation(async (uri: vscode.Uri) => fs.readFileSync(uri.fsPath));
+  useRealFiles();
   (vscode.workspace.fs.writeFile as jest.Mock).mockImplementation(async (uri: vscode.Uri, data: Uint8Array) => fs.writeFileSync(uri.fsPath, data));
   (vscode.window.showQuickPick as jest.Mock).mockImplementation(async (items: any) => {
     const list = await items;
@@ -170,6 +172,68 @@ it('keeps files with one path on both servers apart', async () => {
   await Promise.all(['first', 'second'].map((n) => live(n).writeFile(file, Buffer.from(n))));
   expect(await Promise.all(['first', 'second'].map(async (n) => (await live(n).readFile(file)).toString()))).toEqual(['first', 'second']);
   await Promise.all(['first', 'second'].map((n) => live(n).deleteFile(file)));
+});
+
+it('uploads, changes permissions, compresses, extracts and follows a log on both servers at the same time', async () => {
+  const names = ['first', 'second'];
+  const base = `/tmp/together-files-${process.pid}`;
+  const errors = (vscode.window.showErrorMessage as jest.Mock).mock.calls;
+  const failed = errors.length;
+  const local = Object.fromEntries(names.map((n) => [n, localFolder({
+    'site/index.html': `page of ${n}`, 'site/it\'s here/a b.txt': n, 'site/empty/': '', 'site/big.bin': Buffer.alloc(3_000_000, n),
+  })]));
+  const at = (n: string, name: string, isDirectory = false): FileTreeItem => new FileTreeItem(
+    { name, path: name ? `${base}/${name}` : base, isDirectory, size: 0, modifiedTime: 0, connectionId: live(n).id }, live(n));
+  const each = <T>(work: (n: string) => Promise<T>): Promise<T[]> => Promise.all(names.map(work));
+  const sums = (folder: string) => each(async (n) => live(n).exec(`cd ${base}/${folder} && find . -type f | sort | while read -r f; do echo "$f $(cksum < "$f")"; done; find . -type d | sort`));
+  const screens: string[] = [];
+  const terminals: vscode.Pseudoterminal[] = [];
+  (vscode.window.createTerminal as jest.Mock).mockImplementation(({ pty }) => {
+    const i = terminals.push(pty) - 1;
+    screens[i] = '';
+    pty.onDidWrite((text: string) => { screens[i] += text; });
+    pty.open({ columns: 200, rows: 50 });
+    return { show: () => undefined, dispose: () => pty.close(), sendText: (line: string) => pty.handleInput(`${line}\r`) };
+  });
+  try {
+    await each((n) => live(n).mkdir(base));
+    // One after another only where the mocked question must reach the right server
+    for (const n of names) { (vscode.window.showOpenDialog as jest.Mock).mockResolvedValueOnce([localUri(path.join(local[n], 'site'))]); }
+    await each((n) => run('uploadFolder', at(n, '', true)));
+    expect(await each(async (n) => (await live(n).readFile(`${base}/site/index.html`)).toString())).toEqual(['page of first', 'page of second']);
+    const uploaded = await sums('site');
+    expect(uploaded[0]).toContain('./empty');
+    expect(uploaded[0]).not.toBe(uploaded[1]);
+
+    for (const n of names) {
+      tick((ticked) => [...ticked.filter((label) => !label.startsWith('Others')), 'Owner: run']);
+      await run('changePermissions', at(n, 'site/index.html'));
+    }
+    expect(await each(async (n) => (await live(n).getMode(`${base}/site/index.html`)) & 0o707)).toEqual([0o700, 0o700]);
+
+    // The name that is offered is taken in the list and in the question
+    const input = (vscode.window.showInputBox as jest.Mock).getMockImplementation()!;
+    (vscode.window.showInputBox as jest.Mock).mockImplementation(async (o) => /^Compress/.test(o.title ?? '') ? o.value : input(o));
+    picks.push('.tar.gz', '.tar.gz');
+    await each((n) => run('compress', at(n, 'site', true)));
+    (vscode.window.showInputBox as jest.Mock).mockImplementation(input);
+    picks.length = 0;
+    await each((n) => run('extractHere', at(n, 'site.tar.gz')));
+    expect(await sums("'site (2)/site'")).toEqual(uploaded);
+
+    await each((n) => live(n).writeFile(`${base}/app.log`, Buffer.from(`start of ${n}\n`)));
+    for (const n of names) { await run('followLog', at(n, 'app.log')); }
+    await settle(() => names.every((n, i) => screens[i]?.includes(`start of ${n}`)));
+    await each((n) => live(n).exec(`echo "more of ${n}" >> ${base}/app.log`));
+    await settle(() => names.every((n, i) => screens[i].includes(`more of ${n}`)));
+    expect(screens[0]).not.toContain('of second');
+    expect(screens[1]).not.toContain('of first');
+    expect(errors.slice(failed)).toEqual([]);
+  } finally {
+    terminals.forEach((t) => t.close());
+    await each((n) => live(n).exec(`rm -rf ${base}`));
+    Object.values(local).forEach((folder) => fs.rmSync(folder, { recursive: true, force: true }));
+  }
 });
 
 it('forwards in all three directions through a jump host, and again after a new login', async () => {

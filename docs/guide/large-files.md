@@ -7,7 +7,7 @@ Read the end of a big log without waiting for all of it.
 ## Steps
 
 1. Click the file. From 1 MB, a text file shows its last lines at once while the rest downloads.
-2. From 100 MB, choose **Download in Background**, **Preview First Lines**, **Download to Disk** or **View with tail/head**.
+2. From 100 MB (`sshLite.largeFileSizeThreshold`), choose **Download in Background**, **Preview First Lines**, **Download to Disk** or **View with tail/head**.
 
 ## Good to know
 
@@ -18,6 +18,7 @@ Read the end of a big log without waiting for all of it.
 ## See also
 
 - [Edit files on a server](edit-files.md)
+- [Follow a log](follow-log.md)
 - [Open a terminal](terminal.md)
 
 ---

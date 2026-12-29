@@ -20,6 +20,7 @@ Write your server list to a file, and load it on another computer.
 
 ## See also
 
+- [Import from PuTTY, WinSCP or FileZilla](import-programs.md)
 - [Add a server and connect](add-server.md)
 
 ---
