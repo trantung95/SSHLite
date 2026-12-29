@@ -47,6 +47,7 @@ interface IRemoteFile {
   name: string;            // File/directory name
   path: string;            // Full remote path
   isDirectory: boolean;    // Directory flag
+  isSpecial?: boolean;     // Device, pipe or socket: never read it
   size: number;            // Size in bytes
   modifiedTime: number;    // Unix timestamp (milliseconds)
   accessTime?: number;     // Last access (optional)

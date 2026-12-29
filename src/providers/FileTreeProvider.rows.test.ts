@@ -2,7 +2,7 @@
 import { createMockConnection, createMockRemoteFile } from '../__mocks__/testHelpers';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { FileService } from '../services/FileService';
-import { FileTreeItem, FileTreeProvider } from './FileTreeProvider';
+import { FileTreeItem, FileTreeProvider, FilteredFileItem } from './FileTreeProvider';
 
 const settle = async (): Promise<void> => {
   for (let i = 0; i < 5; i++) { await new Promise((r) => setImmediate(r)); }
@@ -140,13 +140,13 @@ describe('the file name filter', () => {
   it('a wildcard is part of the search on the server, so other names do not use up the limit', async () => {
     const asked: string[] = [];
     conn.searchFiles = jest.fn(async (_p: string, _t: string, options: any) => { asked.push(options.filePattern); return []; });
-    for (const text of ['*.js', 'a?-1*', 'js', '*,x', '*[1]*', 'é*']) {
+    for (const text of ['*.js', 'a?-1*', 'js', '*,x', '*[1]*', '{a}* ', 'été-*', '*/a']) {
       await provider.setFilenameFilter(text, '/home/joe', conn);
     }
     provider.setFilter('*.js');
     await provider.searchServerForFilter();
-    // Without letter case. What the search would read in another way is only filtered here
-    expect(asked).toEqual(['*.[jJ][sS]', '[aA]?-1*', undefined, undefined, undefined, undefined, '*.[jJ][sS]']);
+    // Without letter case. Characters the search would read in another way are asked for loosely, and filtered here
+    expect(asked).toEqual(['*.[jJ][sS]', '[aA]?-1*', undefined, '*?[xX]', '*?1?*', '?[aA]?*?', '*[tT]*-*', undefined, '*.[jJ][sS]']);
   });
 
   it('the filter for all servers says that the limit was reached, also when no name is left', async () => {
@@ -161,5 +161,12 @@ describe('the file name filter', () => {
     provider.setFilter('*.js');
     await provider.searchServerForFilter();
     expect(provider.getDeepFilterResults(conn.id).map((f) => f.name)).toEqual(['app.js']);
+  });
+
+  it('a row found by the filter offers no menu entry that the server cannot do', () => {
+    const ftp: any = { ...createMockConnection({ id: 'ftp:21:joe' }), capabilities: { type: 'ftp' } };
+    expect(new FilteredFileItem(file('a.zip'), ftp).contextValue).toBe('file.ftp');
+    expect(new FilteredFileItem(file('a.zip'), conn).contextValue).toBe('file.archive');
+    expect(new FilteredFileItem(file('a.txt'), conn).contextValue).toBe('file');
   });
 });

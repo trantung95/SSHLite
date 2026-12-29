@@ -339,6 +339,9 @@ export interface SearchResultRow {
   permissions?: string;
 }
 
+/** File types in a Unix mode: pipe, character device, block device, socket. */
+const SPECIAL_FILES = new Set([0o010000, 0o020000, 0o060000, 0o140000]);
+
 /**
  * SSH Connection implementation using ssh2 library
  */
@@ -1764,13 +1767,16 @@ export class SSHConnection implements ISSHConnection {
           itemPath = `${basePath}/${item.filename}`;
         }
 
+        const isSpecial = SPECIAL_FILES.has(item.attrs.mode & 0o170000);
         // Parse owner and group from longname
         const { owner, group } = this.parseOwnerGroup(item.longname);
 
         return {
           name: item.filename,
           path: itemPath,
-          isDirectory: (item.attrs.mode & 0o40000) !== 0,
+          // The number for sockets and block devices holds the bit of folders too
+          isDirectory: !isSpecial && (item.attrs.mode & 0o040000) !== 0,
+          ...(isSpecial && { isSpecial }),
           size: item.attrs.size,
           modifiedTime: item.attrs.mtime * 1000,
           accessTime: item.attrs.atime * 1000,

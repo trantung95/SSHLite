@@ -321,7 +321,8 @@ export class FilteredFileItem extends vscode.TreeItem {
     // Unique ID for VS Code to preserve expand/collapse state
     this.id = `filtered:${connection.id}:${file.path}`;
     this.resourceUri = vscode.Uri.parse(`ssh://${connection.id}${file.path}`);
-    this.contextValue = isArchive(file, connection) ? 'file.archive' : 'file'; // Same context as regular file for menus
+    // Same as a regular file for the menus
+    this.contextValue = connection.capabilities.type === 'ftp' ? 'file.ftp' : isArchive(file, connection) ? 'file.archive' : 'file';
 
     // Show parent directory in description
     const parentDir = path.posix.dirname(file.path);
@@ -2740,11 +2741,13 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
 
   /**
    * A filter with a wildcard as an include pattern, so that the limit of the server search counts whole names
-   * only. Include patterns look at letter case and give more characters a meaning: undefined for those.
+   * only. Include patterns look at letter case, give more characters a meaning, and some servers match other
+   * letters than English ones badly: "?" and "*" stand in for those, and withMatchingName() decides.
    */
   private wholeNamePattern(pattern: string): string | undefined {
-    if (!/[*?]/.test(pattern) || !/^[!-~]([ -~]*[!-~])?$/.test(pattern) || /[,{}[\]\\/]/.test(pattern)) { return undefined; }
-    return pattern.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
+    if (!/[*?]/.test(pattern) || pattern.includes('/')) { return undefined; }
+    const loose = pattern.replace(/[^ -~]+/g, '*').replace(/[,{}[\]\\]|^ | $/g, '?').replace(/\*+/g, '*');
+    return loose.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
   }
 
   /** The server search finds "*text*" in a name, also when the text has a wildcard: "*.js" finds "package.json". */

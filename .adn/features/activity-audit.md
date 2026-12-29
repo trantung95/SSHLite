@@ -177,6 +177,14 @@ interface AuditEntry {
 
 `AuditService` never passes a non-`file:` workspace URI's `fsPath` to the raw Node.js filesystem. In a Remote-SSH window that path belongs to the server, while this user interface extension runs locally; using it as a local path can abort activation before the tree providers register.
 
+### How the file is written
+
+- Every window writes to the same file, so nothing is kept in memory: reading and exporting always use the file.
+- `log()` puts the entry before the `]` at the end of the array. The rest of the file is not read or written.
+- Above 10 MB (`maxBytes`) `shrink()` replaces the changed lines of the oldest edits with a note until 5 MB are left, and drops old entries only when that is not enough.
+- A file that does not end like a list is renamed to `<name>.damaged` and a new one is started. **Clear Audit Log** deletes both.
+- `generateDiff()` skips equal lines at the start and at the end, so an added line does not mark all lines after it.
+
 ### Commands
 
 | Command | Description |

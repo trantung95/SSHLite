@@ -3337,7 +3337,12 @@ export function activate(context: vscode.ExtensionContext): void {
       );
 
       if (confirm === 'Clear') {
-        auditService.clearLogs();
+        try {
+          auditService.clearLogs();
+        } catch (error) {
+          vscode.window.showErrorMessage(`Failed to clear the audit log: ${(error as Error).message}`);
+          return;
+        }
         vscode.window.setStatusBarMessage('$(check) Audit log cleared', 3000);
       }
     }),
@@ -4452,11 +4457,14 @@ export function activate(context: vscode.ExtensionContext): void {
   }, 2000);
 
   // Stop auto-reconnect checks after 2 minutes
-  setTimeout(stopAutoReconnect, 120000);
+  const autoReconnectLimit = setTimeout(stopAutoReconnect, 120000);
 
-  // Also clear interval when extension deactivates
+  // Also clear both timers when extension deactivates
   context.subscriptions.push({
-    dispose: stopAutoReconnect,
+    dispose: () => {
+      clearTimeout(autoReconnectLimit);
+      stopAutoReconnect();
+    },
   });
 
   // Activation hardening (v0.8.11): if any safeStep recorded a failure, surface

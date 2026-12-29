@@ -283,10 +283,41 @@ describe('FileService fixes', () => {
       expect(written).toEqual([expect.stringContaining('good.txt'), expect.stringContaining('after.txt')]);
       expect(vscode.window.showWarningMessage).toHaveBeenCalledTimes(1);
       const [msg, opts] = (vscode.window.showWarningMessage as jest.Mock).mock.calls[0];
-      expect(msg).toContain('2 symbolic link(s)');
+      expect(msg).toContain('2 link(s)');
       expect(opts.detail).toContain('/r/d/dirlink (link to a folder, not followed)');
       expect(opts.detail).toContain('/r/d/dangling (broken link)');
       expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    });
+
+    it('never reads a device, pipe or socket: names it and downloads the rest', async () => {
+      mockListFiles.mockResolvedValue([{ ...entry('app.sock'), isSpecial: true }, entry('after.txt')]);
+      mockReadFile.mockResolvedValue(Buffer.from('ok'));
+
+      await service.downloadFolder(mockConnection as any, root as any);
+
+      expect(mockReadFile.mock.calls.map((c) => c[0])).toEqual(['/r/d/after.txt']);
+      const [msg, opts] = (vscode.window.showWarningMessage as jest.Mock).mock.calls[0];
+      expect(msg).toContain('1 link(s), devices, pipes or sockets');
+      expect(opts.detail).toBe('/r/d/app.sock (device, pipe or socket)');
+    });
+
+    it('says why a pipe cannot be opened or downloaded, and does not touch it', async () => {
+      const pipe = { ...entry('[a](command:x)'), isSpecial: true };
+      await service.openRemoteFile(mockConnection as any, pipe as any);
+      await service.downloadFileTo(mockConnection as any, pipe as any);
+
+      const said = (vscode.window.showWarningMessage as jest.Mock).mock.calls.map((c) => c[0]);
+      expect(said).toEqual([
+        '"[a] (command:x)" is a device, pipe or socket. It cannot be opened as a file.',
+        '"[a] (command:x)" is a device, pipe or socket. It cannot be downloaded.',
+      ]);
+      expect(mockReadFile).not.toHaveBeenCalled();
+    });
+
+    it('stops a copy to another server at a device, pipe or socket', async () => {
+      mockListFiles.mockResolvedValue([{ ...entry('app.sock'), isSpecial: true }]);
+      const other = { ...mockConnection, id: 'other', mkdir: jest.fn(async () => undefined) };
+      await expect((service as any).copyFolderCrossHost(mockConnection, '/r/d', other, '/x')).rejects.toThrow('/r/d/app.sock is a device, pipe or socket');
     });
 
     it('still aborts on a read error when stat says it is a regular file', async () => {

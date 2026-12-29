@@ -27,21 +27,26 @@ export interface AuditEntry {
   error?: string;
 }
 
+const DIFF_LEFT_OUT = '(the changed lines were removed to keep the log small)';
+const asText = (entries: AuditEntry[]): string => JSON.stringify(entries, null, 2);
+
 /**
  * Service for audit trail logging
  * Logs to both local JSON file and VS Code Output Channel
+ *
+ * The file is a JSON array that every VS Code window writes to, so it is the only list of entries:
+ * an entry is added at its end, and nothing is kept in memory.
  */
 export class AuditService {
   private static _instance: AuditService;
   private outputChannel: vscode.OutputChannel;
   private logFilePath: string;
-  private entries: AuditEntry[] = [];
-  private maxEntries: number = 1000;
+  /** Above this size the changed lines of the oldest edits go, until half of it is left. */
+  private maxBytes: number = 10 * 1024 * 1024;
 
   private constructor() {
     this.outputChannel = vscode.window.createOutputChannel('SSH Lite Audit');
     this.logFilePath = this.getLogFilePath();
-    this.loadExistingLogs();
   }
 
   /**
@@ -92,34 +97,104 @@ export class AuditService {
     return path.join(sshLitePath, 'audit.json');
   }
 
-  /**
-   * Load existing logs from file
-   */
-  private loadExistingLogs(): void {
+  /** All entries of the file. Throws when it cannot be read. */
+  private readEntries(): AuditEntry[] {
+    if (!fs.existsSync(this.logFilePath)) { return []; }
+    const text = fs.readFileSync(this.logFilePath, 'utf-8');
+    const entries = text.trim() ? JSON.parse(text) : [];
+    if (!Array.isArray(entries)) { throw new Error(`${this.logFilePath} is not an audit log`); }
+    return entries;
+  }
+
+  private entriesOrNone(): AuditEntry[] {
     try {
-      if (fs.existsSync(this.logFilePath)) {
-        const content = fs.readFileSync(this.logFilePath, 'utf-8');
-        this.entries = JSON.parse(content);
-      }
+      return this.readEntries();
     } catch (error) {
-      console.error('Failed to load audit logs:', error);
-      this.entries = [];
+      infoLog('audit-service', 'read-failed', { path: this.logFilePath, error: (error as Error).message });
+      return [];
     }
   }
 
-  /**
-   * Save logs to file
-   */
-  private saveLogs(): void {
-    try {
-      // Trim to max entries
-      if (this.entries.length > this.maxEntries) {
-        this.entries = this.entries.slice(-this.maxEntries);
-      }
+  private get damagedFilePath(): string {
+    return `${this.logFilePath}.damaged`;
+  }
 
-      fs.writeFileSync(this.logFilePath, JSON.stringify(this.entries, null, 2));
+  /** A file that is no list any more, for example after a power failure, is kept beside the new one. */
+  private setDamagedFileAside(): void {
+    infoLog('audit-service', 'damaged-file-set-aside', { path: this.damagedFilePath });
+    fs.renameSync(this.logFilePath, this.damagedFilePath);
+  }
+
+  /** Put an entry before the "]" that ends the file. */
+  private append(entry: AuditEntry): void {
+    const item = asText([entry]).slice(2); // without "[\n"
+    if (!fs.existsSync(this.logFilePath)) {
+      fs.writeFileSync(this.logFilePath, `[\n${item}`);
+      return;
+    }
+    const fd = fs.openSync(this.logFilePath, 'r+');
+    let size = 0;
+    let written = false;
+    try {
+      size = fs.fstatSync(fd).size;
+      const tail = Buffer.alloc(Math.min(size, 256));
+      fs.readSync(fd, tail, 0, tail.length, size - tail.length);
+      const end = /([[}])?\s*\]\s*$/.exec(tail.toString('latin1'));
+      const isEmpty = size <= tail.length && !tail.toString('latin1').trim();
+      if (isEmpty || end?.[1]) {
+        const at = isEmpty ? 0 : size - tail.length + end!.index + 1;
+        const text = Buffer.from(isEmpty ? `[\n${item}` : `${end![1] === '}' ? ',' : ''}\n${item}`);
+        fs.writeSync(fd, text, 0, text.length, at);
+        size = at + text.length;
+        fs.ftruncateSync(fd, size);
+        written = true;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (!written) {
+      this.setDamagedFileAside();
+      fs.writeFileSync(this.logFilePath, `[\n${item}`);
+    } else if (size > this.maxBytes) {
+      this.shrink();
+    }
+  }
+
+  /** Who did what and when stays as long as possible: first the changed lines of old edits go, then old entries. */
+  private shrink(): void {
+    let entries: AuditEntry[];
+    try {
+      entries = this.readEntries();
+    } catch {
+      this.setDamagedFileAside();
+      return;
+    }
+    const goal = this.maxBytes / 2;
+    const sizeOf = (entry: AuditEntry): number => Buffer.byteLength(asText([entry]));
+    let size = entries.reduce((sum, entry) => sum + sizeOf(entry), 0);
+    const before = { entries: entries.length, size };
+    entries = entries.map((entry) => {
+      if (size <= goal || !entry.diff || entry.diff.endsWith(DIFF_LEFT_OUT)) { return entry; }
+      const small = { ...entry, diff: `${entry.diff.split('\n', 1)[0]}\n${DIFF_LEFT_OUT}` };
+      size -= sizeOf(entry) - sizeOf(small);
+      return small;
+    });
+    let first = 0;
+    while (size > goal && first < entries.length - 1) { size -= sizeOf(entries[first++]); }
+    this.replaceFile(entries.slice(first));
+    infoLog('audit-service', 'shrunk', { before, after: { entries: entries.length - first, size } });
+  }
+
+  /** Never leaves half a file. The log may be a link to a file elsewhere. */
+  private replaceFile(entries: AuditEntry[]): void {
+    const target = fs.realpathSync(this.logFilePath);
+    const temporary = `${target}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(temporary, asText(entries), { mode: fs.statSync(target).mode & 0o777 });
+      fs.renameSync(temporary, target);
     } catch (error) {
-      console.error('Failed to save audit logs:', error);
+      fs.rmSync(temporary, { force: true });
+      throw error;
     }
   }
 
@@ -130,17 +205,23 @@ export class AuditService {
     const oldLines = oldContent.split('\n');
     const newLines = newContent.split('\n');
 
+    // The same lines at the start and at the end are no change, also when lines were added between them
+    let start = 0;
+    while (start < Math.min(oldLines.length, newLines.length) && oldLines[start] === newLines[start]) { start++; }
+    let oldEnd = oldLines.length;
+    let newEnd = newLines.length;
+    while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) { oldEnd--; newEnd--; }
+
     const diff: string[] = [];
-    const maxLines = Math.max(oldLines.length, newLines.length);
 
     // Simple line-by-line diff
     let addedLines = 0;
     let removedLines = 0;
     let changedLines = 0;
 
-    for (let i = 0; i < maxLines; i++) {
-      const oldLine = oldLines[i];
-      const newLine = newLines[i];
+    for (let i = start; i < Math.max(oldEnd, newEnd); i++) {
+      const oldLine = i < oldEnd ? oldLines[i] : undefined;
+      const newLine = i < newEnd ? newLines[i] : undefined;
 
       if (oldLine === undefined && newLine !== undefined) {
         diff.push(`+${i + 1}: ${newLine}`);
@@ -170,14 +251,14 @@ export class AuditService {
       timestamp: new Date().toISOString(),
     };
 
-    // Add to in-memory list
-    this.entries.push(fullEntry);
-
     // Log to output channel
     this.logToOutputChannel(fullEntry);
 
-    // Save to file
-    this.saveLogs();
+    try {
+      this.append(fullEntry);
+    } catch (error) {
+      infoLog('audit-service', 'write-failed', { path: this.logFilePath, error: (error as Error).message });
+    }
   }
 
   /**
@@ -261,21 +342,21 @@ export class AuditService {
    * Get recent entries
    */
   getRecentEntries(count: number = 50): AuditEntry[] {
-    return this.entries.slice(-count);
+    return this.entriesOrNone().slice(-count);
   }
 
   /**
    * Get entries for a specific file
    */
   getEntriesForFile(remotePath: string): AuditEntry[] {
-    return this.entries.filter((e) => e.remotePath === remotePath);
+    return this.entriesOrNone().filter((e) => e.remotePath === remotePath);
   }
 
   /**
    * Get entries for a specific connection
    */
   getEntriesForConnection(connectionId: string): AuditEntry[] {
-    return this.entries.filter((e) => e.connectionId === connectionId);
+    return this.entriesOrNone().filter((e) => e.connectionId === connectionId);
   }
 
   /**
@@ -294,7 +375,7 @@ export class AuditService {
     }
 
     const exportPathStr = typeof exportPath === 'string' ? exportPath : exportPath.fsPath;
-    fs.writeFileSync(exportPathStr, JSON.stringify(this.entries, null, 2));
+    fs.writeFileSync(exportPathStr, asText(this.readEntries()));
 
     return exportPathStr;
   }
@@ -303,8 +384,8 @@ export class AuditService {
    * Clear all logs
    */
   clearLogs(): void {
-    this.entries = [];
-    this.saveLogs();
+    fs.writeFileSync(this.logFilePath, asText([]));
+    fs.rmSync(this.damagedFilePath, { force: true });
     this.outputChannel.clear();
   }
 

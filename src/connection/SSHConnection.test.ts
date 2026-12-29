@@ -319,6 +319,19 @@ describe('SSHConnection - Actual Class', () => {
     });
   });
 
+  describe('mapFileList: what kind of entry it is', () => {
+    const kinds: Array<[string, number, boolean, boolean | undefined]> = [
+      ['folder', 0o040755, true, undefined], ['sticky folder', 0o041777, true, undefined],
+      ['file', 0o100644, false, undefined], ['link', 0o120777, false, undefined],
+      ['socket', 0o140777, false, true], ['block device', 0o060660, false, true],
+      ['character device', 0o020666, false, true], ['pipe', 0o010644, false, true],
+    ];
+    it.each(kinds)('%s', (name, mode, isDirectory, isSpecial) => {
+      const [entry] = (connection as any).mapFileList([{ filename: name, longname: '', attrs: { size: 0, mtime: 1, atime: 1, mode } }], '/x');
+      expect([entry.isDirectory, entry.isSpecial]).toEqual([isDirectory, isSpecial]);
+    });
+  });
+
   describe('chaos readFile counters (backgroundIdle invariant)', () => {
     it('counts readFile / readFileChunked / readFileTail per connection AND globally', async () => {
       const other = new SSHConnection(createMockHostConfig({ host: '10.0.0.2', port: 2299, username: 'testuser' }));

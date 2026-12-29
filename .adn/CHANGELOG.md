@@ -32,6 +32,10 @@ Not published yet. The version number is set at the release.
 - The filter `*.js` also showed `package.json`.
 - `sshLite.largeFileSizeThreshold` had no effect.
 - After Paste on a server row the new file was missing until Refresh.
+- Sockets and block devices looked like folders. Opening or downloading a device, pipe or socket is refused now, because reading one may never end; a folder download names those it left out.
+- **The audit log could grow to 60 MB and was written again as a whole at every action.** An entry is now added at the end, and above 10 MB the changed lines of the oldest edits are removed. An edit that adds one line no longer records the rest of the file as changed, several windows no longer overwrite each other's entries, and a damaged log is kept as `audit.json.damaged` instead of being replaced.
+- A file name filter with a wildcard and a comma, bracket or accented letter could reach its limit on names that do not match.
+- Files found by the filter on an FTP server showed menu entries that need SSH.
 
 ## v1.0.12 - Guides with recordings
 

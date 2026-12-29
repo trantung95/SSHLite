@@ -76,6 +76,8 @@ export interface IRemoteFile {
   path: string;
   /** Whether this is a directory */
   isDirectory: boolean;
+  /** A device, pipe or socket: reading one may never end */
+  isSpecial?: boolean;
   /** File size in bytes */
   size: number;
   /** Last modified timestamp (Unix ms) */

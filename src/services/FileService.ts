@@ -19,6 +19,7 @@ import { formatFileSize, normalizeLocalPath } from '../utils/helpers';
 import { isLikelyBinary, isImageFile, DEFAULT_PROGRESSIVE_CONFIG } from '../types/progressive';
 import { registerTabLabel, buildLocalTempPath, buildAuxTempFileName } from '../utils/connectionPrefix';
 import { infoLog, diagLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 import { assertCapability, hasCapability } from '../utils/capabilityGuard';
 import { quoteForAnyShell } from '../utils/remoteShell';
 import { isWindowsServer, normalizeTypedPath, windowsNameProblem, windowsPathProblem, withServerCase } from '../utils/windowsServer';
@@ -3716,6 +3717,11 @@ export class FileService {
     remoteFile: IRemoteFile,
     options?: { preserveFocus?: boolean }
   ): Promise<void> {
+    if (remoteFile.isSpecial) {
+      vscode.window.showWarningMessage(`"${unlinked(remoteFile.name)}" is a device, pipe or socket. It cannot be opened as a file.`);
+      return;
+    }
+
     // Register tab label for this connection (used in filename prefix)
     if (connection.host.tabLabel) {
       this.registerConnectionTabLabel(connection.id, connection.host.tabLabel);
@@ -4613,6 +4619,10 @@ export class FileService {
    * Download a file to a user-selected location
    */
   async downloadFileTo(connection: SSHConnection, remoteFile: IRemoteFile): Promise<void> {
+    if (remoteFile.isSpecial) {
+      vscode.window.showWarningMessage(`"${unlinked(remoteFile.name)}" is a device, pipe or socket. It cannot be downloaded.`);
+      return;
+    }
     const defaultUri = vscode.Uri.file(path.join(os.homedir(), remoteFile.name));
 
     const saveUri = await vscode.window.showSaveDialog({
@@ -4728,12 +4738,12 @@ export class FileService {
       );
 
       if (skipped.length > 0) {
-        // Never drop entries silently: name every symlink that was not downloaded.
+        // Never drop entries silently: name every one that was not downloaded.
         infoLog('file-service', 'download-folder/skipped', { connectionId: connection.id, remotePath: remoteFile.path, skipped: skipped.length });
         const shown = skipped.slice(0, 10).map((e) => `${e.path} (${e.reason})`).join('\n');
         const more = skipped.length > 10 ? `\n…and ${skipped.length - 10} more` : '';
         vscode.window.showWarningMessage(
-          `Downloaded folder ${remoteFile.name}, but ${skipped.length} symbolic link(s) were not downloaded.`,
+          `Downloaded folder ${remoteFile.name}, but ${skipped.length} link(s), devices, pipes or sockets were not downloaded.`,
           { modal: false, detail: shown + more }
         );
       } else {
@@ -4768,6 +4778,10 @@ export class FileService {
       if (file.isDirectory && isWindowsServer(connection) && await connection.isFolderLink(file.path)) {
         const reason = 'link to a folder, not followed';
         diagLog('file-service', 'download-folder/skip-link', { connectionId: connection.id, path: file.path, reason });
+        skipped.push({ path: file.path, reason });
+      } else if (file.isSpecial) {
+        const reason = 'device, pipe or socket';
+        diagLog('file-service', 'download-folder/skip-special', { connectionId: connection.id, path: file.path });
         skipped.push({ path: file.path, reason });
       } else if (file.isDirectory) {
         progress.report({ increment: 1, message: `Folder: ${file.name}` });
@@ -5834,6 +5848,8 @@ export class FileService {
           throw new Error(`${childSrc} is a link to a folder, which cannot be copied to another server`);
         }
         await this.copyFolderCrossHost(srcConn, childSrc, destConn, childDest, token);
+      } else if (entry.isSpecial) {
+        throw new Error(`${childSrc} is a device, pipe or socket, which cannot be copied to another server`);
       } else {
         await this.copyFileCrossHost(srcConn, childSrc, destConn, childDest, token);
       }

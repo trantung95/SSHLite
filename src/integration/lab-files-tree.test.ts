@@ -49,6 +49,43 @@ describe.each(DISTRIBUTIONS)('%s', (name) => {
     provider.clearFilter();
   });
 
+  it.each(['*é*.txt', 'Tệp*', '*[1]*', '{a}?b*', '*,c.txt', 'app.js '])('the filter "%s" finds its file among many others', async (filter) => {
+    const wanted: Record<string, string> = {
+      '*é*.txt': 'Été-été.txt', 'Tệp*': 'tệp mới', '*[1]*': 'copy[1].txt', '{a}?b*': '{A}-b', '*,c.txt': 'b,C.txt', 'app.js ': 'app.js ',
+    };
+    const path = `/home/testuser/${folder}/letters`;
+    await connection.exec(`mkdir -p ${path}/z && cd ${path} && seq 1 1100 | sed 's,$,.json,' | xargs touch`);
+    for (const file of Object.values(wanted)) { await connection.writeFile(`${path}/z/${file}`, Buffer.from('')); }
+    expect(await provider.setFilenameFilter(filter, path, connection)).toMatchObject({ count: 1, hitLimit: false });
+    provider.clearFilenameFilter();
+    provider.setCurrentPath(connection.id, path);
+    provider.setFilter(filter);
+    expect(await provider.searchServerForFilter()).toMatchObject({ count: 1, hitLimit: false });
+    expect(provider.getDeepFilterResults(connection.id).map((f) => f.name)).toEqual([wanted[filter]]);
+    provider.clearFilter();
+  });
+
+  it('a device, pipe and socket are no folders, and are never read', async () => {
+    const path = `/home/testuser/${folder}/kinds`;
+    await connection.exec(`mkdir -p ${path}/dir && cd ${path} && mkfifo pipe && ln -s dir link && echo x > file`);
+    await new Promise<void>((resolve, reject) => connection.client.openssh_forwardInStreamLocal(`${path}/socket`, (e?: Error) => (e ? reject(e) : resolve())));
+    asRoot(name === 'alpineBare' ? 'alpine-bare' : name, `mknod ${path}/disk b 7 99 && mknod ${path}/zero c 1 5`);
+    const files = await connection.listFiles(path);
+    const kinds = files.map((f: any) => `${f.name}:${f.isDirectory ? 'folder' : f.isSpecial ? 'special' : 'file'}`);
+    expect(kinds).toEqual(['dir:folder', 'disk:special', 'file:file', 'link:file', 'pipe:special', 'socket:special', 'zero:special']);
+
+    const service = FileService.getInstance() as any;
+    const at = (n: string) => files.find((f: any) => f.name === n);
+    for (const n of ['pipe', 'socket', 'disk', 'zero']) { await service.openRemoteFile(connection, at(n)); }
+    window.showOpenDialog.mockResolvedValueOnce([vscode.Uri.file(require('os').tmpdir())]);
+    await service.downloadFolder(connection, { ...at('dir'), name: `kinds-${name}`, path });
+    const [text, more] = window.showWarningMessage.mock.calls.at(-1);
+    expect(text).toContain('5 link(s), devices, pipes or sockets');
+    expect(more.detail).toContain('/socket (device, pipe or socket)');
+    await connection.deleteFile(`${path}/socket`);
+    expect((await connection.listFiles(path)).map((f: any) => f.name)).not.toContain('socket');
+  });
+
   it('a file pasted into the home folder shows at once', async () => {
     provider.setCurrentPath(connection.id, '~');
     expect(await shownFiles(provider, connection.id)).not.toContain('new-in-home.txt');
