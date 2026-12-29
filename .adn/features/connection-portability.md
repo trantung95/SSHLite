@@ -29,6 +29,7 @@ A versioned envelope produced by `ConnectionPortabilityService`:
 
 - **Every connection the user sees in the Hosts panel is exported** — both saved hosts (`sshLite.hosts`) and `~/.ssh/config` hosts, deduped by `host:port:username` via `HostService.getAllHostsForExport()` (saved entry wins on a collision). This matches `getAllHosts()`; exporting saved-only silently dropped ssh-config hosts (a 19-saved / 82-ssh-config user got an export of 19 — issue #11 follow-up).
 - `privateKeyPath` is exported **unexpanded** (`~/.ssh/...`) so the file is portable across machines/OSes: saved hosts keep their raw value; ssh-config hosts have their expanded key path collapsed back to `~`. On import every host is written to `sshLite.hosts` as `source: 'saved'`; on the same machine `getAllHosts()` dedup keeps the panel clean, and on a new machine the saved copy restores hosts whose `~/.ssh/config` isn't present.
+- **Routes** (`proxyJump`, `proxyUrl`, `proxyCommand`) are exported and imported; a proxy address never carries a password. A proxy command from a file is asked about before it runs, like any other. When a file with proxy commands is written, the message says so.
 - **No passwords or passphrases.** Secrets live only in `vscode.SecretStorage` and are never written to the file. A planted secret-bearing field is stripped by the export whitelist (`ConnectionPortabilityService.test.ts`).
 
 ## Import reconciliation

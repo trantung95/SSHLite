@@ -13,6 +13,8 @@ New here? Start with **[Add a server and connect](guide/add-server.md)**, then *
 | I want to... | Guide |
 |---|---|
 | Add a server and connect | **[Add a server and connect](guide/add-server.md)** |
+| Reach a server that is behind another server | **[Go through a jump host](guide/jump-host.md)** |
+| Connect through a SOCKS5 or HTTP proxy, or a program | **[Connect through a proxy](guide/proxy.md)** |
 | Find, group or label servers in a long list | **[Organize the server list](guide/organize-servers.md)** |
 | Move my servers to another computer, or share them | **[Import and export servers](guide/import-export.md)** |
 | <a id="ftp-and-ftps-servers"></a>Work with an FTP or FTPS server | **[FTP and FTPS servers](guide/ftp.md)** |

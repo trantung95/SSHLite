@@ -45,10 +45,12 @@ SSHConnection.connect()
     │   ├─ privateKeyPath in config? → Read key file
     │   └─ No credentials → prompt password (showInputBox)
     │
+    ├─ Route set? → prepareRoute(): log in to the jump host, proxy, or proxy command (see features/connection-management.md)
+    │
     ├─ Create ssh2 Client
     │
     ├─ Host key verification:
-    │   ├─ Check globalState for stored fingerprint
+    │   ├─ Check ~/.ssh/known_hosts and globalState for the key
     │   ├─ New host → prompt user to accept
     │   ├─ Changed fingerprint → warn user (MITM risk)
     │   └─ Store accepted fingerprint

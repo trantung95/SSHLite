@@ -44,7 +44,10 @@ connect(host) or connectWithCredential(host, credential)
 ```
 ${host}:${port}:${username}
 // Example: "192.168.1.100:22:root"
+via=${route}/${host}:${port}:${username}   // behind a jump host, proxy or proxy command
 ```
+
+The same internal address behind two jump hosts is two servers. Without the route in the id they would share saved passwords, accepted host keys, backups and open files. A direct connection keeps the id it had before routes existed. Only `buildHostId()`, `buildServerKey()` and `parseHostId()` in `src/utils/hostId.ts` may build or read an id.
 
 This ID is used as the Map key and throughout the codebase for identifying connections.
 
@@ -140,11 +143,12 @@ Detection commands:
 Uses `vscode.Memento` (globalState) to store known host fingerprints:
 
 ```
-1. On 'keyboard-interactive' / hostVerify callback:
-2. Check globalState for stored fingerprint
-3. If new host: prompt user to accept
-4. If fingerprint changed: warn user (possible MITM)
-5. Store accepted fingerprint in globalState
+1. Look the key up in ~/.ssh/known_hosts (knownHostsFile.ts, read only, never written)
+2. Marked @revoked there: refuse, no question
+3. Accepted in SSH Lite before (globalState): connect
+4. Listed in known_hosts: store in globalState and connect, no question
+5. Another key stored, or another key of the same type listed: warn (possible man in the middle)
+6. Otherwise ask, and say so when known_hosts has another type of key or could not be read
 ```
 
 **Critical**: `setGlobalState()` MUST be called in extension.ts before any connections, or host verification silently fails.
@@ -204,11 +208,43 @@ User connects
 
 After successful connect with credential, `DisconnectedConnectionInfo` stores the credential for auto-reconnect.
 
+## Routes: jump hosts, proxies and proxy commands
+
+A host has at most one of `proxyJump`, `proxyUrl` and `proxyCommand` (`IHostRoute`); `routeFields()` picks it. `prepareRoute()` in `src/connection/route.ts` gives `SSHConnection` a stream to the server, which ssh2 takes as `sock`.
+
+| File | Content |
+|---|---|
+| `src/connection/route.ts` | Picks the way, asks for proxy passwords, asks before a proxy command runs |
+| `src/connection/jumpHosts.ts` | Finds jump hosts by name or address, detects loops, shares one login per jump host |
+| `src/connection/proxyHandshake.ts` | SOCKS5 and HTTP CONNECT |
+| `src/connection/proxyCommand.ts` | Fills in `%h %p %r %n %%`, runs the program, ends its whole process tree |
+| `src/connection/routeErrors.ts` | Errors of the way, kept apart from errors of the server |
+| `src/commands/connectionRoute.ts` | The questions of Add Host and **Set Connection Route...** |
+| `src/services/sshConfigFiles.ts` | `Include`, and the raw text of `ProxyCommand` |
+
+Rules that must stay true:
+
+- A route that cannot be used fails. It never becomes a direct connection.
+- A route error says nothing about the login of the server, so it never removes a saved password of the server (`isRouteError`). A permanent one stops the reconnect (`isPermanentRouteError`).
+- A jump host given by address only gets the password saved for that jump host, never the one of a server with the same address behind another route.
+- A proxy command is approved once per command as typed. Values are put in only if they hold no character that a shell gives a meaning to, and never in the place of a program name.
+- Proxy passwords live in `CredentialService` under the name of the proxy. They are never in settings, logs or exports.
+- `Match exec` runs its command as often as before `Include` was supported. An `Include` inside such a block is not followed.
+
+Known limits:
+
+- A host of the SSH config file with a jump host or proxy command has a new id since routes exist, so its saved password is asked for once more.
+- Renaming a host breaks the routes that use its name; the error says which one.
+- **Clear Saved Credentials** keeps the password of the proxy.
+- `/etc/ssh/ssh_known_hosts` and certificate authorities (`@cert-authority`) are not used.
+- Editor tabs of two servers with the same name show the same label.
+
 ## User Actions
 
 | Action | Primitives | Notes |
 |---|---|---|
 | Connect to host | connect | |
+| Set the connection route | disconnect | Disconnects first, with a question; moves passwords, pinned folders and port forwards to the new id |
 | Disconnect | disconnect | |
 | Save credential | saveCredential | |
 | Delete credential | deleteCredential | |
