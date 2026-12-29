@@ -172,7 +172,7 @@ The `SERVER_FLAVOR` build arg (`prod-web` | `prod-api` | `prod-db`, default `pro
 
 `src/integration/macos-server-search.test.ts` runs the search against the sshd of a real Mac, with the tools of macOS and again with ripgrep and fd. No container can stand in for it: it found that Spotlight returned nothing. Start it by hand: GitHub > Actions > macOS search > Run workflow.
 
-`npm run test:windows-server` (Windows only) runs `src/integration/windows-server*.test.ts` against a real OpenSSH for Windows on 127.0.0.1: base, files, search, system tools, and `windows-server-roadmap*` for archives, uploads, Follow Log, forwards, jump host and groups. It takes about 20 minutes and is not part of `npx jest`. Several runs can go at once, each has its own port and folder; the system tools run alone, because they compare CPU use and a busy computer makes them fail. Setup, limits and what it does not cover: [`../features/windows-servers.md`](../features/windows-servers.md).
+`npm run test:windows-server` (Windows only) runs `src/integration/windows-server*.test.ts` against a real OpenSSH for Windows on 127.0.0.1: base, files, search, system tools, and `windows-server-roadmap*` for archives, uploads, Follow Log, forwards, jump host and groups. It takes about 30 minutes, one file after the other, and is not part of `npx jest`. Several runs can go at once, each has its own port and folder; the system tools run alone, because they compare CPU use and a busy computer makes them fail. Setup, limits and what it does not cover: [`../features/windows-servers.md`](../features/windows-servers.md).
 
 ## Multi-OS Tests
 

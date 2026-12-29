@@ -1103,6 +1103,6 @@ The Marketplace query API returns the `Manifest` and `Details` (README) asset of
 3. Tests that run on a copy with other ports and container names need every spelling replaced, also `srv2201` and names built from a template string. A name that was missed can reach the container of somebody else.
 4. A repair needs its own review: the one for the filter pattern found nothing on Windows, because the script there puts a `/` before the name. Every test of it used `*.js`, which hid that.
 5. `FileTreeProvider.getCurrentPath()` can return `~`. `searchFiles()` takes that for a name, so resolve it first.
-6. Run the Windows server suite with nothing else on the computer. Its limits of time and processor use fail under load.
+6. Run the Windows server suite with nothing else on the computer. Its limits of time and processor use fail under load, also under its own: seven files side by side failed four tests that pass in turn.
 7. `busybox nc -ll` is no echo server for many clients at the same time: its short queue leaves some with no data, also without SSH. Measure the helper alone before blaming the tunnel.
 8. On Windows, a program can listen on a port of `127.0.0.1` that Docker already has on `0.0.0.0`. A free port is one that also does not answer.
