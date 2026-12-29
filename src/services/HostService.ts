@@ -8,6 +8,7 @@ import { expandPath, validatePort } from '../utils/helpers';
 import { pickPrivateKeyPath } from '../utils/keyFilePicker';
 import { buildHostId, isEndpointHost, routeFields } from '../utils/hostId';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { withGroups } from './hostGroups';
 import { hostNames, proxyCommandText, readSSHConfigTree, type SSHSettings } from './sshConfigFiles';
 
 /**
@@ -146,7 +147,7 @@ export class HostService {
       hostMap.set(host.id, host);
     }
 
-    return Array.from(hostMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+    return withGroups(Array.from(hostMap.values()).sort((a, b) => a.name.localeCompare(b.name)));
   }
 
   /**

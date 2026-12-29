@@ -22,6 +22,12 @@ For steps with recordings, see the [guides](FEATURES.md).
 |---------|-----|-----------|-------|
 | Export Connections... | `sshLite.exportConnections` | — | Command Palette only |
 | Import Connections... | `sshLite.importConnections` | — | Command Palette only |
+| Import from PuTTY, WinSCP or FileZilla... | `sshLite.importFromProgram` | — | Command Palette only |
+| Move to Group... | `sshLite.moveToGroup` | — | Tree context menu |
+| Rename Group... | `sshLite.renameGroup` | — | Tree context menu |
+| Remove Group | `sshLite.removeGroup` | — | Tree context menu |
+| Run Command on Group... | `sshLite.runCommandOnGroup` | — | Tree context menu |
+| Search in Group... | `sshLite.searchInGroup` | — | Tree context menu |
 | Connect Google Drive (coming soon) | `sshLite.connectGoogleDrive` | — | Command Palette only |
 | Disconnect Google Drive (coming soon) | `sshLite.disconnectGoogleDrive` | — | Command Palette only |
 | Sync: Push Connections to Google Drive (coming soon) | `sshLite.syncPushToDrive` | — | Command Palette only |

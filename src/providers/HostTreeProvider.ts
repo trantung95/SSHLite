@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { HostService } from '../services/HostService';
+import { groupKey } from '../services/hostGroups';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { CredentialService, SavedCredential, PinnedFolder } from '../services/CredentialService';
 import { IHostConfig, ILastConnectionAttempt, ConnectionType } from '../types';
@@ -287,6 +288,18 @@ export class ProtocolGroupTreeItem extends vscode.TreeItem {
   }
 }
 
+/** A server group the user made. It holds whole servers, SSH and FTP. */
+export class HostGroupTreeItem extends vscode.TreeItem {
+  constructor(public readonly group: string, connected: number, total: number) {
+    super(group, vscode.TreeItemCollapsibleState.Expanded);
+
+    this.id = `hostGroup:${group}`;
+    this.contextValue = 'hostGroup';
+    this.description = `${connected} of ${total} connected`;
+    this.iconPath = new vscode.ThemeIcon('folder');
+  }
+}
+
 // Legacy exports for compatibility
 export { ServerTreeItem as HostTreeItem };
 export class CredentialTreeItem extends UserCredentialTreeItem {
@@ -300,7 +313,7 @@ export class CredentialTreeItem extends UserCredentialTreeItem {
   }
 }
 
-type TreeItemType = NoHostsTreeItem | NoMatchingHostsTreeItem | ProtocolGroupTreeItem | ServerTreeItem | UserCredentialTreeItem | AddCredentialTreeItem | PinnedFolderTreeItem;
+type TreeItemType = NoHostsTreeItem | NoMatchingHostsTreeItem | HostGroupTreeItem | ProtocolGroupTreeItem | ServerTreeItem | UserCredentialTreeItem | AddCredentialTreeItem | PinnedFolderTreeItem;
 
 /**
  * Tree data provider for SSH hosts
@@ -401,6 +414,7 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
       searchStrings.push(host.name.toLowerCase());
       searchStrings.push(host.host.toLowerCase());
       searchStrings.push((host.username ?? '').toLowerCase());
+      searchStrings.push((host.group ?? '').toLowerCase());
     }
 
     if (!hasGlobWildcards) {
@@ -444,18 +458,28 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
       if (servers.length === 0) {
         return [new NoMatchingHostsTreeItem(this.filterPattern)];
       }
+      // The user's groups come first, then the servers without one
+      const groups = this.getGroupItems(allHosts, servers);
       if (this.grouped) {
+        if (groups.length > 0 && allHosts.every((h) => h.group)) {
+          return groups;
+        }
         return [
-          new ProtocolGroupTreeItem('ssh', this.getServerItems('ssh', allHosts).length),
-          new ProtocolGroupTreeItem('ftp', this.getServerItems('ftp', allHosts).length),
+          ...groups,
+          new ProtocolGroupTreeItem('ssh', this.getUngrouped(this.getServerItems('ssh', allHosts)).length),
+          new ProtocolGroupTreeItem('ftp', this.getUngrouped(this.getServerItems('ftp', allHosts)).length),
         ];
       }
-      return servers;
+      return [...groups, ...this.getUngrouped(servers)];
+    }
+
+    if (element instanceof HostGroupTreeItem) {
+      return this.getServerItems().filter((s) => s.hosts[0].group === element.group);
     }
 
     // Protocol group level: servers of that protocol.
     if (element instanceof ProtocolGroupTreeItem) {
-      return this.getServerItems(element.protocol);
+      return this.getUngrouped(this.getServerItems(element.protocol));
     }
 
     // Server level: show user credentials
@@ -472,6 +496,28 @@ export class HostTreeProvider implements vscode.TreeDataProvider<TreeItemType> {
     }
 
     return [];
+  }
+
+  private getUngrouped(servers: ServerTreeItem[]): ServerTreeItem[] {
+    return servers.filter((s) => !s.hosts[0].group);
+  }
+
+  /** A row for each group with a server to show. The counts are those of the whole group. */
+  private getGroupItems(allHosts: IHostConfig[], shown: ServerTreeItem[]): HostGroupTreeItem[] {
+    const connectedIds = new Set(this.connectionManager.getAllConnections().map((c) => c.id));
+    const names = new Set(shown.map((s) => s.hosts[0].group).filter((g): g is string => !!g));
+    return [...names]
+      .sort((a, b) => a.localeCompare(b))
+      .map((name) => {
+        const servers = new Map<string, boolean>();
+        for (const host of allHosts) {
+          if (host.group === name) {
+            const key = groupKey(host);
+            servers.set(key, (servers.get(key) ?? false) || connectedIds.has(host.id));
+          }
+        }
+        return new HostGroupTreeItem(name, [...servers.values()].filter(Boolean).length, servers.size);
+      });
   }
 
   /**

@@ -1,5 +1,6 @@
 import { HostService } from './HostService';
 import { CredentialService, SavedCredential } from './CredentialService';
+import { groupKey, importHostGroups, readHostGroups } from './hostGroups';
 import type { IHostRoute } from '../types';
 import { infoLog } from '../utils/diagnosticLog';
 
@@ -76,7 +77,10 @@ export class ConnectionPortabilityService {
     // Export EVERY connection the user sees (saved + ~/.ssh/config), not just
     // saved hosts — see issue #11 follow-up (a 19-saved / 82-ssh-config user got
     // an export of only 19). getAllHostsForExport dedupes and keeps ~ paths.
-    const hosts = HostService.getInstance().getAllHostsForExport();
+    const groups = readHostGroups();
+    const hosts: ExportedHost[] = HostService.getInstance()
+      .getAllHostsForExport()
+      .map((h) => (groups.has(groupKey(h)) ? { ...h, group: groups.get(groupKey(h)) } : h));
     const credentials = CredentialService.getInstance().exportMetadata();
     infoLog('connection-portability', 'build-export', {
       hosts: hosts.length,
@@ -156,6 +160,7 @@ export class ConnectionPortabilityService {
     const credentialService = CredentialService.getInstance();
 
     const hosts = await hostService.importSavedHosts(payload.hosts || [], mode);
+    await importHostGroups(payload.hosts || []);
 
     const credEntries = Object.entries(payload.credentials || {});
     for (const [hostId, creds] of credEntries) {

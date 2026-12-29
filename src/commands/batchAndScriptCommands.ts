@@ -158,33 +158,51 @@ export function notUtf8Hint(connection: SSHConnection, res: { stdout: string; st
   return '[Some characters are missing: the output is not UTF-8. In cmd.exe, run it as: chcp 65001 >nul & cmd /c <command>]';
 }
 
+const hostCount = (count: number): string => count + (count === 1 ? ' host' : ' hosts');
+
+/** Wait for the hosts, with a Cancel button that stops the waiting. */
+function untilCancelled(command: string, done: Promise<unknown>): Thenable<unknown> {
+  return vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: 'Running "' + command + '"', cancellable: true },
+    (_progress, token) =>
+      Promise.race([done, new Promise<void>((stop) => token.onCancellationRequested(() => stop()))])
+  );
+}
+
 export function registerBatchAndScriptCommands(ctx: ToolsContext): vscode.Disposable[] {
   const { log, logResult, outputChannel } = ctx;
   const disposables: vscode.Disposable[] = [];
 
-  disposables.push(vscode.commands.registerCommand('sshLite.batchRun', async () => {
-    const connections = await pickMultiConnection('Pick hosts for batch command');
+  // `preselected` and `leftOut` come from "Run Command on Group"
+  disposables.push(vscode.commands.registerCommand('sshLite.batchRun', async (preselected?: SSHConnection[], leftOut: string[] = []) => {
+    const group = Array.isArray(preselected);
+    const connections = group ? preselected : await pickMultiConnection('Pick hosts for batch command');
     if (connections.length === 0) { return; }
     const command = await vscode.window.showInputBox({
-      prompt: 'Command to run on ' + connections.length + ' hosts',
+      prompt: 'Command to run on ' + hostCount(connections.length),
       ignoreFocusOut: true,
       validateInput: (v) => (v && v.trim() ? null : 'Command is required'),
     });
     if (!command) { return; }
     const hostNames = connections.map((c) => c.host.name).join(', ');
     const confirmed = await vscode.window.showWarningMessage(
-      'Run "' + command + '" on ' + connections.length + ' hosts (' + hostNames + ')?',
+      'Run "' + command + '" on ' + hostCount(connections.length) + ' (' + hostNames + ')?',
       { modal: true },
       'Run'
     );
     if (confirmed !== 'Run') { return; }
     log('batchRun', connections.length + ' hosts');
     outputChannel.appendLine('\n═══ Batch: ' + command + ' ═══');
+    if (leftOut.length > 0) {
+      outputChannel.appendLine('Not run on: ' + leftOut.join('; '));
+    }
     outputChannel.show(true);
-    await Promise.allSettled(
+    const running = new Set(connections);
+    const all = Promise.allSettled(
       connections.map(async (conn) => {
         try {
           const res = await conn.execWithExitCode(command);
+          if (!running.delete(conn)) { return; }
           if (res.code !== 0) {
             infoLog('batch-run', 'host-failed', { host: conn.host.name, code: res.code });
             outputChannel.appendLine('\n── [' + conn.host.name + '] ── FAILED (exit code ' + res.code + ')');
@@ -203,11 +221,21 @@ export function registerBatchAndScriptCommands(ctx: ToolsContext): vscode.Dispos
           const hint = notUtf8Hint(conn, res);
           if (hint) { outputChannel.appendLine(hint); }
         } catch (err) {
+          if (!running.delete(conn)) { return; }
           outputChannel.appendLine('\n── [' + conn.host.name + '] ── FAILED');
           outputChannel.appendLine((err as Error).message);
         }
       })
     );
+    if (group) {
+      await untilCancelled(command, all);
+      for (const conn of running) {
+        outputChannel.appendLine('\n── [' + conn.host.name + '] ── cancelled: no result; the command may still be running on the server');
+      }
+      running.clear(); // a late result is not printed after the end line
+    } else {
+      await all;
+    }
     outputChannel.appendLine('\n═══ Batch complete ═══');
     logResult('batchRun', true, connections.length + ' hosts');
   }));

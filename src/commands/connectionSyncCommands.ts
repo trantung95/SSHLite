@@ -9,7 +9,7 @@ import { GoogleDriveSyncService } from '../services/GoogleDriveSyncService';
 import { HostService, effectiveHostPort } from '../services/HostService';
 import { CredentialService } from '../services/CredentialService';
 import { ConnectionImportPanel, ImportSide, ImportDiffRow } from '../webviews/ConnectionImportPanel';
-import { buildHostId, HostIdParts, parseHostId } from '../utils/hostId';
+import { buildHostId, describeRoute, HostIdParts, parseHostId, routeFields } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
 
 /** Stable connection id used for conflict detection and credential keying. */
@@ -18,7 +18,7 @@ function hostId(h: HostIdParts): string {
 }
 
 /** `user@host:port`, or `host:port` for a server without accounts. */
-function addressOf(h: { host: string; port?: number; username?: string; connectionType?: 'ssh' | 'ftp' }): string {
+export function addressOf(h: { host: string; port?: number; username?: string; connectionType?: 'ssh' | 'ftp' }): string {
   return `${h.username ? `${h.username}@` : ''}${h.host}:${effectiveHostPort(h)}`;
 }
 
@@ -40,6 +40,8 @@ function hostProblem(h: unknown): string | undefined {
   if (!isRow(h)) return 'is not a connection';
   if (!isText(h.name)) return 'needs a name';
   if (!isText(h.host)) return 'needs a host';
+  // '/' starts the route in an id: such a name could pass for another connection
+  if (/[\s/\u0000-\u001f\u007f-\u009f]/.test(h.host as string)) return 'has a host name that cannot be used';
   if (!isText(h.username) && !(h.isEndpoint === true && !h.username)) return 'needs a username';
   if (h.port !== undefined && !(Number.isInteger(h.port) && (h.port as number) >= 1 && (h.port as number) <= 65535)) {
     return 'has a wrong port (it must be a number from 1 to 65535)';
@@ -70,11 +72,23 @@ function isValidCredential(c: unknown): boolean {
 function splitImport(payload: ConnectionsExport): { good: ConnectionsExport; problems: string[] } {
   const problems: string[] = [];
   const badIds = new Set<string>();
+  // Rows are chosen by id: a second entry with one id could not be chosen on its own
+  const firstWithId = new Map<string, string>();
   const hosts = payload.hosts.filter((h, i) => {
-    const problem = hostProblem(h);
+    const name = isRow(h) && isText(h.name) ? ` "${h.name}"` : '';
+    const label = `connection ${i + 1}${name}`;
+    let problem = hostProblem(h);
+    if (!problem) {
+      const id = hostId(h);
+      const first = firstWithId.get(id);
+      if (first) {
+        problem = `is the same server and user as ${first}`;
+      } else {
+        firstWithId.set(id, label);
+      }
+    }
     if (problem) {
-      const name = isRow(h) && isText(h.name) ? ` "${h.name}"` : '';
-      problems.push(`connection ${i + 1}${name} ${problem}`);
+      problems.push(`${label} ${problem}`);
       if (isRow(h)) {
         badIds.add(hostId(h));
       }
@@ -197,8 +211,19 @@ async function importConnections(): Promise<void> {
   await applyImportFlow(portability, payload, 'import', fileName);
 }
 
+/** Group and route of a connection as the review shows them; a proxy command in full. */
+export function routeSides(
+  h: HostIdParts & { group?: string; secure?: boolean }
+): Pick<ImportSide, 'group' | 'route' | 'runsProgram'> {
+  const ftp = h.connectionType === 'ftp';
+  const runsProgram = ftp ? undefined : routeFields(h).proxyCommand;
+  const direct = runsProgram ? '' : describeRoute(h);
+  const route = ftp ? (h.secure ? 'FTP with TLS' : 'Plain FTP, not encrypted') : direct;
+  return { ...(h.group ? { group: h.group } : {}), ...(route ? { route } : {}), ...(runsProgram ? { runsProgram } : {}) };
+}
+
 /** Summarize the connection a host id currently resolves to (for the diff view). */
-function existingSides(): Map<string, ImportSide> {
+export function existingSides(): Map<string, ImportSide> {
   const hostSvc = HostService.getInstance();
   const credSvc = CredentialService.getInstance();
   const map = new Map<string, ImportSide>();
@@ -208,6 +233,7 @@ function existingSides(): Map<string, ImportSide> {
       name: h.name,
       detail: addressOf(h),
       keyPath: h.privateKeyPath,
+      ...routeSides(h),
       credentialCount: creds.length,
       pinnedCount: creds.reduce((n, c) => n + (c.pinnedFolders?.length || 0), 0),
     });
@@ -230,7 +256,8 @@ function filterPayload(payload: ConnectionsExport, chosen: Set<string>): Connect
 /**
  * Apply an import. If any imported connection already exists, the import review
  * UI (a git-diff-style current-vs-importing webview) opens immediately so the
- * user can choose which to import — no intermediate prompts. With no conflicts,
+ * user can choose which to import — no intermediate prompts. It also opens when a
+ * connection brings a proxy command: a file must not add a program unseen. Else
  * the file is merged in directly. Always merge semantics (additive + update).
  * Shared by file import and Drive pull. Returns true if data was applied.
  */
@@ -253,10 +280,10 @@ async function applyImportFlow(
   }
 
   const existing = existingSides();
-  const hasConflict = payload.hosts.some((h) => existing.has(hostId(h)));
+  const needsReview = payload.hosts.some((h) => existing.has(hostId(h)) || routeSides(h).runsProgram);
 
   let toApply = payload;
-  if (hasConflict) {
+  if (needsReview) {
     const rows: ImportDiffRow[] = payload.hosts.map((h) => {
       const id = hostId(h);
       const creds = payload.credentials?.[id] || [];
@@ -266,6 +293,7 @@ async function applyImportFlow(
           name: h.name,
           detail: addressOf(h),
           keyPath: h.privateKeyPath,
+          ...routeSides(h),
           credentialCount: creds.length,
           pinnedCount: creds.reduce((n, c) => n + (c.pinnedFolders?.length || 0), 0),
         },
@@ -291,7 +319,7 @@ async function applyImportFlow(
     added: result.hosts.added,
     updated: result.hosts.updated,
     credentialHosts: result.credentialHosts,
-    reviewed: hasConflict,
+    reviewed: needsReview,
   });
   vscode.window.showInformationMessage(
     `SSH Lite: imported connections (${result.hosts.added} added, ${result.hosts.updated} updated).`
