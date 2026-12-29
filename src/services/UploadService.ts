@@ -55,6 +55,8 @@ interface Outcome {
   /** Files not reached before the end. */
   remaining: number;
   cancelled: boolean;
+  /** Files that allow more than before, with their old mode. */
+  opened: string[];
 }
 
 /**
@@ -95,7 +97,7 @@ export class UploadService {
       const toSend = overwrite ? plan.files : plan.files.filter((file) => !plan.existing.has(file.relativePath));
       const skipped = plan.files.length - toSend.length;
       if (toSend.length === 0 && plan.folders.length === 0) {
-        this.report(connection, folder, { uploaded: 0, folders: 0, skipped, failed: 0, remaining: 0, cancelled: false }, problems);
+        this.report(connection, folder, { uploaded: 0, folders: 0, skipped, failed: 0, remaining: 0, cancelled: false, opened: [] }, problems);
         return [];
       }
       return await this.send(connection, folder, plan, toSend, skipped, problems, stop);
@@ -207,7 +209,7 @@ export class UploadService {
     stop: vscode.CancellationTokenSource
   ): Promise<string[]> {
     connection = ConnectionManager.getInstance().getConnection(connection.id) ?? connection; // reconnected during the question
-    const result: Outcome = { uploaded: 0, folders: 0, skipped, failed: 0, remaining: 0, cancelled: false };
+    const result: Outcome = { uploaded: 0, folders: 0, skipped, failed: 0, remaining: 0, cancelled: false, opened: [] };
     const total = toSend.reduce((sum, file) => sum + file.size + PER_FILE, 0) || 1;
     const activities = ActivityService.getInstance();
     const what = toSend.length === 0 ? folders(plan.folders.length)
@@ -319,7 +321,9 @@ export class UploadService {
     uploaded: Set<string>
   ): Promise<void> {
     try {
-      await connection.uploadFile(remotePath, file.read, options);
+      await connection.uploadFile(remotePath, file.read, {
+        ...options, onModeNotKept: (oldMode) => result.opened.push(`${file.relativePath} (was ${oldMode})`),
+      });
       result.uploaded++;
       uploaded.add(file.relativePath);
     } catch (error) {
@@ -374,8 +378,12 @@ export class UploadService {
     ].join(', ');
     const lost = !result.cancelled && result.remaining > 0 ? 'Connection lost during the upload. ' : '';
     const summary = `${result.cancelled ? 'Upload cancelled. ' : lost}${counts}.`;
-    infoLog('upload', 'end', { connectionId: connection.id, folder, ...result, problems: problems.length });
+    infoLog('upload', 'end', { connectionId: connection.id, folder, ...result, opened: result.opened.length, problems: problems.length });
 
+    if (result.opened.length > 0) {
+      void vscode.window.showWarningMessage(
+        `${connection.host.name} could not keep the permissions of replaced files. More people may now be able to read or change: ${someNames(result.opened)}`);
+    }
     if (problems.length > 0) {
       const text = `${summary} Not uploaded: ${someNames(problems.map((p) => (problems.length === 1 ? `${p.name} (${p.reason})` : p.name)))}`;
       void Promise.resolve(vscode.window.showErrorMessage(text, ...(problems.length > 1 ? [SHOW_LIST] : []))).then(async (choice) => {

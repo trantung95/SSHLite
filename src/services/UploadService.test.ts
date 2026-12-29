@@ -235,6 +235,17 @@ describe('failures', () => {
     expect(audited).toEqual([expect.objectContaining({ remotePath: '/data/d', success: false, error: '2 of 4 files not uploaded: d/2, d/3' })]);
   });
 
+  it('says which replaced files more people can read now', async () => {
+    const local = make({ 'key': 'new' });
+    server.files.set('/data/key', 'old');
+    answer('Overwrite All');
+    const send = server.uploadFile;
+    server.uploadFile = async (p, source, options) => { await send(p, source, options); options.onModeNotKept('600'); };
+    await upload(uri(local, 'key'));
+    expect(window.showWarningMessage).toHaveBeenLastCalledWith(
+      'Box could not keep the permissions of replaced files. More people may now be able to read or change: key (was 600)');
+  });
+
   it('a folder that cannot be created: the files in it are named, the rest is uploaded', async () => {
     const local = make({ 'd/no/x/1': '', 'd/2': '' });
     server.refused.set('/data/d/no', 'Permission denied');

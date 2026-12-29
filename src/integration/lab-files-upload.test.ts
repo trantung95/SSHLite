@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { localFolder, localUri, useRealFiles } from '../__mocks__/realFiles';
+import { sudoUpload } from '../connection/sftpUpload';
 import { CredentialService } from '../services/CredentialService';
 import { UploadService } from '../services/UploadService';
 import { asRoot, connectLabFtp, removeThrowAway, throwAway } from './labFiles';
@@ -186,6 +187,23 @@ describe('a server of its own', () => {
     connection.disableSudoMode?.();
   });
 
+  it.each([['an existing', 'old'], ['a new', undefined]])('sudo mode: a link planted under the temporary name of %s file is not followed', async (_what, old) => {
+    asRoot(container, `rm -rf /srv/open; mkdir /srv/open; chmod 777 /srv/open; echo secret > /srv/victim; ${old ? 'echo old > /srv/open/a.txt; chmod 600 /srv/open/a.txt' : ''}`);
+    let planted = 0;
+    const attacked = {
+      sudoWriteFile: connection.sudoWriteFile.bind(connection),
+      sudoRename: connection.sudoRename.bind(connection),
+      sudoExec: async (command: string, password: string) => {
+        const name = /\.sshlite-upload-\w+/.exec(command)![0];
+        if (planted++ === 0) { asRoot(container, `ln -s /srv/victim /srv/open/${name}`); }
+        return connection.sudoExec(command, password);
+      },
+    };
+    await expect(sudoUpload(attacked, 'testpass', '/srv/open/a.txt', async function* () { yield Buffer.from('new'); }, { overwrite: true })).rejects.toThrow();
+    expect(planted).toBe(1);
+    expect(asRoot(container, 'cat /srv/victim; cat /srv/open/a.txt 2>/dev/null || true')).toBe(old ? 'secret\nold\n' : 'secret\n');
+  });
+
   it('the connection drops in the middle: it ends at once and says what is missing', async () => {
     const local = make(Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`d/${i}`, Buffer.alloc(2 * 1024 * 1024, i)])));
     asRoot(container, 'mkdir -p /srv/lost; chmod 777 /srv/lost');
@@ -223,6 +241,20 @@ describe('FTP', () => {
     expect(ending).toBe(`${ODD_NAMES.length - 1} files uploaded, 1 failed. Not uploaded: line\nbreak (FTP cannot store a name with a line break)`);
     expect(onServer('ls -A').trimEnd().split('\n').sort()).toEqual(ODD_NAMES.filter((n) => !n.includes('\n')).sort());
     onServer('rm -rf ./* ./.[!.]*');
+  });
+
+  it('a private file stays private while it is replaced', async () => {
+    onServer('echo old > key; chmod 600 key; chown ftpuser key');
+    window.showWarningMessage.mockResolvedValue('Overwrite All');
+    let during = '';
+    cancelWhen = () => {
+      if (!during) { during = onServer('for f in sshlite-upload-*; do [ -s "$f" ] && stat -c %a "$f"; done; true'); }
+      return false;
+    };
+    await upload(connection, base, uri(make({ key: Buffer.alloc(30 * 1024 * 1024, 'k') }), 'key'));
+    expect(during).toBe('600\n');
+    expect(onServer('stat -c "%a %s" key; ls -A')).toBe(`600 ${30 * 1024 * 1024}\nkey\n`);
+    onServer('rm key');
   });
 
   it('skip, overwrite with the mode kept, empty folders, cancel', async () => {

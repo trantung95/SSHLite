@@ -19,6 +19,8 @@ export interface UploadOptions {
   isCancelled?: () => boolean;
   /** Bytes sent since the last call. */
   onProgress?: (bytes: number) => void;
+  /** The file was replaced, but the server could not give it the old mode (octal) and it allows more now. */
+  onModeNotKept?: (oldMode: string) => void;
 }
 
 export class UploadCancelledError extends Error {
@@ -248,11 +250,15 @@ export async function sudoUpload(
   const content = Buffer.concat(pieces);
   const name = uploadTempName();
   // For an existing file: a copy with its owner and mode takes the new content. Prints the folder it is in.
+  // "set -C" creates the file only if there is nothing with that name, so no planted link is followed.
+  const created = path.posix.join(path.posix.dirname(remotePath), name);
   const folder = await connection.sudoExec(
     `f=${quoteForAnyShell(remotePath)}; if [ -d "$f" ]; then echo 'A folder with this name exists on the server' >&2; exit 1; fi; ` +
     `if [ -f "$f" ]; then ${options.overwrite ? '' : `echo '${NAME_TAKEN}' >&2; exit 1; `}` +
-    `t=$(readlink -f "$f") && cp -p "$t" "\${t%/*}/${name}" && printf %s "\${t%/*}/"; fi`, password);
-  const temp = folder ? `${folder}${name}` : path.posix.join(path.posix.dirname(remotePath), name);
+    `t=$(readlink -f "$f") && n="\${t%/*}/${name}" && (umask 077; set -C; : > "$n") || exit 1; ` +
+    'cp -p "$t" "$n" || { rm -f "$n"; exit 1; }; printf %s "${t%/*}/"; ' +
+    `else (set -C; : > ${quoteForAnyShell(created)}); fi`, password);
+  const temp = folder ? `${folder}${name}` : created;
   try {
     await connection.sudoWriteFile(temp, content, password);
     if (options.isCancelled?.()) { throw new UploadCancelledError(); }

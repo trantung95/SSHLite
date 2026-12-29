@@ -9,7 +9,11 @@ import { NAME_TAKEN, UploadCancelledError, uploadTempName, type UploadOptions, t
 /** Runs one step on the control connection, between the steps of others. */
 type Step = <T>(label: string, run: (client: Client) => Promise<T>) => Promise<T>;
 
-const mode = (p: NonNullable<FileInfo['permissions']>): string => `${p.user}${p.group}${p.world}`;
+type Permissions = NonNullable<FileInfo['permissions']>;
+const mode = (p: Permissions): string => `${p.user}${p.group}${p.world}`;
+const allowsMore = (a: Permissions, b: Permissions): boolean => ((a.user & ~b.user) | (a.group & ~b.group) | (a.world & ~b.world)) !== 0;
+/** Without the leading dot: whether a listing shows this file tells whether it can be trusted. */
+const tempName = (): string => uploadTempName().slice(1);
 
 /**
  * An error in the stream would close the FTP connection, so the stream just ends early when the
@@ -53,19 +57,18 @@ export async function ftpUpload(step: Step, target: string, source: UploadSource
   };
   if (old?.isSymbolicLink) { return inPlace(); } // a rename would replace the link
 
-  const temp = path.posix.join(folder, uploadTempName());
+  const temp = path.posix.join(folder, tempName());
+  let modeKept = true;
   try {
+    // The old mode comes first: the content of a private file must not be readable meanwhile
+    if (old?.permissions) { modeKept = await createWithMode(step, temp, old.permissions); }
     await store(step, temp, source, options);
-    if (old?.permissions) {
-      const permissions = mode(old.permissions);
-      await step('chmod', (client) => client.send(`SITE CHMOD ${permissions} ${temp}`)).catch((error) =>
-        infoLog('ftp-upload', 'mode-not-kept', { target, permissions, error: (error as Error).message }));
-    }
     if (old) {
       await replace(step, temp, target);
+      if (!modeKept && old.permissions) { options.onModeNotKept?.(mode(old.permissions)); }
     } else {
       // Many servers replace a file on rename without a word
-      if (await exists(step, target)) { throw new FTPError(NAME_TAKEN); }
+      if (await exists(step, target, temp)) { throw new FTPError(NAME_TAKEN); }
       await step('rename', (client) => client.rename(temp, target));
     }
   } catch (error) {
@@ -92,9 +95,37 @@ const refusedNewFile = (error: unknown): boolean => {
   return code === 550 || code === 553;
 };
 
-/** SIZE answers for files only and in one round trip, but not every server knows it. */
-const exists = (step: Step, target: string): Promise<boolean> =>
-  step('size', (client) => client.size(target).then(() => true, () => false));
+/** An empty file with this mode. False when the server cannot set it and the file allows more than that. */
+async function createWithMode(step: Step, temp: string, permissions: Permissions): Promise<boolean> {
+  await step('create', (client) => client.uploadFrom(Readable.from([]), temp));
+  try {
+    await step('chmod', (client) => client.send(`SITE CHMOD ${mode(permissions)} ${temp}`));
+    return true;
+  } catch (error) {
+    infoLog('ftp-upload', 'mode-not-kept', { temp, permissions: mode(permissions), error: (error as Error).message });
+  }
+  const made = await step('list', async (client) =>
+    (await client.list(path.posix.dirname(temp))).find((f) => f.name === path.posix.basename(temp)));
+  return !!made?.permissions && !allowsMore(made.permissions, permissions);
+}
+
+/**
+ * SIZE says so when a file is there. It fails for many other reasons than a missing file, so then the
+ * listing decides, and only one that shows the temporary file is believed.
+ */
+async function exists(step: Step, target: string, temp: string): Promise<boolean> {
+  const code = await step('size', (client) => client.size(target).then(() => 0, (error) => (error as { code?: number }).code ?? -1));
+  if (code === 0) { return true; }
+  const folder = path.posix.dirname(target);
+  const name = path.posix.basename(target);
+  const names = new Set((await step('list', (client) => client.list(folder))).map((f) => f.name));
+  if (names.has(name)) { return true; }
+  const mayBeHidden = name.startsWith('.') && code !== 550;
+  if (mayBeHidden || !names.has(path.posix.basename(temp))) {
+    throw new FTPError(`The server does not tell whether "${name}" exists already, so it was not uploaded`);
+  }
+  return false;
+}
 
 async function replace(step: Step, temp: string, target: string): Promise<void> {
   try {
@@ -104,7 +135,7 @@ async function replace(step: Step, temp: string, target: string): Promise<void> 
     infoLog('ftp-upload', 'replace-in-two-steps', { target, error: (error as Error).message });
   }
   // A server that does not rename onto an existing file
-  const old = path.posix.join(path.posix.dirname(target), uploadTempName());
+  const old = path.posix.join(path.posix.dirname(target), tempName());
   await step('rename', (client) => client.rename(target, old));
   try {
     await step('rename', (client) => client.rename(temp, target));
