@@ -11,7 +11,7 @@ Every version goes to **both** extension stores on the same day, with the **same
 | awesome-vscode list | Readers of the list (29,000 stars) | <https://github.com/viatsko/awesome-vscode> | No. One entry. The owner closes the pull requests and adds entries by hand in batches, last on 2026-06-21, and removes entries with little use |
 | dev.to article | Developers | Text: `docs/marketing/remote-ssh-on-small-servers.md` | No. Correct it when a statement stops being true |
 
-State on 2026-12-29: Marketplace has 1.0.12, uploaded by hand. Open VSX has nothing yet. The button below works for a store after its one-time setup.
+State on 2026-12-29: Marketplace has 1.0.12, uploaded by hand, and its Trusted Publishing policy is set up. On Open VSX, 1.0.12 is uploaded but **not public**: it waits for the ownership of the namespace `hybr8`, requested in [EclipseFdn/open-vsx.org#18098](https://github.com/EclipseFdn/open-vsx.org/issues/18098). The button below works for a store after its one-time setup, so until step 5 of the Open VSX setup is done, untick **Open VSX** when you publish.
 
 ## Release steps
 
@@ -50,7 +50,7 @@ git clone https://github.com/trantung95/SSHLite.git <temporary folder>
 cd <temporary folder> && npm ci --ignore-scripts && npx vsce package
 ```
 
-Upload the file at <https://marketplace.visualstudio.com/manage>, and run `npx ovsx publish ssh-lite-X.X.X.vsix` for Open VSX (needs a token).
+Upload the file at <https://marketplace.visualstudio.com/manage>, and drop the same file on <https://open-vsx.org/publish>. Neither needs a token.
 
 ## One-time setup (owner only)
 
@@ -76,17 +76,15 @@ Source: [Publishing Extensions](https://code.visualstudio.com/api/working-with-e
 
 ### Open VSX
 
-The first version must be published with a token; after that no token is needed.
+The first version is uploaded in the browser, because Open VSX accepts a workflow only for an extension that it already has. No token is needed.
 
-1. Create an account at <https://accounts.eclipse.org/user/register>. Fill in **GitHub Username** with `trantung95`.
+1. Create an account at <https://accounts.eclipse.org/user/register> with **Sign up with GitHub**. **GitHub Username** must be `trantung95`. The "Eclipse Contributor Agreement" is not needed.
 2. Sign in to <https://open-vsx.org> with that GitHub account. In **Settings > Profile**, choose **Log in with Eclipse**, then read and accept the **Publisher Agreement**.
-3. In **Settings > Access Tokens**, generate a token.
-4. In a terminal, run `npx ovsx create-namespace hybr8`, `npx ovsx login hybr8` and `npx ovsx publish <file>`, with the package of a trial run. Give the token only when the tool asks for it.
-5. Ask for ownership of the namespace `hybr8` with an issue at <https://github.com/EclipseFdn/open-vsx.org/issues/new/choose>. This also gives the verified mark.
-6. When the ownership is granted, open <https://open-vsx.org/user-settings/trusted-publishers> and enter the same owner, repository, workflow and environment as in the table above.
-7. Delete the token at **Settings > Access Tokens**, and run `npx ovsx logout hybr8`.
+3. Drop the `.vsix` on <https://open-vsx.org/publish>. The upload starts at once, there is no save button, and the namespace `hybr8` is created. The card then says **Namespace not verified** and the extension stays hidden, because a publisher with this name exists on the Visual Studio Marketplace and Open VSX wants proof that it is the same person.
+4. Ask for the ownership with the issue form [Claim namespace ownership](https://github.com/EclipseFdn/open-vsx.org/issues/new?template=claim-namespace-ownership.yml). Tick **Ownership**, **Account Age** and **Option 1**, and give the Marketplace and repository addresses as evidence. The 16 newest requests closed by their staff took 3 to 24 hours (measured 2026-12-29).
+5. When the ownership is granted, check that the extension is public. Then open <https://open-vsx.org/user-settings/trusted-publishers> and enter the same owner, repository, workflow and environment as in the table above.
 
-Never write the token in a file of this repository, in a chat or on a command line. An assistant never handles it.
+If a token is ever needed for the command line tool `ovsx`, never write it in a file of this repository, in a chat or on a command line. An assistant never handles it.
 
 Sources: [Publishing Extensions](https://github.com/eclipse/openvsx/wiki/Publishing-Extensions), [Namespace Access](https://github.com/eclipse/openvsx/wiki/Namespace-Access), [Trusted Publishing](https://github.com/eclipse/openvsx/wiki/Trusted-Publishing).
 
