@@ -27,11 +27,12 @@ function parseXml(xml: string): Element {
   if (/<!(DOCTYPE|ENTITY)/i.test(xml)) {
     throw new Error('This file declares a DOCTYPE or entities, which FileZilla never writes. It was not read.');
   }
-  // Passwords are cut out before anything else looks at the text
-  const safe = xml.replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<Pass\b[^>]*\/>|<Pass\b[^>]*>[\s\S]*?<\/Pass>/g, '');
+  // Passwords are cut out before anything else looks at the text.
+  // "|$" and the lookahead below keep a crafted file from being scanned again and again.
+  const safe = xml.replace(/<!--[\s\S]*?(?:-->|$)|<\?[\s\S]*?(?:\?>|$)|<Pass\b[^<>]*\/>|<Pass\b[^<>]*>[\s\S]*?(?:<\/Pass>|$)/g, '');
   const root: Element = { name: '', text: '', children: [] };
   let current = root;
-  const token = /<(\/?)([A-Za-z_][\w.:-]*)[^<>]*?(\/?)>|([^<]+)|</g;
+  const token = /<(\/?)([A-Za-z_][\w.:-]*)(?![\w.:-])[^<>]*?(\/?)>|([^<]+)|</g;
   for (let match = token.exec(safe); match; match = token.exec(safe)) {
     const [, closing, name, selfClosing, text] = match;
     if (text !== undefined) {

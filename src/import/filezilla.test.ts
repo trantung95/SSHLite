@@ -88,3 +88,17 @@ describe('FileZilla sites', () => {
     expect(read(file(deep)).connections).toHaveLength(1);
   });
 });
+
+// Sync code cannot be interrupted by a test timeout, so the time itself is checked
+it.each([
+  ['comments', '<!--'.repeat(60000)],
+  ['processing instructions', '<?'.repeat(60000)],
+  ['password tags', '<Pass>'.repeat(60000)],
+  ['half password tags', '<Pass'.repeat(60000)],
+  ['one endless tag name', `<${'a'.repeat(100000)}`],
+])('gives up fast on a file of unclosed %s', (_what, tail) => {
+  const hostile = `<FileZilla3><Servers>${tail}`;
+  const start = Date.now();
+  expect(() => addFilezillaSites(hostile, new Findings())).toThrow('broken or cut off');
+  expect(Date.now() - start).toBeLessThan(1000);
+});
