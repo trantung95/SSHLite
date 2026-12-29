@@ -19,8 +19,9 @@ import { expandPath } from '../utils/helpers';
 import { ByteReader, readLastLines, readLineRange } from '../utils/remoteLines';
 import { deleteOnWindows, moveOnWindows } from '../services/windowsFiles';
 import { windowsPathProblem } from '../utils/windowsServer';
-import { buildHostId } from '../utils/hostId';
+import { buildHostId, buildServerKey, describeRoute } from '../utils/hostId';
 import { isPrivateKeyEncrypted, opensPrivateKey } from './keyEncryption';
+import { checkKnownHosts, knownHostsPath, preferListedKeys } from './knownHostsFile';
 import { CredentialService, SavedCredential } from '../services/CredentialService';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { askInTurn, askLoginInput } from '../utils/loginQuestions';
@@ -119,19 +120,31 @@ function getHostKeyFingerprint(key: Buffer): string {
  * Returns true if connection should proceed, false otherwise
  */
 async function verifyHostKey(
-  host: string,
-  port: number,
+  server: IHostConfig,
   hostKey: Buffer
 ): Promise<boolean> {
-  const hostIdentifier = `${host}:${port}`;
+  const hostIdentifier = buildServerKey(server);
+  const host = [server.host, describeRoute(server)].filter(Boolean).join(' ');
   const fingerprint = getHostKeyFingerprint(hostKey);
   const knownHosts = getKnownHosts();
-  const storedFingerprint = knownHosts[hostIdentifier];
 
-  if (storedFingerprint === fingerprint) {
+  const listed = checkKnownHosts(server.host, server.port, hostKey);
+  diagLog('ssh-connect', 'known-hosts', { server: hostIdentifier, result: listed.kind, stored: !!knownHosts[hostIdentifier] });
+  if (listed.kind === 'revoked') {
+    throw new ConnectionError(
+      `The host key of ${host} is marked as revoked in ${knownHostsPath()} (line ${listed.line}). SSH Lite does not connect to it.`);
+  }
+
+  if (knownHosts[hostIdentifier] === fingerprint) {
     // Known host, fingerprint matches
     return true;
   }
+  if (listed.kind === 'match') {
+    await saveKnownHost(hostIdentifier, fingerprint);
+    return true;
+  }
+  const storedFingerprint = knownHosts[hostIdentifier]
+    ?? (listed.kind === 'changed' ? getHostKeyFingerprint(listed.listed) : undefined);
 
   if (storedFingerprint) {
     // WARNING: Host key has changed!
@@ -681,7 +694,10 @@ export class SSHConnection implements ISSHConnection {
           }, reject);
         });
 
+        // Only for a server without a stored fingerprint: another key type would look like a changed key
+        const algorithms = getKnownHosts()[buildServerKey(this.host)] ? undefined : preferListedKeys(this.host.host, this.host.port);
         client.connect({
+          ...(algorithms ? { algorithms } : {}),
           host: this.host.host,
           port: this.host.port,
           username: this.host.username,
@@ -699,7 +715,7 @@ export class SSHConnection implements ISSHConnection {
               connectionId: this.id,
               keyBytes: key.length,
             });
-            whileAsking(() => verifyHostKey(this.host.host, this.host.port, key))
+            whileAsking(() => verifyHostKey(this.host, key))
               .then((accepted) => {
                 infoLog('ssh-connect', 'host-key-decision', {
                   connectionId: this.id,
@@ -717,8 +733,8 @@ export class SSHConnection implements ISSHConnection {
                   connectionId: this.id,
                   errorMessage: (err as Error).message,
                 });
+                reject(err instanceof ConnectionError ? err : new ConnectionError('Host key verification failed'));
                 verify(false);
-                reject(new ConnectionError('Host key verification failed'));
               });
           },
         });

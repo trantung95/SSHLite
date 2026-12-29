@@ -486,7 +486,7 @@ export class ConnectionManager {
         errorMsg.includes('getaddrinfo');
 
       // The user was asked about the server's key and said no: do not ask again every few seconds
-      const isKeyRejected = errorMsg.includes('host denied');
+      const isKeyRejected = errorMsg.includes('host denied') || errorMsg.includes('marked as revoked');
 
       const isNonRecoverable = isAuthError || isDnsError || isKeyRejected;
 
