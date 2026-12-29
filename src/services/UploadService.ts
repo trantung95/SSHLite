@@ -40,8 +40,8 @@ function someNames(names: string[]): string {
 interface Plan {
   folders: LocalEntry[];
   files: LocalEntry[];
-  /** Relative paths of files that are on the server already. */
-  existing: Set<string>;
+  /** Files that are on the server already: the relative path, and the path there. Windows may write the name in other letters. */
+  existing: Map<string, string>;
   /** Folders of the server that were there before and get new content. */
   merged: string[];
 }
@@ -111,7 +111,7 @@ export class UploadService {
   }
 
   private async askAboutExisting(connection: SSHConnection, folder: string, plan: Plan): Promise<string | undefined> {
-    const names = [...plan.existing];
+    const names = [...plan.existing.keys()];
     const one = names.length === 1;
     return vscode.window.showWarningMessage(
       one ? `"${names[0]}" already exists on ${connection.host.name}.` : `${names.length} of ${files(plan.files.length)} already exist on ${connection.host.name}.`,
@@ -128,7 +128,7 @@ export class UploadService {
     problems: UploadProblem[],
     isCancelled: () => boolean
   ): Promise<Plan> {
-    const plan: Plan = { folders: [], files: [], existing: new Set(), merged: [folder] };
+    const plan: Plan = { folders: [], files: [], existing: new Map(), merged: [folder] };
     const windows = isWindowsServer(connection);
     const key = (name: string): string => (windows ? name.toLowerCase() : name);
     /** Content of the folders that are on the server already, by relative path. */
@@ -165,7 +165,7 @@ export class UploadService {
           leaveOut(entry, 'a folder with this name exists on the server');
           continue;
         }
-        if (remote) { plan.existing.add(entry.relativePath); }
+        if (remote) { plan.existing.set(entry.relativePath, joinRemote(folder, parent ? `${parent}/${remote.name}` : remote.name)); }
         plan.files.push(entry);
         continue;
       }
@@ -236,8 +236,8 @@ export class UploadService {
           sent += bytes;
           progress.report({ message: message && unlinked(message), increment: (bytes / total) * 100 });
         };
-        const replaced = toSend.filter((file) => plan.existing.has(file.relativePath)).map((file) => joinRemote(folder, file.relativePath));
-        const inPlace = replaced.length > 0 && hasCapability(connection, 'supportsExec') && !isWindowsServer(connection)
+        const replaced = toSend.flatMap((file) => plan.existing.get(file.relativePath) ?? []);
+        const inPlace = replaced.length > 0 && hasCapability(connection, 'supportsExec')
           ? await filesWithMoreThanAMode(connection, replaced) : new Set<string>();
         const missing = await this.makeFolders(connection, folder, plan.folders, problems, result, isCancelled);
 
@@ -253,7 +253,7 @@ export class UploadService {
             const message = `${next} of ${toSend.length}: ${file.relativePath}`;
             advance(0, message);
             activities.updateProgress(activityId, (sent / total) * 100, message);
-            const remotePath = joinRemote(folder, file.relativePath);
+            const remotePath = plan.existing.get(file.relativePath) ?? joinRemote(folder, file.relativePath);
             await this.sendOne(connection, remotePath, file, {
               overwrite: plan.existing.has(file.relativePath), inPlace: inPlace.has(remotePath), isCancelled, onProgress: (bytes) => advance(bytes),
             }, result, problems, uploaded);
