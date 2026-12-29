@@ -8,12 +8,16 @@ interface Element {
   parent?: Element;
 }
 
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+// A Map: an object would also answer to "constructor" and the like
+const ENTITIES = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"]]);
+
+/** Every level costs a copy of the names above it: a crafted file could freeze the extension. */
+const MAX_FOLDERS = 50;
 
 function decodeEntities(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, name: string) => {
     if (name[0] !== '#') {
-      return ENTITIES[name] ?? match;
+      return ENTITIES.get(name) ?? match;
     }
     const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : Number(name.slice(1));
     return code <= 0x10ffff ? String.fromCodePoint(code) : match;
@@ -74,7 +78,12 @@ export function addFilezillaSites(xml: string, findings: Findings): void {
       continue;
     }
     const name = element.name === 'Folder' ? decodeEntities(element.text).trim() : '';
-    const inside = name ? [...folders, name] : folders;
+    let inside = folders;
+    if (name && folders.length < MAX_FOLDERS) {
+      inside = [...folders, name];
+    } else if (name) {
+      findings.warn(`Folders are nested more than ${MAX_FOLDERS} deep: the deeper folder names are not part of the group name.`);
+    }
     for (let i = element.children.length - 1; i >= 0; i--) {
       const child = element.children[i];
       if (child.name === 'Server' || child.name === 'Folder') {

@@ -42,7 +42,12 @@ export async function checkKeys(findings: Findings): Promise<void> {
   const users = new Map<string, FoundConnection[]>();
   for (const connection of findings.connections) {
     if (connection.privateKeyPath) {
-      users.set(connection.privateKeyPath, [...(users.get(connection.privateKeyPath) ?? []), connection]);
+      const same = users.get(connection.privateKeyPath);
+      if (same) {
+        same.push(connection);
+      } else {
+        users.set(connection.privateKeyPath, [connection]);
+      }
     }
   }
   for (const [keyPath, connections] of users) {

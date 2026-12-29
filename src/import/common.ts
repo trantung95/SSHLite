@@ -96,6 +96,7 @@ export class Findings implements ImportFindings {
   connections: FoundConnection[] = [];
   readonly leftOut: LeftOut[] = [];
   readonly warnings: string[] = [];
+  private readonly warned = new Set<string>();
   private readonly names = new Map<string, string>();
 
   leave(name: string, reason: string): void {
@@ -103,7 +104,8 @@ export class Findings implements ImportFindings {
   }
 
   warn(message: string): void {
-    if (!this.warnings.includes(message)) {
+    if (!this.warned.has(message)) {
+      this.warned.add(message);
       this.warnings.push(message);
     }
   }
