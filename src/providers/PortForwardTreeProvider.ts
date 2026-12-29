@@ -27,7 +27,7 @@ const KINDS: Record<PortForwardDirection, { name: string; icon: string }> = {
 function routeText(rule: ISavedPortForwardRule | IPortForward, serverName: string, serverAddress: string): string {
   switch (directionOf(rule)) {
     case 'remote':
-      return `- On the server: \`127.0.0.1:${rule.remotePort}\` on ${serverAddress}\n` +
+      return `- On the server: port \`${rule.remotePort}\` on ${serverAddress} (asks for 127.0.0.1 only)\n` +
         `- Reached from this computer: \`${rule.remoteHost}:${rule.localPort}\`\n`;
     case 'dynamic':
       return `- SOCKS proxy: \`localhost:${rule.localPort}\` (SOCKS5 or SOCKS4a, no login)\n` +

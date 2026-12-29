@@ -414,7 +414,7 @@ export class PortForwardService {
     const listening = await vscode.window.showInputBox({
       title: portForwardStepTitle(4),
       prompt: reverse
-        ? 'Enter the port to open on the server. Only programs on the server can use it'
+        ? 'Enter the port to open on the server. Only the server itself can use it, unless its GatewayPorts setting is yes'
         : 'Enter the listening port on this computer',
       value: targetPort, // Default to same as the target
       ignoreFocusOut: true,
@@ -622,6 +622,8 @@ export class PortForwardService {
 
     if (connection && hasCapability(connection, 'supportsPortForward')) {
       for (const forward of forwards) {
+        // Closing the login closes the server's ports; a silent server must not delay that
+        if (directionOf(forward) === 'remote') continue;
         try {
           await stopOn(connection, forward);
         } catch {

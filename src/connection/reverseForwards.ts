@@ -9,7 +9,7 @@ import { ConnectionError, SFTPError } from '../types';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { pipeTunnel } from './tunnelPipe';
 
-/** The server listens here only: its own programs reach the port, other computers do not. */
+/** Asked for, so that only the server's own programs reach the port; `GatewayPorts yes` overrides it. */
 const BIND_ADDRESS = '127.0.0.1';
 const UNFORWARD_TIMEOUT_MS = 5000;
 
@@ -147,7 +147,8 @@ export class ReverseForwards {
     entry.warned = true;
     void Promise.resolve(vscode.window.showWarningMessage(
       `Reverse port forward ${this.hostName}:${serverPort}: nothing answers at ${entry.targetHost}:${entry.targetPort} ` +
-        `on this computer (${error.message}).`
+        // several addresses that all fail come as one error without a message
+        `on this computer (${error.message || (error as NodeJS.ErrnoException).code}).`
     )).catch(() => undefined);
   }
 }

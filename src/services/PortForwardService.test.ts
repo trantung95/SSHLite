@@ -1082,7 +1082,7 @@ describe('PortForwardService', () => {
       expect(inputs.map((input) => input.prompt)).toEqual([
         'Enter the port on this computer that the server should reach',
         'Enter the host that has this port. localhost means this computer',
-        'Enter the port to open on the server. Only programs on the server can use it',
+        'Enter the port to open on the server. Only the server itself can use it, unless its GatewayPorts setting is yes',
       ]);
       expect(inputs[2].value).toBe('3000');
       expect(inputs[2].validateInput('9100')).toBe('Server port 9100 is already forwarded');
@@ -1162,16 +1162,28 @@ describe('PortForwardService', () => {
       expect(service.getSavedRules(mockConn.id)).toHaveLength(1);
     });
 
-    it('stops a reverse forward by its server port, also on disconnect', async () => {
+    it('stops a reverse forward by its server port', async () => {
       const mockConn = createMockConnection();
       mockGetConnection.mockReturnValue(mockConn);
       const forward = createMockPortForward({ connectionId: mockConn.id, ...reverseRule });
 
       await service.stopForward(forward);
-      mockGetForwardsForConnection.mockReturnValue([forward]);
+
+      expect(mockConn.stopForward.mock.calls).toEqual([[9000, 'remote']]);
+      expect(mockRemoveForward).toHaveBeenCalledWith(9000, mockConn.id, 'remote');
+    });
+
+    it('does not wait for a silent server when disconnecting', async () => {
+      const mockConn = createMockConnection();
+      mockConn.stopForward.mockReturnValue(new Promise(() => undefined));
+      mockGetConnection.mockReturnValue(mockConn);
+      mockGetForwardsForConnection.mockReturnValue([
+        createMockPortForward({ connectionId: mockConn.id, ...reverseRule }),
+      ]);
+
       await service.deactivateAllForwardsForConnection(mockConn.id);
 
-      expect(mockConn.stopForward.mock.calls).toEqual([[9000, 'remote'], [9000, 'remote']]);
+      expect(mockConn.stopForward).not.toHaveBeenCalled(); // closing the login closes the server's ports
       expect(mockRemoveForward).toHaveBeenCalledWith(9000, mockConn.id, 'remote');
     });
 
