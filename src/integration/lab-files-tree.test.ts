@@ -38,6 +38,17 @@ describe.each(DISTRIBUTIONS)('%s', (name) => {
     provider.clearFilenameFilter();
   });
 
+  it('many other names do not use up the limit of the filter', async () => {
+    const path = `/home/testuser/${folder}/many`;
+    await connection.exec(`mkdir ${path} && cd ${path} && seq 1 1100 | sed 's,$,.json,' | xargs touch && mkdir z && touch z/app.js`);
+    expect(await provider.setFilenameFilter('*.JS', path, connection)).toMatchObject({ count: 1, hitLimit: false });
+    provider.clearFilenameFilter();
+    provider.setCurrentPath(connection.id, path);
+    provider.setFilter('*.js');
+    expect(await provider.searchServerForFilter()).toMatchObject({ count: 1, hitLimit: false });
+    provider.clearFilter();
+  });
+
   it('a file pasted into the home folder shows at once', async () => {
     provider.setCurrentPath(connection.id, '~');
     expect(await shownFiles(provider, connection.id)).not.toContain('new-in-home.txt');

@@ -2214,11 +2214,9 @@ export class SSHConnection implements ISSHConnection {
     const PROMPT_TOKEN = `SSHLITE_SUDO_PASS:${nonce}:`;
     const READY_TOKEN = `SSHLITE_SUDO_READY:${nonce}:`;
 
-    // Build the inner script and escape single quotes for embedding inside
-    // the outer single-quoted `sh -c '...'` argument: ' becomes '\''
+    // One word for the login shell, which may be fish: there a backslash inside quotes is an escape
     const innerScript = `echo '${READY_TOKEN}' >&2; ${command}`;
-    const escapedInner = innerScript.replace(/'/g, "'\\''");
-    const sudoCmd = `sudo ${userFlag}-S -p '${PROMPT_TOKEN}' -- sh -c '${escapedInner}'`;
+    const sudoCmd = `sudo ${userFlag}-S -p '${PROMPT_TOKEN}' -- sh -c ${quoteForAnyShell(innerScript)}`;
 
     logSSHCommand(
       this.host.name,

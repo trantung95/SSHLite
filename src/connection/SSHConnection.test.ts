@@ -1227,15 +1227,26 @@ describe('SSHConnection - Actual Class', () => {
     });
 
     // Helper (scope: 'Sudo operations') — pull the inner shell script out of
-    // `sh -c '<...>'` and reverse the outer single-quote escaping ('\'' → ')
+    // `sh -c '<...>'` and reverse the outer escaping ('\'' → ', '\\' → \, '\!' → !)
     // so assertions can match the pre-escape command shape passed to _sudoExecRaw.
     function extractInnerCmd(sudoCmd: string): string {
       const m = sudoCmd.match(/sh -c '(.*)'$/);
       if (!m) { return sudoCmd; }
-      return m[1].replace(/'\\''/g, "'");
+      return m[1].replace(/'\\(['\\!])'/g, '$1');
     }
 
     describe('sudoExec', () => {
+      it('hands a name with quotes and backslashes over in a way that fish reads as well', async () => {
+        const sent: string[] = [];
+        jest.spyOn(connection as any, '_execChannel').mockImplementation(async (command: any) => { sent.push(command); throw new Error('stop'); });
+        await connection.sudoExec("cat 'it'\\''s\\'", 'pass').catch(() => undefined);
+        // In fish, \\ and \' are escapes inside single quotes too
+        const words = sent[0].slice(sent[0].indexOf(' sh -c ') + 7);
+        const inFish = words.replace(/'((?:\\[\s\S]|[^'\\])*)'|\\([\s\S])/g, (_m, quoted?: string, bare?: string) =>
+          (quoted === undefined ? bare! : quoted.replace(/\\(['\\])/g, '$1')));
+        expect(inFish).toMatch(/^echo 'SSHLITE_SUDO_READY:\w+:' >&2; cat 'it'\\''s\\'$/);
+      });
+
       it('should send password via stdin followed by newline', async () => {
         (connection as any)._client.exec.mockImplementation((cmd: string, cb: any) => {
           lastExecCmd = cmd;

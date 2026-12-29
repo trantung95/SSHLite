@@ -59,12 +59,21 @@ export async function ftpUpload(step: Step, target: string, source: UploadSource
 
   const temp = path.posix.join(folder, tempName());
   let modeKept = true;
+  /** Whether the server can have refused the name. Once content was sent, it may have refused that: a full disk. */
+  let nameRefused = true;
+  const content: UploadSource = async function* () {
+    for await (const chunk of source()) {
+      nameRefused = false;
+      yield chunk;
+    }
+  };
   try {
     // The old mode comes first: the content of a private file must not be readable meanwhile
     if (old?.permissions) { modeKept = await createWithMode(step, temp, old.permissions); }
-    await store(step, temp, source, options);
+    await store(step, temp, content, options);
+    nameRefused = true;
     if (old) {
-      await replace(step, temp, target);
+      await replace(step, temp, target, options);
       if (!modeKept && old.permissions) { options.onModeNotKept?.(mode(old.permissions)); }
     } else {
       // Many servers replace a file on rename without a word
@@ -81,7 +90,7 @@ export async function ftpUpload(step: Step, target: string, source: UploadSource
       }
     }).catch(() => true);
     // The folder takes no new files, but the file itself may be writable
-    if (old && !left && refusedNewFile(error)) { return inPlace(); }
+    if (old && !left && nameRefused && refusedNewFile(error)) { return inPlace(); }
     if (left) {
       infoLog('ftp-upload', 'temp-left-behind', { temp, error: (error as Error).message });
       throw new FTPError(`${(error as Error).message}. An unfinished file may be left on the server: ${temp}`, error as Error);
@@ -127,7 +136,7 @@ async function exists(step: Step, target: string, temp: string): Promise<boolean
   return false;
 }
 
-async function replace(step: Step, temp: string, target: string): Promise<void> {
+async function replace(step: Step, temp: string, target: string, options: UploadOptions): Promise<void> {
   try {
     await step('rename', (client) => client.rename(temp, target));
     return;
@@ -145,5 +154,8 @@ async function replace(step: Step, temp: string, target: string): Promise<void> 
     });
     throw error;
   }
-  await step('delete', (client) => client.remove(old));
+  await step('delete', (client) => client.remove(old)).catch((error) => {
+    infoLog('ftp-upload', 'old-file-left', { old, error: (error as Error).message });
+    options.onOldFileLeft?.(old);
+  });
 }

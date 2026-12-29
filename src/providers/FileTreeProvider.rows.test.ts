@@ -137,6 +137,25 @@ describe('the file name filter', () => {
     expect(await provider.setFilenameFilter('*.js', '/home/joe', conn)).toEqual({ hitLimit: true, count: 1, limit: 2 });
   });
 
+  it('a wildcard is part of the search on the server, so other names do not use up the limit', async () => {
+    const asked: string[] = [];
+    conn.searchFiles = jest.fn(async (_p: string, _t: string, options: any) => { asked.push(options.filePattern); return []; });
+    for (const text of ['*.js', 'a?-1*', 'js', '*,x', '*[1]*', 'é*']) {
+      await provider.setFilenameFilter(text, '/home/joe', conn);
+    }
+    provider.setFilter('*.js');
+    await provider.searchServerForFilter();
+    // Without letter case. What the search would read in another way is only filtered here
+    expect(asked).toEqual(['*.[jJ][sS]', '[aA]?-1*', undefined, undefined, undefined, undefined, '*.[jJ][sS]']);
+  });
+
+  it('the filter for all servers says that the limit was reached, also when no name is left', async () => {
+    jest.spyOn(require('vscode').workspace, 'getConfiguration').mockReturnValue({ get: (k: string, d: unknown) => (k === 'filterMaxResults' ? 2 : d) });
+    conn.searchFiles = jest.fn(async () => found('deep/a.json', 'deep/b.json'));
+    provider.setFilter('*.js');
+    expect(await provider.searchServerForFilter()).toEqual({ hitLimit: true, count: 0, limit: 2 });
+  });
+
   it('the filter for all servers lists only whole names too', async () => {
     conn.searchFiles = jest.fn(async () => found('deep/app.js', 'deep/package.json'));
     provider.setFilter('*.js');
