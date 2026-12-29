@@ -174,7 +174,7 @@ function destroyAll(entry: Entry): void {
 }
 
 function refusal(port: number): string {
-  const privileged = port < 1024 ? ' Ports below 1024 can only be opened by root.' : '';
+  const privileged = port < 1024 ? ' Ports below 1024 can only be opened by root, except on Windows.' : '';
   return `The server refused to open port ${port}.${privileged} The port may be in use there, ` +
     'or the server does not allow forwarding (AllowTcpForwarding).';
 }

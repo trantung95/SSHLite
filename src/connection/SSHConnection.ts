@@ -18,6 +18,7 @@ import {
   PortForwardDirection,
 } from '../types';
 import { PortForwards } from './portForwards';
+import { isPortInUse } from './windowsChannel';
 import { expandPath } from '../utils/helpers';
 import { ByteReader, readLastLines, readLineRange } from '../utils/remoteLines';
 import { deleteOnWindows, moveOnWindows } from '../services/windowsFiles';
@@ -1584,8 +1585,9 @@ export class SSHConnection implements ISSHConnection {
    * Unlike exec(), a non-zero exit is returned (never swallowed, never thrown) and stderr is
    * always returned, even when the exit code is 0. Use when the caller must show the outcome.
    * With `stop`, the input of the command stays open until that is aborted (see serverJob.ts).
+   * `input` is written to it first.
    */
-  async execWithExitCode(command: string, stop?: AbortSignal): Promise<{ stdout: string; stderr: string; code: number }> {
+  async execWithExitCode(command: string, stop?: AbortSignal, input?: string): Promise<{ stdout: string; stderr: string; code: number }> {
     if (!this._client || this.state !== ConnectionState.Connected) {
       throw new ConnectionError('Not connected');
     }
@@ -1616,6 +1618,7 @@ export class SSHConnection implements ISSHConnection {
         });
       });
 
+      if (input) { stream.write(input); }
       this.endInput(stream, stop); // see exec()
     });
   }
@@ -2768,7 +2771,7 @@ export class SSHConnection implements ISSHConnection {
     if (!this._client || this.state !== ConnectionState.Connected) {
       throw new ConnectionError('Not connected');
     }
-    return (this._forwards ??= new PortForwards(this._client, this.id, this.host.name));
+    return (this._forwards ??= new PortForwards(this._client, this.id, this.host.name, this._isWindowsServer));
   }
 
   /**
@@ -2781,6 +2784,9 @@ export class SSHConnection implements ISSHConnection {
 
   /** Open a port on the server that leads to targetHost:targetPort, reached from this computer. */
   async forwardReverse(serverPort: number, targetHost: string, targetPort: number): Promise<void> {
+    if (this._isWindowsServer && !this.getActiveReverseForwards().includes(serverPort) && await isPortInUse(this, serverPort)) {
+      throw new SFTPError(`The server refused to open port ${serverPort}. Another program uses it there.`);
+    }
     await this.portForwards().reverse(serverPort, targetHost, targetPort);
   }
 

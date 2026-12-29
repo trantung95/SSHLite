@@ -118,7 +118,7 @@ describe('reverse forwards', () => {
     await expect(reverse.start(9000, 'localhost', 3000)).rejects.toThrow(
       'The server refused to open port 9000. The port may be in use there, or the server does not allow forwarding (AllowTcpForwarding).'
     );
-    await expect(reverse.start(80, 'localhost', 3000)).rejects.toThrow('Ports below 1024');
+    await expect(reverse.start(80, 'localhost', 3000)).rejects.toThrow('Ports below 1024 can only be opened by root, except on Windows. The port may be in use there');
     expect(reverse.ports()).toEqual([]);
   });
 

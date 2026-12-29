@@ -10,8 +10,12 @@ it('no control character reaches the prompt', () => {
   expect(command).toBe(`sh -c 'f=$(printf "/l/a\\012rm\\040x\\003."); exec tail -n 200 -F "\${f%.}"'`);
 });
 
-it('Windows: the name is only text in the script', () => {
-  const [, encoded] = /-EncodedCommand (\S+)$/.exec(followCommand("/C:/logs/it's [1].log", true, true))!;
-  expect(Buffer.from(encoded, 'base64').toString('utf16le'))
-    .toBe("Get-Content -LiteralPath 'C:\\logs\\it''s [1].log' -Wait -Tail 200 -Encoding UTF8");
+it('Windows: the name is only text in the script, and the line is one that every shell takes', () => {
+  const command = followCommand("/C:/logs/it's [1].log", true, true);
+  expect(command).toMatch(/^powershell\.exe [-\w ]+ -EncodedCommand [\w+/=]+$/);
+  expect(command.length).toBeLessThan(8000);
+  const script = Buffer.from(command.split(' ').at(-1)!, 'base64').toString('utf16le');
+  expect(script).toMatch(/^\$path='C:\\logs\\it''s \[1\]\.log';\$lines=200\n/);
+  // Loggers must be able to write, rename and delete the file while it is shown
+  expect(script).toContain("[IO.File]::Open($path,'Open','Read','ReadWrite,Delete')");
 });

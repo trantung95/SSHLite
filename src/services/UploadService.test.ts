@@ -348,6 +348,14 @@ describe('failures', () => {
     expect(ending()).toContain('a:b (Windows does not allow : in a name)');
   });
 
+  it('a file on a Windows server keeps the letters of its name', async () => {
+    server.isWindowsServer = true;
+    server.files.set('/data/README.md', 'old');
+    answer('Overwrite All');
+    await upload({ name: 'readme.md', content: Buffer.from('new') });
+    expect([server.tree(), server.files.get('/data/README.md')]).toEqual([['README.md'], 'new']);
+  });
+
   it('two items with one name: the second does not replace the first', async () => {
     const local = make({ 'x/same.txt': 'first', 'y/same.txt': 'second' });
     await upload(uri(local, 'x', 'same.txt'), uri(local, 'y', 'same.txt'));

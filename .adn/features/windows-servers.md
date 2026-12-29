@@ -20,7 +20,8 @@ check that the rest of the code uses. Sudo Mode and the native file watcher are 
    file name. Never put a name into the script text: pass it in `values`.
 3. **Length**: cmd.exe takes 8191 characters. `powerShellCommand()` compresses a script that is
    longer than 8000 and throws when that is not enough. Short ones are sent as they are: virus
-   scanners hold a packed script about half a second longer.
+   scanners hold a packed script about half a second longer. A script or a list of names without a
+   limit goes over standard input: `longPowerShell()` in `src/utils/windowsInput.ts`.
 4. **Output**: write with `$out.Write()` / `$out.WriteLine()` (UTF-8). End a script that changes
    something with a word such as `COPIED` and check for it: an empty answer is no success.
 5. **Names**: Windows ignores upper and lower case, and silently changes or drops some names
@@ -47,6 +48,34 @@ check that the rest of the code uses. Sudo Mode and the native file watcher are 
 | Backups | `%LOCALAPPDATA%\ssh-lite-backups`; a folder is kept as a folder, not as an archive. `.sources` holds the original paths |
 | Properties | Attributes, owner and times instead of the Unix mode |
 | Download or copy a folder to another server | Links to folders are skipped and reported by a download, and stop a copy |
+
+## Uploads, Compress, Extract, Follow Log
+
+| Feature | On a Windows server |
+|---|---|
+| Upload | As elsewhere: a temporary file that gets the name when it is complete. Names that Windows refuses, or that differ only in upper and lower case, are left out and named. A file with rights of its own, hard links, or a "hidden" or "system" mark is written in place (`moreThanMode.ts`), because a new file would lose them. A read-only file is not replaced |
+| Compress, Extract Here | `windowsArchives.ts`, see below |
+| Follow Log | A loop of its own in the terminal (`followLog.ts`), because `Get-Content -Wait` ends when the log is rotated. Loggers can still write, rename and delete the file. UTF-16 with a byte order mark is understood |
+| Change Permissions | Not available: there is no Unix mode. The menu entry stays, as for Crontab, and a message says so |
+| Port forwards, jump host | Done by `sshd`, which does three things otherwise than on Unix (`windowsChannel.ts`). It opens a channel also when nobody answers, after two seconds, and closes it at once: taken as "Connection refused". For `localhost` it tries `::1` only: SSH Lite asks for `127.0.0.1` and `::1` itself. It opens a reverse port that another program uses, and takes its connections: the port is looked up first, and refused |
+
+`windowsArchives.ts` keeps the promises of the Unix scripts: a folder `.sshlite-…` next to the result, a
+move to the final name that never replaces anything, nothing left after an error, Cancel or a lost
+connection, and the clean-up never enters a junction.
+
+- **.NET, not `tar.exe`**, reads and writes `.zip`, `.tar.gz`, `.tar` and `.gz`. `tar.exe` (3.8.9) read
+  UTF-8 names as the code page of the server, skipped such names in archives of the "pax" kind and
+  crashed when it converted them.
+- **`.tar.xz` and `.tar.bz2`** need `tar.exe` (Windows 10, Server 2019), only to unpack the bytes: it gets
+  a tar header in front, so that the archive is the content of one file, and writes that. The same header
+  follows at the end; without it in the output, the archive was damaged. If the program is missing, the
+  message names it.
+- **Left out and named**: paths out of the folder, names that Windows cannot store (drive letters and
+  alternate data streams too), names that differ only in upper and lower case, links, devices.
+- **.NET does not check everything**: `GZipStream` stops without an error after the first of several parts
+  and in a file that was cut off, `ZipArchive` compares no checksum. The script does both.
+- **Cancel**: the script waits for the end of its input, as `serverJob.ts` does. Only `ReadAsync` of a
+  `FileStream` over the handle reports it while the script works; the stream of `[Console]` does not.
 
 ## Search (`src/connection/windowsSearch.ts`)
 

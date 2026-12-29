@@ -6,8 +6,10 @@ import { HostService } from '../services/HostService';
 import { ConnectionState, getConnectionType, type IHostConfig } from '../types';
 import { infoLog } from '../utils/diagnosticLog';
 import { buildHostId, isEndpointHost, routeFields } from '../utils/hostId';
+import { isWindowsServer } from '../utils/windowsServer';
 import { cancelledError, jumpHostError, routeError } from './routeErrors';
 import type { SSHConnection } from './SSHConnection';
+import { openOnWindows } from './windowsChannel';
 
 /** More jump hosts than this in a row can only be a mistake. */
 const MAX_JUMP_HOSTS = 10;
@@ -224,13 +226,16 @@ function openChannel(
       return;
     }
     let done = false;
-    connection.client!.forwardOut('127.0.0.1', 0, to.host, to.port, (error, channel) => {
+    const dial = (host: string, answer: (error: Error | undefined, channel?: ClientChannel) => void): void => {
+      connection.client!.forwardOut('127.0.0.1', 0, host, to.port, answer);
+    };
+    const opened = (error: Error | undefined, channel?: ClientChannel): void => {
       clearTimeout(timer);
       if (done) {
         channel?.close(); // too late, nobody uses it
         return;
       }
-      if (!error) {
+      if (channel) {
         resolve(channel);
         return;
       }
@@ -240,10 +245,11 @@ function openChannel(
       reject(problem() ?? (reason === 1
         ? routeError(`Jump host ${name}: it does not allow connections to other servers (administratively prohibited)`, { permanent: true })
         : routeError(`Jump host ${name}: ${address} cannot be reached from there${detail ? ` (${detail})` : ''}`)));
-    });
+    };
     const timer = setTimeout(() => {
       done = true;
       reject(routeError(`Jump host ${name}: no answer from ${address} within ${Math.round(timeoutMs / 1000)} seconds`));
     }, timeoutMs);
+    if (isWindowsServer(connection)) { openOnWindows(dial, to.host, opened); } else { dial(to.host, opened); }
   });
 }

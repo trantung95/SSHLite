@@ -30,7 +30,7 @@ export function quoteForPowerShell(value: string): string {
   return `'${value.replace(/['\u2018-\u201b]/g, '$&$&')}'`;
 }
 
-function literal(value: ScriptValue): string {
+export function powerShellLiteral(value: ScriptValue): string {
   if (typeof value === 'string') { return quoteForPowerShell(value); }
   if (typeof value === 'boolean') { return value ? '$true' : '$false'; }
   if (typeof value === 'number') { return String(value); }
@@ -43,13 +43,17 @@ function literal(value: ScriptValue): string {
  * line with "\n". An error it does not catch goes to stderr as one line, with exit code 1.
  */
 export function powerShellCommand(script: string, values: Record<string, ScriptValue> = {}): string {
-  const variables = Object.entries(values).map(([name, value]) => `$${name}=${literal(value)}\n`).join('');
+  const variables = Object.entries(values).map(([name, value]) => `$${name}=${powerShellLiteral(value)}\n`).join('');
   const full =
     '$ErrorActionPreference=\'Stop\'\n$ProgressPreference=\'SilentlyContinue\'\n' +
     '$out=New-Object IO.StreamWriter([Console]::OpenStandardOutput(),(New-Object Text.UTF8Encoding $false),65536)\n' +
     '$out.NewLine="`n"\n$out.WriteLine(\'SSHLITE_OUTPUT_START\')\n' +
     `try{\n${variables}${script}\n}catch{$out.Flush();[Console]::Error.WriteLine($_.Exception.GetBaseException().Message);exit 1}finally{$out.Flush()}`;
-  const start = '$ProgressPreference=\'SilentlyContinue\';$o=New-Object Text.UTF8Encoding $false;[Console]::OutputEncoding=$o;';
+  return encodedPowerShell(full, '$ProgressPreference=\'SilentlyContinue\';$o=New-Object Text.UTF8Encoding $false;[Console]::OutputEncoding=$o;');
+}
+
+/** A script as one word that no shell interprets, without anything around it. For a terminal; else use powerShellCommand. */
+export function encodedPowerShell(full: string, start = ''): string {
   const encode = (text: string) => 'powershell.exe -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ' +
     Buffer.from(text, 'utf16le').toString('base64');
   // Packed only when it has to be: virus scanners take longer over a script that unpacks another
@@ -58,7 +62,7 @@ export function powerShellCommand(script: string, values: Record<string, ScriptV
   const packed = zlib.gzipSync(Buffer.from(full, 'utf8'), { level: 9 }).toString('base64');
   const command = encode(
     start + '&([ScriptBlock]::Create((New-Object IO.StreamReader((New-Object IO.Compression.GZipStream(' +
-    `(New-Object IO.MemoryStream(,[Convert]::FromBase64String('${packed}'))),[IO.Compression.CompressionMode]::Decompress)),$o)).ReadToEnd()))`);
+    `(New-Object IO.MemoryStream(,[Convert]::FromBase64String('${packed}'))),[IO.Compression.CompressionMode]::Decompress)))).ReadToEnd()))`);
   if (command.length > MAX_COMMAND_LENGTH) {
     throw new Error('The command is too long for a Windows server');
   }

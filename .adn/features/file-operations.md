@@ -303,7 +303,7 @@ Delete and create-folder commands also use `refreshFolder()` for targeted cache 
 
 A file gets its name only when it is complete, so a cancelled or cut upload leaves the old one. The same holds when the local file changes while it is read, and when the disk of the server is full.
 
-Exception (`moreThanMode.ts`): a file with an access control list or with hard links is written in place, because a new file under the name would lose them. FTP writes in place only when the server refuses the temporary name. A cut upload can leave such a file incomplete, and the error says so. BusyBox `ls` does not show access control lists, so on Alpine only hard links are recognised.
+Exception (`moreThanMode.ts`): a file with an access control list or with hard links is written in place, because a new file under the name would lose them. FTP writes in place only when the server refuses the temporary name. A cut upload can leave such a file incomplete, and the error says so. BusyBox `ls` does not show access control lists, so on Alpine only hard links are recognised. On a Windows server, files marked "hidden", "system" or "read-only" count too; writing to a read-only one fails.
 Addresses of other schemes than `file:` are refused and named. Upload commands are on folder rows; a server row takes a drop.
 
 ## Change Permissions (`changePermissions.ts`)
@@ -312,9 +312,9 @@ A quick pick with one tick for each bit; the title shows the octal mode. After s
 
 ## Archives And Follow Log
 
-- `archives.ts`: **Compress...** and **Extract Here** run `tar`, `zip` and `unzip` of the server through `serverJob.ts`. The work happens in a folder next to the result, which is moved to its name at the end, so nothing is overwritten and a cancel leaves nothing. One unreadable file means no archive.
+- `archives.ts`: **Compress...** and **Extract Here** run `tar`, `zip` and `unzip` of the server through `serverJob.ts`. The work happens in a folder next to the result, which is moved to its name at the end, so nothing is overwritten and a cancel leaves nothing. One unreadable file means no archive. A Windows server uses `windowsArchives.ts` instead (see [windows-servers.md](windows-servers.md)).
 - `serverJob.ts`: a script that ends when its input ends. That covers both Cancel and a lost connection, so no job goes on unseen. It ends its own processes with `KILL`: dash and BusyBox `sh` can lose a `TERM` that reaches a process just started, and the job then never ends.
-- `followLog.ts`: types `tail -n 200 -F <file>` in a normal terminal (`Get-Content -Wait` on Windows), so `Ctrl+C` works as everywhere. With Sudo Mode, `sudo` asks in the terminal.
+- `followLog.ts`: types `tail -n 200 -F <file>` in a normal terminal (a PowerShell loop that does the same on Windows), so `Ctrl+C` works as everywhere. With Sudo Mode, `sudo` asks in the terminal.
 
 ---
 
