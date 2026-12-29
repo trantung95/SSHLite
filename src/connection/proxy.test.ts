@@ -363,6 +363,7 @@ describe('proxy command', () => {
       }`);
     relay = `node "${script}" ${target.port}`;
     window.showWarningMessage.mockResolvedValue('Run');
+    setMockConfig('sshLite.connectionTimeout', 20000); // two programs start first, slow on a busy computer
   });
   const alive = (): boolean => {
     try {
