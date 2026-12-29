@@ -4913,12 +4913,18 @@ export class FileService {
       createBackup = opts.createBackup !== false;
     } else {
       // Show warning with backup option
-      const confirm = await vscode.window.showWarningMessage(
-        `Delete "${remoteFile.name}"?\n\nA backup will be created before deletion.`,
-        { modal: true, detail: `This ${typeLabel} will be backed up to a private folder on the server (${this.backupFolderOf(connection)}) before deletion.` },
-        'Delete with Backup',
-        'Delete Permanently'
-      );
+      const confirm = hasCapability(connection, 'supportsServerBackup')
+        ? await vscode.window.showWarningMessage(
+            `Delete "${remoteFile.name}"?\n\nA backup will be created before deletion.`,
+            { modal: true, detail: `This ${typeLabel} will be backed up to a private folder on the server (${this.backupFolderOf(connection)}) before deletion.` },
+            'Delete with Backup',
+            'Delete Permanently'
+          )
+        : await vscode.window.showWarningMessage(
+            `Delete "${remoteFile.name}" permanently?`,
+            { modal: true, detail: `No backup is possible on this kind of server. This ${typeLabel} cannot be restored.` },
+            'Delete Permanently'
+          );
 
       if (!confirm) {
         return false;

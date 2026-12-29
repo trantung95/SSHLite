@@ -61,6 +61,7 @@ import { parseHostInfoFromPath as parseHostInfo, isInSshTempDir, hasSshPrefix } 
 import { setDiagOutputChannel, refreshDiagEnabled, infoLog } from './utils/diagnosticLog';
 import { setTabPrefixMode, TabPrefixMode } from './utils/connectionPrefix';
 import { buildHostId, routeFields } from './utils/hostId';
+import { bulkDeleteQuestion } from './utils/deleteQuestion';
 import { resolveTreeSelection } from './utils/treeSelection';
 import { normalizeTypedPath, withServerCase } from './utils/windowsServer';
 import { ensureCapability, hasCapability, ConnectionCapabilityKey } from './utils/capabilityGuard';
@@ -2128,17 +2129,13 @@ export function activate(context: vscode.ExtensionContext): void {
       // Bulk path: one summary confirm, then loop with skipConfirm so each
       // item doesn't show its own dialog. We collect distinct (connId, parent)
       // pairs and refresh each once at the end.
-      const sample = targets.slice(0, 5).map((t) => t.file.name).join(', ');
-      const more = targets.length > 5 ? `, +${targets.length - 5} more` : '';
+      const question = bulkDeleteQuestion(targets);
       const choice = await vscode.window.showWarningMessage(
-        `Delete ${targets.length} items? (${sample}${more})`,
-        {
-          modal: true,
-          detail: 'Each item will be backed up before deletion. Use single-item delete if you want to choose "Delete Permanently" per item.',
-        },
-        'Delete with Backup'
+        question.message,
+        { modal: true, detail: question.detail },
+        question.button
       );
-      if (choice !== 'Delete with Backup') {
+      if (choice !== question.button) {
         logResult('deleteRemote', false, `bulk cancelled (${targets.length} items)`);
         return;
       }
