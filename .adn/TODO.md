@@ -1,16 +1,14 @@
 # SSH Lite -- Planned / TODO
 
-## Known bugs, not fixed yet (found 2026-12-28 while recording the README images)
-1. `src/services/FileService.ts` near line 3905: the status "Downloading ..." has a 30 s timeout and is never disposed, so it keeps spinning after the download is done. Same pattern with 5 s near line 3423 ("Refreshing ...").
-2. `src/services/FileService.ts` near line 3138: on a server without `inotifywait` or `fswatch` the open file is polled every second, and each poll shows "Refreshing ..." for 2 s, so the spinner never stops.
-3. `src/providers/FileTreeProvider.ts` near line 524: a row drawn during such a poll stays at "Loading /path...", because nothing redraws it when loading ends. A full refresh is avoided there on purpose (it loses the expansion state and tooltips), so redraw only that row.
-4. The file name filter `*.js` also shows `package.json`. Seen in the Remote Files tree; cause not confirmed, probably a substring match.
+## Noticed, not fixed yet (found 2026-12-29 while building the roadmap features)
+1. Sockets and block devices look like folders in the Remote Files tree.
+2. A filtered row of an FTP (File Transfer Protocol) server shows menu entries that need SSH (Secure Shell): the context value loses its `.ftp` part.
+3. `~/.ssh-lite/audit.json` is rewritten as a whole at every entry. It was 60 MB on one computer.
+4. `src/extension.ts`: the two-minute timer around `stopAutoReconnect` is not cleared when the extension is deactivated.
+5. An upload that is cut by a jump host that dies without a word fails only after about 60 seconds.
 
-5. `src/services/FileService.ts` near line 4915: on an FTP server the delete question offers "Delete with Backup" and says a backup will be created, but no backup is made and the file is deleted without a warning (`supportsServerBackup` is false, so the "Could not back up" question is skipped).
-6. `sshLite.largeFileSizeThreshold` has no effect: the 100 MB limit is a constant in `src/services/FileService.ts`.
-7. `src/extension.ts` `sshLite.pasteRemoteItem`: after Paste on a server row the new file is on the server but the tree does not show it until Refresh. The home folder is cached under the key `~`, while `refreshFolder` gets the resolved path (`/home/<user>`), so nothing is marked for reload. Pasting on a folder row works. Seen 2026-12-29 while recording docs/guide.
-
-To reproduce 2 and 3 with the servers of `docs/screenshots`, remove `inotifywait` from the container first.
+## Ideas, only when users ask
+Docker containers (list, logs, shell), access for AI agents through MCP (Model Context Protocol), a translated interface. Decided against: folder synchronisation in both directions (lost data), dashboards that refresh by themselves, anything installed on the server.
 
 ## Native search tools -- SHIPPED (core) in this change
 - Per-connection auto-detection of ripgrep / fd / parallel-grep / mdfind / plocate (`sshLite.searchNativeTools`, default `auto`). Content search uses `rg --no-ignore --hidden` (grep parity) or `find -print0 | xargs -0 -P grep` on multi-core/busybox; filename search uses `fd` or `find -prune`; macOS uses `mdfind`. Universal `find -prune` + guarded `LC_ALL=C` apply on every server. Three-tier runtime fallback (detection / execution-stderr / degrade-and-remember) guarantees grep/find is always the safety net. Pure builders in `src/connection/searchCommandBuilder.ts`; fixed a latent busybox `grep --include` silent-0-results bug. Unit-tested (`searchCommandBuilder.test.ts` + SSHConnection native-tools tests); docker regression suite in `src/integration/docker-ssh-search-tools.test.ts` (run `npm run test:docker:search-tools`, needs Docker).

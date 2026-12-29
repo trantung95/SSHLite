@@ -5,6 +5,21 @@ Add new entries as bugs are found, mistakes are made, or better approaches are d
 
 ---
 
+## 2026-12-29 - Jump hosts, proxies, uploads, groups: tested on a lab of 17 containers
+
+LESSONS:
+1. **Run every regression test once without the fix.** Two tests for "the server is gone but the row stays connected" passed without it: background commands still in flight noticed the loss, and the test server closed channels in a way that OpenSSH does not. Reverse the fix with `git apply -R`, see the test fail, apply it again.
+2. A channel through a jump host (`forwardOut`) can end with `end` only, never `close`. Everything built on a stream that is not a socket (`sock` option of ssh2) must be closed by us on `end`.
+3. When ssh2 throws from `connect()` (for example an unreadable private key), the `sock` that was passed in stays open. Destroy it in the catch.
+4. An id made of `host:port:user` is not enough once routes exist: the same private address behind two jump hosts is two servers. The route is part of the id, and old saved data is not guessed over to a new id.
+5. A list of host keys from outside (`known_hosts`) may answer "never seen before", but must never silence "the key has changed".
+6. vsftpd as the first process of a container ends when a session process dies in an unlucky moment. Give it an init process (`init: true`).
+7. A suite that stops a shared container (jump host) must not run next to a suite that uses it.
+8. A container image is not the file in the repository: a lab check failed because four images were built from an older start script. Rebuild before believing a failure or a success.
+9. A nested git worktree inside the repository ends up in the `.vsix` (89 MB instead of 5 MB). Look at the size that `vsce package` prints.
+
+---
+
 ## 2026-12-23 - Hosts panel sweep: every feature, real servers, several operating systems
 
 LESSONS:
