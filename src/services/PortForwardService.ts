@@ -2,7 +2,8 @@ import * as vscode from 'vscode';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { SSHConnection } from '../connection/SSHConnection';
 import { PortForwardTreeProvider } from '../providers/PortForwardTreeProvider';
-import { IPortForward, ISavedPortForwardRule } from '../types';
+import { IPortForward, ISavedPortForwardRule, PortForwardDirection } from '../types';
+import { directionOf, ForwardRule, forwardLabel, listenPort, ruleKey } from '../utils/portForwardRules';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { assertCapability, hasCapability } from '../utils/capabilityGuard';
 import { formatErrorMessage, portForwardStepTitle, validatePort } from '../ui/nativeFeedback';
@@ -17,6 +18,65 @@ interface SavedPortForwardIndex {
 interface SavedRulesWriteLifecycle {
   generation: number;
   context: vscode.ExtensionContext | null;
+}
+
+/** The first question of the prompt. Local is on top, so Enter goes the usual way. */
+const FORWARD_KINDS: Array<vscode.QuickPickItem & { direction: PortForwardDirection }> = [
+  {
+    direction: 'local',
+    label: 'Open a server port on this computer',
+    description: 'Connect to localhost here and reach a service that the server can reach',
+  },
+  {
+    direction: 'remote',
+    label: 'Let the server reach a port on this computer',
+    description: 'Programs on the server connect to a port there and arrive here',
+  },
+  {
+    direction: 'dynamic',
+    label: 'Browse through this server (SOCKS proxy)',
+    description: 'Programs that use the proxy go out from the server',
+  },
+];
+
+function startOn(connection: SSHConnection, rule: ForwardRule): Promise<void> {
+  switch (directionOf(rule)) {
+    case 'remote':
+      return connection.forwardReverse(rule.remotePort, rule.remoteHost, rule.localPort);
+    case 'dynamic':
+      return connection.forwardSocks(rule.localPort);
+    default:
+      return connection.forwardPort(rule.localPort, rule.remoteHost, rule.remotePort);
+  }
+}
+
+function stopOn(connection: SSHConnection, rule: ForwardRule): Promise<void> {
+  return directionOf(rule) === 'local'
+    ? connection.stopForward(rule.localPort)
+    : connection.stopForward(listenPort(rule), directionOf(rule));
+}
+
+function showAsActive(tree: PortForwardTreeProvider, connectionId: string, rule: ForwardRule): void {
+  if (directionOf(rule) === 'local') {
+    tree.addForward(connectionId, rule.localPort, rule.remoteHost, rule.remotePort);
+  } else {
+    tree.addForward(connectionId, rule.localPort, rule.remoteHost, rule.remotePort, directionOf(rule));
+  }
+}
+
+function hideActive(tree: PortForwardTreeProvider, connectionId: string, rule: ForwardRule): void {
+  if (directionOf(rule) === 'local') {
+    tree.removeForward(rule.localPort, connectionId);
+  } else {
+    tree.removeForward(listenPort(rule), connectionId, directionOf(rule));
+  }
+}
+
+/** What the status bar calls a forward. */
+function statusText(rule: ForwardRule, serverName: string): string {
+  return directionOf(rule) === 'local'
+    ? `localhost:${rule.localPort} → ${rule.remoteHost}:${rule.remotePort}`
+    : forwardLabel(rule, serverName);
 }
 
 /**
@@ -147,13 +207,14 @@ export class PortForwardService {
   }
 
   /**
-   * Save a port forward rule (dedup by localPort+remoteHost+remotePort)
+   * Save a port forward rule (dedup by kind+localPort+remoteHost+remotePort)
    */
   async saveRule(
     hostId: string,
     localPort: number,
     remoteHost: string,
-    remotePort: number
+    remotePort: number,
+    direction?: PortForwardDirection
   ): Promise<ISavedPortForwardRule> {
     return this.enqueueSavedRulesWrite(async (lifecycle) => {
       if (!this.isCurrentLifecycle(lifecycle)) {
@@ -162,9 +223,8 @@ export class PortForwardService {
       const hostRules = this.savedRules[hostId] ?? [];
 
       // Dedup: check if an identical rule already exists
-      const existing = hostRules.find(
-        (r) => r.localPort === localPort && r.remoteHost === remoteHost && r.remotePort === remotePort
-      );
+      const wanted = ruleKey({ direction, localPort, remoteHost, remotePort });
+      const existing = hostRules.find((r) => ruleKey(r) === wanted);
       if (existing) {
         return existing;
       }
@@ -174,6 +234,8 @@ export class PortForwardService {
         localPort,
         remoteHost,
         remotePort,
+        // Absent for local, so these rules stay as older versions wrote them
+        ...(direction && direction !== 'local' ? { direction } : {}),
       };
 
       const nextSavedRules: SavedPortForwardIndex = {
@@ -241,6 +303,18 @@ export class PortForwardService {
       return;
     }
 
+    const kind = await vscode.window.showQuickPick(FORWARD_KINDS, {
+      title: portForwardStepTitle(1),
+      placeHolder: 'What should the port forward do?',
+      ignoreFocusOut: true,
+    });
+    if (!kind) {
+      diagLog('port-forward', 'prompt-cancelled', { step: 1 });
+      return;
+    }
+    const direction = directionOf(kind);
+    const steps = direction === 'dynamic' ? 3 : 4;
+
     // Select connection
     const connectionItems = connections.map((connection) => ({
       label: connection.host.name,
@@ -249,73 +323,114 @@ export class PortForwardService {
     }));
 
     const selectedConnection = await vscode.window.showQuickPick(connectionItems, {
-      title: portForwardStepTitle(1),
+      title: portForwardStepTitle(2, steps),
       placeHolder: 'Select SSH connection',
       ignoreFocusOut: true,
     });
 
     if (!selectedConnection) {
-      diagLog('port-forward', 'prompt-cancelled', { step: 1 });
+      diagLog('port-forward', 'prompt-cancelled', { step: 2 });
       return;
     }
     diagLog('port-forward', 'prompt-server-selected', {
       connectionId: selectedConnection.connection.id,
       hostName: selectedConnection.connection.host.name,
+      direction,
     });
 
-    // Get remote port first — this is the port the user wants to reach
-    const remotePortStr = await vscode.window.showInputBox({
-      title: portForwardStepTitle(2),
-      prompt: 'Enter the service port on the destination host',
+    const rule = direction === 'dynamic'
+      ? await this.askProxyPort(connections)
+      : await this.askRoute(direction, selectedConnection.connection, connections);
+    if (!rule) {
+      return;
+    }
+
+    // Create the forward
+    await this.forwardPort(selectedConnection.connection, rule.localPort, rule.remoteHost, rule.remotePort, {
+      interactiveCreate: true,
+      direction: rule.direction,
+    });
+  }
+
+  private async askProxyPort(connections: SSHConnection[]): Promise<ForwardRule | undefined> {
+    const taken = new Set(connections.flatMap((connection) => connection.getActiveForwards()));
+    const port = await vscode.window.showInputBox({
+      title: portForwardStepTitle(3, 3),
+      prompt: 'Enter the listening port on this computer',
+      value: '1080',
+      ignoreFocusOut: true,
+      validateInput: (value) => validatePort(value, taken),
+    });
+    if (!port) {
+      diagLog('port-forward', 'prompt-cancelled', { step: 3 });
+      return undefined;
+    }
+    return { direction: 'dynamic', localPort: Number(port), remoteHost: '', remotePort: 0 };
+  }
+
+  /** The target of a local or reverse forward, then the port to listen on. */
+  private async askRoute(
+    direction: 'local' | 'remote',
+    connection: SSHConnection,
+    connections: SSHConnection[]
+  ): Promise<ForwardRule | undefined> {
+    const reverse = direction === 'remote';
+    // Get the target port first — this is the port the user wants to reach
+    const targetPort = await vscode.window.showInputBox({
+      title: portForwardStepTitle(3),
+      prompt: reverse
+        ? 'Enter the port on this computer that the server should reach'
+        : 'Enter the service port on the destination host',
       placeHolder: '8080',
       ignoreFocusOut: true,
       validateInput: (value) => validatePort(value),
     });
 
-    if (!remotePortStr) {
-      diagLog('port-forward', 'prompt-cancelled', { step: 2, field: 'destination-port' });
-      return;
+    if (!targetPort) {
+      diagLog('port-forward', 'prompt-cancelled', { step: 3, field: 'destination-port' });
+      return undefined;
     }
 
-    const remotePort = Number(remotePortStr);
-
-    // Get destination host — usually the SSH server itself (localhost)
-    const remoteHost = await vscode.window.showInputBox({
-      title: portForwardStepTitle(2),
-      prompt: 'Enter the destination host. localhost means the SSH server itself',
+    // Get destination host — usually the machine at the other end itself (localhost)
+    const targetHost = await vscode.window.showInputBox({
+      title: portForwardStepTitle(3),
+      prompt: reverse
+        ? 'Enter the host that has this port. localhost means this computer'
+        : 'Enter the destination host. localhost means the SSH server itself',
       value: 'localhost',
       ignoreFocusOut: true,
     });
 
-    if (!remoteHost) {
-      diagLog('port-forward', 'prompt-cancelled', { step: 2, field: 'destination-host' });
-      return;
+    if (!targetHost) {
+      diagLog('port-forward', 'prompt-cancelled', { step: 3, field: 'destination-host' });
+      return undefined;
     }
 
-    // Get local port — the port on the user's machine
-    const unavailableLocalPorts = new Set(
-      connections.flatMap((connection) => connection.getActiveForwards())
+    const taken = new Set(
+      reverse
+        ? connection.getActiveReverseForwards()
+        : connections.flatMap((each) => each.getActiveForwards())
     );
-
-    const localPortStr = await vscode.window.showInputBox({
-      title: portForwardStepTitle(3),
-      prompt: 'Enter the listening port on this computer',
-      value: remotePortStr, // Default to same as remote
+    const listening = await vscode.window.showInputBox({
+      title: portForwardStepTitle(4),
+      prompt: reverse
+        ? 'Enter the port to open on the server. Only the server itself can use it, unless its GatewayPorts setting is yes'
+        : 'Enter the listening port on this computer',
+      value: targetPort, // Default to same as the target
       ignoreFocusOut: true,
-      validateInput: (value) => validatePort(value, unavailableLocalPorts),
+      validateInput: (value) => reverse
+        ? validatePort(value) ?? (taken.has(Number(value)) ? `Server port ${value} is already forwarded` : null)
+        : validatePort(value, taken),
     });
 
-    if (!localPortStr) {
-      diagLog('port-forward', 'prompt-cancelled', { step: 3 });
-      return;
+    if (!listening) {
+      diagLog('port-forward', 'prompt-cancelled', { step: 4 });
+      return undefined;
     }
 
-    const localPort = Number(localPortStr);
-
-    // Create the forward
-    await this.forwardPort(selectedConnection.connection, localPort, remoteHost, remotePort, {
-      interactiveCreate: true,
-    });
+    return reverse
+      ? { direction, localPort: Number(targetPort), remoteHost: targetHost, remotePort: Number(listening) }
+      : { localPort: Number(listening), remoteHost: targetHost, remotePort: Number(targetPort) };
   }
 
   /**
@@ -326,15 +441,18 @@ export class PortForwardService {
     localPort: number,
     remoteHost: string,
     remotePort: number,
-    options: { interactiveCreate?: boolean } = {}
+    options: { interactiveCreate?: boolean; direction?: PortForwardDirection } = {}
   ): Promise<void> {
     // Backstop: FTP has no port forwarding. Covers promptForwardPort,
     // activateSavedForward, and restoreSavedForwards (all route through here).
     assertCapability(connection, 'supportsPortForward');
+    const rule: ForwardRule = { direction: options.direction, localPort, remoteHost, remotePort };
+    const direction = directionOf(rule);
     const t0 = Date.now();
     infoLog('port-forward', 'create/begin', {
       connectionId: connection.id,
       hostName: connection.host.name,
+      direction,
       localPort,
       remoteHost,
       remotePort,
@@ -346,19 +464,19 @@ export class PortForwardService {
     const operationLifecycleGeneration = this.lifecycleGeneration;
     const operationTreeProvider = this.treeProvider;
     try {
-      await connection.forwardPort(localPort, remoteHost, remotePort);
+      await startOn(connection, rule);
       listenerStarted = true;
       failureStage = 'tree';
 
       // Update tree provider
       if (operationTreeProvider) {
         treeRowMutationAttempted = true;
-        operationTreeProvider.addForward(connection.id, localPort, remoteHost, remotePort);
+        showAsActive(operationTreeProvider, connection.id, rule);
       }
 
       // Auto-save the rule for persistence
       failureStage = 'persistence';
-      const savedRule = await this.saveRule(connection.id, localPort, remoteHost, remotePort);
+      const savedRule = await this.saveRule(connection.id, localPort, remoteHost, remotePort, options.direction);
       persistenceCompleted = true;
       failureStage = 'feedback';
       this.clearRestoreFailure(connection.id, savedRule.id);
@@ -370,23 +488,24 @@ export class PortForwardService {
         remotePort,
         durationMs: Date.now() - t0,
       });
+      const route = statusText(rule, connection.host.name);
       const status = options.interactiveCreate
-        ? `$(check) Port forward created and saved: localhost:${localPort} → ${remoteHost}:${remotePort}`
-        : `$(check) Port forward: localhost:${localPort} → ${remoteHost}:${remotePort}`;
+        ? `$(check) Port forward created and saved: ${route}`
+        : `$(check) Port forward: ${route}`;
       vscode.window.setStatusBarMessage(status, 5000);
     } catch (error) {
       const e = error as Error;
       let retrySafe = !listenerStarted;
       if (listenerStarted && !persistenceCompleted) {
         try {
-          await connection.stopForward(localPort);
+          await stopOn(connection, rule);
           if (
             treeRowMutationAttempted &&
             operationTreeProvider &&
             operationLifecycleGeneration === this.lifecycleGeneration &&
             operationTreeProvider === this.treeProvider
           ) {
-            operationTreeProvider.removeForward(localPort, connection.id);
+            hideActive(operationTreeProvider, connection.id, rule);
           }
           retrySafe = true;
           infoLog('port-forward', 'create-rollback-completed', {
@@ -423,6 +542,8 @@ export class PortForwardService {
           recovery = 'Check storage access and try again';
         } else if (failureStage === 'tree') {
           recovery = 'Refresh the Port Forwards view and try again';
+        } else if (direction === 'remote' && /refused|already forwarded/i.test(e.message)) {
+          recovery = 'Choose another server port or check the server settings';
         } else if (/address|already forwarded|EADDRINUSE/i.test(e.message)) {
           recovery = 'Choose another local port and try again';
         } else {
@@ -464,20 +585,22 @@ export class PortForwardService {
 
     infoLog('port-forward', 'stop/begin', {
       connectionId: forward.connectionId,
+      direction: directionOf(forward),
       localPort: forward.localPort,
       remoteHost: forward.remoteHost,
       remotePort: forward.remotePort,
     });
     try {
-      await connection.stopForward(forward.localPort);
+      await stopOn(connection, forward);
 
       // Remove active forward from tree (saved rule remains visible as dimmed)
       if (this.treeProvider) {
-        this.treeProvider.removeForward(forward.localPort, forward.connectionId);
+        hideActive(this.treeProvider, forward.connectionId, forward);
       }
 
       infoLog('port-forward', 'stop/success', { connectionId: forward.connectionId, localPort: forward.localPort });
-      vscode.window.setStatusBarMessage(`$(check) Port forward stopped: localhost:${forward.localPort}`, 3000);
+      const listenedOn = directionOf(forward) === 'remote' ? connection.host.name : 'localhost';
+      vscode.window.setStatusBarMessage(`$(check) Port forward stopped: ${listenedOn}:${listenPort(forward)}`, 3000);
     } catch (error) {
       const e = error as Error;
       infoLog('port-forward', 'stop/failed', { connectionId: forward.connectionId, localPort: forward.localPort, errorName: e.name, errorMessage: e.message });
@@ -499,8 +622,10 @@ export class PortForwardService {
 
     if (connection && hasCapability(connection, 'supportsPortForward')) {
       for (const forward of forwards) {
+        // Closing the login closes the server's ports; a silent server must not delay that
+        if (directionOf(forward) === 'remote') continue;
         try {
-          await connection.stopForward(forward.localPort);
+          await stopOn(connection, forward);
         } catch {
           // Connection may already be dead, ignore errors
         }
@@ -509,7 +634,7 @@ export class PortForwardService {
 
     // Remove active forwards from tree (saved rules will re-render as dimmed)
     for (const forward of forwards) {
-      this.treeProvider.removeForward(forward.localPort, connectionId);
+      hideActive(this.treeProvider, connectionId, forward);
     }
   }
 
@@ -539,11 +664,11 @@ export class PortForwardService {
 
     for (const rule of rules) {
       try {
-        await connection.forwardPort(rule.localPort, rule.remoteHost, rule.remotePort);
+        await startOn(connection, rule);
         this.clearRestoreFailure(connection.id, rule.id);
 
         if (this.treeProvider) {
-          this.treeProvider.addForward(connection.id, rule.localPort, rule.remoteHost, rule.remotePort);
+          showAsActive(this.treeProvider, connection.id, rule);
         }
 
         restored++;
@@ -603,7 +728,9 @@ export class PortForwardService {
       return;
     }
 
-    await this.forwardPort(connection, rule.localPort, rule.remoteHost, rule.remotePort);
+    await this.forwardPort(connection, rule.localPort, rule.remoteHost, rule.remotePort, {
+      direction: rule.direction,
+    });
   }
 
   /**

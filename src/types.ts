@@ -109,9 +109,9 @@ export interface ISavedPortForwardRule {
   direction?: PortForwardDirection;
   /** Port on this computer: listened on, or for 'remote' the port that is connected to */
   localPort: number;
-  /** Remote host (usually localhost or 127.0.0.1) */
+  /** Target host (usually localhost); for 'remote' it is reached from this computer. '' for 'dynamic' */
   remoteHost: string;
-  /** Remote port */
+  /** Port on the server side; for 'remote' the port the server listens on. 0 for 'dynamic' */
   remotePort: number;
 }
 
@@ -242,8 +242,12 @@ export interface ISSHConnection extends IConnection {
 
   /** Forward a local port to a remote port */
   forwardPort(localPort: number, remoteHost: string, remotePort: number): Promise<void>;
-  /** Stop a port forward */
-  stopForward(localPort: number): Promise<void>;
+  /** Forward a port on the server to a target reached from this computer */
+  forwardReverse(serverPort: number, targetHost: string, targetPort: number): Promise<void>;
+  /** Listen on this computer as a SOCKS proxy that goes out through the server */
+  forwardSocks(localPort: number): Promise<void>;
+  /** Stop a port forward, named by the port that is listened on */
+  stopForward(port: number, direction?: PortForwardDirection): Promise<void>;
 }
 
 /** Resolve a host's transport protocol, defaulting to 'ssh' for legacy configs. */

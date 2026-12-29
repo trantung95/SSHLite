@@ -11,6 +11,7 @@ import { HostService } from './services/HostService';
 import { FileService } from './services/FileService';
 import { TerminalService, cdCommand } from './services/TerminalService';
 import { PortForwardService } from './services/PortForwardService';
+import { forwardLabel } from './utils/portForwardRules';
 import { CredentialService } from './services/CredentialService';
 import { GoogleDriveSyncService } from './services/GoogleDriveSyncService';
 import { AuditService } from './services/AuditService';
@@ -307,9 +308,6 @@ export async function handleDeleteSavedForward(
     return false;
   }
 
-  const remoteTarget = item.rule.remoteHost === 'localhost'
-    ? item.hostName
-    : item.rule.remoteHost;
   infoLog('port-forward', 'delete-requested', {
     hostId: item.hostId,
     ruleId: item.rule.id,
@@ -318,7 +316,7 @@ export async function handleDeleteSavedForward(
     remotePort: item.rule.remotePort,
   });
   const confirm = await vscode.window.showWarningMessage(
-    `Delete saved rule localhost:${item.rule.localPort} → ${remoteTarget}:${item.rule.remotePort}? ` +
+    `Delete saved rule ${forwardLabel(item.rule, item.hostName)}? ` +
       'It will not restore on future connections unless recreated. No server data will be deleted.',
     { modal: true },
     'Delete Saved Rule'

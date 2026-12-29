@@ -14,7 +14,9 @@ import {
   ConnectionError,
   SFTPError,
   SSHError,
+  PortForwardDirection,
 } from '../types';
+import { PortForwards } from './portForwards';
 import { expandPath } from '../utils/helpers';
 import { ByteReader, readLastLines, readLineRange } from '../utils/remoteLines';
 import { deleteOnWindows, moveOnWindows } from '../services/windowsFiles';
@@ -335,9 +337,8 @@ export class SSHConnection implements ISSHConnection {
   public state: ConnectionState = ConnectionState.Disconnected;
   private _client: Client | null = null;
   private _sftp: SFTPWrapper | null = null;
-  private _portForwards: Map<number, net.Server> = new Map();
-  /** Established tunnel sockets per forward (local port), destroyed on stop/disconnect. */
-  private _forwardSockets: Map<number, Set<net.Socket>> = new Map();
+  /** Port forwards of the current login; made with the first one. */
+  private _forwards: PortForwards | null = null;
   private _credential: SavedCredential | undefined;
   private _capabilities: ServerCapabilities | null = null;
   private _isWindowsServer = false;
@@ -1131,7 +1132,7 @@ export class SSHConnection implements ISSHConnection {
       connectionId: this.id,
       hadSftp: !!this._sftp,
       activeWatcherCount: this._activeWatchers.size,
-      portForwardCount: this._portForwards.size,
+      portForwardCount: this._forwards?.size ?? 0,
       hadCapabilities: !!this._capabilities,
       previousState: this.state,
     });
@@ -1161,12 +1162,8 @@ export class SSHConnection implements ISSHConnection {
     // Clear sudo state on disconnect
     this.disableSudoMode();
 
-    // Close all port forwards with error handling
-    for (const [localPort, server] of this._portForwards) {
-      this.closeForward(localPort, server);
-    }
-    this._portForwards.clear();
-    this._forwardSockets.clear();
+    this._forwards?.close();
+    this._forwards = null;
     this.setState(ConnectionState.Disconnected);
   }
 
@@ -1185,7 +1182,7 @@ export class SSHConnection implements ISSHConnection {
     infoLog('ssh-connect', 'disconnect/begin', {
       connectionId: this.id,
       hasSftp: !!this._sftp,
-      portForwardCount: this._portForwards.size,
+      portForwardCount: this._forwards?.size ?? 0,
       activeWatcherCount: this._activeWatchers.size,
       hasClient: !!this._client,
       currentState: this.state,
@@ -2619,132 +2616,48 @@ export class SSHConnection implements ISSHConnection {
     }
   }
 
+  private portForwards(): PortForwards {
+    if (!this._client || this.state !== ConnectionState.Connected) {
+      throw new ConnectionError('Not connected');
+    }
+    return (this._forwards ??= new PortForwards(this._client, this.id, this.host.name));
+  }
+
   /**
    * Forward a local port to a remote port
    */
   async forwardPort(localPort: number, remoteHost: string, remotePort: number): Promise<void> {
-    if (!this._client || this.state !== ConnectionState.Connected) {
-      throw new ConnectionError('Not connected');
-    }
-
-    if (this._portForwards.has(localPort)) {
-      infoLog('ssh-connect', 'forwardPort/duplicate', { connectionId: this.id, localPort });
-      throw new SFTPError(`Port ${localPort} is already forwarded`);
-    }
-
     diagLog('ssh-connect', 'forwardPort/begin', { connectionId: this.id, localPort, remoteHost, remotePort });
-    return new Promise((resolve, reject) => {
-      let warnedForwardError = false;
-      const sockets = new Set<net.Socket>();
-      const server = net.createServer((socket) => {
-        diagLog('ssh-connect', 'forwardPort/incoming-connection', {
-          connectionId: this.id,
-          localPort,
-          from: socket.remoteAddress + ':' + socket.remotePort,
-        });
-        sockets.add(socket);
-        socket.once('close', () => sockets.delete(socket));
-        if (!this._client) {
-          socket.destroy();
-          return;
-        }
-        this._client.forwardOut(
-          socket.remoteAddress || '127.0.0.1',
-          socket.remotePort || 0,
-          remoteHost,
-          remotePort,
-          (err, stream) => {
-            if (err) {
-              infoLog('ssh-connect', 'forwardPort/forwardOut-error', {
-                connectionId: this.id,
-                localPort,
-                remoteHost,
-                remotePort,
-                errorMessage: err.message,
-              });
-              if (!warnedForwardError) {
-                // One warning per forward (not per connection attempt) so a refused tunnel never spams.
-                warnedForwardError = true;
-                Promise.resolve(vscode.window.showWarningMessage(
-                  `Port forward localhost:${localPort} → ${remoteHost}:${remotePort} on ${this.host.name} failed: ${err.message}. ` +
-                  'The server may have AllowTcpForwarding disabled or the destination is unreachable.'
-                )).catch(() => undefined);
-              }
-              socket.end();
-              return;
-            }
-            // Handle errors on both sides to prevent unhandled 'error' events crashing the process
-            stream.on('error', () => socket.destroy());
-            socket.on('error', () => stream.destroy());
-            socket.once('close', () => stream.destroy());
-            if (socket.destroyed) {
-              // Forward was stopped while the channel was opening.
-              stream.destroy();
-              return;
-            }
-            socket.pipe(stream).pipe(socket);
-          }
-        );
-      });
-
-      server.on('error', (err) => {
-        infoLog('ssh-connect', 'forwardPort/server-error', {
-          connectionId: this.id,
-          localPort,
-          errorMessage: err.message,
-        });
-        reject(new SFTPError(`Failed to start port forward: ${err.message}`, err));
-      });
-
-      server.listen(localPort, '127.0.0.1', () => {
-        infoLog('ssh-connect', 'forwardPort/listening', { connectionId: this.id, localPort, remoteHost, remotePort });
-        this._portForwards.set(localPort, server);
-        this._forwardSockets.set(localPort, sockets);
-        resolve();
-      });
-    });
+    await this.portForwards().local(localPort, remoteHost, remotePort);
   }
 
-  /** Stop listening and destroy every established tunnel socket of one forward. */
-  private closeForward(localPort: number, server: net.Server): void {
-    const sockets = this._forwardSockets.get(localPort);
-    const socketCount = sockets?.size ?? 0;
-    try {
-      server.close();
-    } catch (err) {
-      diagLog('ssh-connect', 'forward-close-error', { connectionId: this.id, localPort, errorMessage: (err as Error).message });
-    }
-    if (sockets) {
-      for (const socket of Array.from(sockets)) {
-        try { socket.destroy(); } catch { /* ignore cleanup errors */ }
-      }
-      sockets.clear();
-    }
-    if (socketCount > 0) {
-      infoLog('ssh-connect', 'forward-sockets-destroyed', { connectionId: this.id, localPort, socketCount });
-    }
+  /** Open a port on the server that leads to targetHost:targetPort, reached from this computer. */
+  async forwardReverse(serverPort: number, targetHost: string, targetPort: number): Promise<void> {
+    await this.portForwards().reverse(serverPort, targetHost, targetPort);
+  }
+
+  /** Listen on this computer as a SOCKS proxy that goes out through the server. */
+  async forwardSocks(localPort: number): Promise<void> {
+    await this.portForwards().socks(localPort);
   }
 
   /**
-   * Stop a port forward
+   * Stop a port forward. The port is the listened one: on the server for 'remote'.
    */
-  async stopForward(localPort: number): Promise<void> {
-    const server = this._portForwards.get(localPort);
-    if (server) {
-      diagLog('ssh-connect', 'stopForward', { connectionId: this.id, localPort });
-      this.closeForward(localPort, server);
-      this._portForwards.delete(localPort);
-      this._forwardSockets.delete(localPort);
-    } else {
-      diagLog('ssh-connect', 'stopForward/not-found', { connectionId: this.id, localPort });
-    }
+  async stopForward(port: number, direction: PortForwardDirection = 'local'): Promise<void> {
+    await this._forwards?.stop(port, direction);
   }
 
   /**
-   * Get active port forwards
+   * Get active port forwards: the ports listened on on this computer
    */
   getActiveForwards(): number[] {
-    return Array.from(this._portForwards.keys());
+    return this._forwards?.localPorts() ?? [];
+  }
+
+  /** The ports that the server listens on for this connection. */
+  getActiveReverseForwards(): number[] {
+    return this._forwards?.reversePorts() ?? [];
   }
 
   /**

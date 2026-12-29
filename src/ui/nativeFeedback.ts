@@ -1,6 +1,6 @@
 /** Build the consistent title used by the native port-forward prompts. */
-export function portForwardStepTitle(step: 1 | 2 | 3): string {
-  return `Create Port Forward — Step ${step} of 3`;
+export function portForwardStepTitle(step: 1 | 2 | 3 | 4, total: 3 | 4 = 4): string {
+  return `Create Port Forward — Step ${step} of ${total}`;
 }
 
 /** Validate a Transmission Control Protocol port entered in a native input box. */

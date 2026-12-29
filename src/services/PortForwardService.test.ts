@@ -913,10 +913,12 @@ describe('PortForwardService', () => {
       mockGetAllConnections.mockReturnValue([connected]);
       (window.showQuickPick as jest.Mock).mockResolvedValue(undefined);
 
+      (window.showQuickPick as jest.Mock).mockResolvedValueOnce({ direction: 'local' });
+
       await service.promptForwardPort();
 
-      const [items, options] = (window.showQuickPick as jest.Mock).mock.calls[0];
-      expect(options.title).toBe('Create Port Forward — Step 1 of 3');
+      const [items, options] = (window.showQuickPick as jest.Mock).mock.calls[1];
+      expect(options.title).toBe('Create Port Forward — Step 2 of 4');
       expect(items.map((item: any) => item.label)).toEqual(['Connected Server']);
       expect(items[0].description).toBe('alice@connected.example.com · port 2222');
     });
@@ -959,16 +961,16 @@ describe('PortForwardService', () => {
 
       const inputCalls = (window.showInputBox as jest.Mock).mock.calls;
       expect(inputCalls[0][0]).toEqual(expect.objectContaining({
-        title: 'Create Port Forward — Step 2 of 3',
+        title: 'Create Port Forward — Step 3 of 4',
         prompt: 'Enter the service port on the destination host',
       }));
       expect(inputCalls[1][0]).toEqual(expect.objectContaining({
-        title: 'Create Port Forward — Step 2 of 3',
+        title: 'Create Port Forward — Step 3 of 4',
         prompt: 'Enter the destination host. localhost means the SSH server itself',
         value: 'localhost',
       }));
       expect(inputCalls[2][0]).toEqual(expect.objectContaining({
-        title: 'Create Port Forward — Step 3 of 3',
+        title: 'Create Port Forward — Step 4 of 4',
         prompt: 'Enter the listening port on this computer',
         value: '3000',
       }));
@@ -1020,6 +1022,7 @@ describe('PortForwardService', () => {
       (mockConn.forwardPort as jest.Mock).mockRejectedValueOnce(new Error('Address already in use'));
       mockGetAllConnections.mockReturnValue([mockConn]);
       (window.showQuickPick as jest.Mock)
+        .mockResolvedValueOnce({ direction: 'local' })
         .mockResolvedValueOnce({ connection: mockConn })
         .mockResolvedValueOnce(undefined);
       (window.showInputBox as jest.Mock)
@@ -1034,7 +1037,180 @@ describe('PortForwardService', () => {
         'Create port forward failed: Address already in use. Choose another local port and try again.',
         'Retry'
       );
-      expect(window.showQuickPick).toHaveBeenCalledTimes(2);
+      expect(window.showQuickPick).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe('reverse and SOCKS forwards', () => {
+    const reverseRule = { direction: 'remote' as const, localPort: 3000, remoteHost: 'localhost', remotePort: 9000 };
+
+    function pick(kind: string, mockConn: unknown): void {
+      mockGetAllConnections.mockReturnValue([mockConn]);
+      (window.showQuickPick as jest.Mock)
+        .mockResolvedValueOnce({ direction: kind })
+        .mockResolvedValueOnce({ connection: mockConn });
+    }
+
+    it('asks for the kind first, with the local one on top', async () => {
+      mockGetAllConnections.mockReturnValue([createMockConnection()]);
+
+      await service.promptForwardPort();
+
+      const [items, options] = (window.showQuickPick as jest.Mock).mock.calls[0];
+      expect(options.title).toBe('Create Port Forward — Step 1 of 4');
+      expect(items.map((item: any) => [item.direction, item.label])).toEqual([
+        ['local', 'Open a server port on this computer'],
+        ['remote', 'Let the server reach a port on this computer'],
+        ['dynamic', 'Browse through this server (SOCKS proxy)'],
+      ]);
+      expect(window.showQuickPick).toHaveBeenCalledTimes(1);
+    });
+
+    it('creates and saves a reverse forward from the prompts', async () => {
+      service.initialize(mockContext);
+      const mockConn = createMockConnection();
+      mockConn.getActiveReverseForwards.mockReturnValue([9100]);
+      pick('remote', mockConn);
+      (window.showInputBox as jest.Mock)
+        .mockResolvedValueOnce('3000')
+        .mockResolvedValueOnce('localhost')
+        .mockResolvedValueOnce('9000');
+
+      await service.promptForwardPort();
+
+      const inputs = (window.showInputBox as jest.Mock).mock.calls.map((call) => call[0]);
+      expect(inputs.map((input) => input.prompt)).toEqual([
+        'Enter the port on this computer that the server should reach',
+        'Enter the host that has this port. localhost means this computer',
+        'Enter the port to open on the server. Only the server itself can use it, unless its GatewayPorts setting is yes',
+      ]);
+      expect(inputs[2].value).toBe('3000');
+      expect(inputs[2].validateInput('9100')).toBe('Server port 9100 is already forwarded');
+      expect(inputs[2].validateInput('0')).toBe('Port must be between 1 and 65535');
+      expect(mockConn.forwardReverse).toHaveBeenCalledWith(9000, 'localhost', 3000);
+      expect(mockConn.forwardPort).not.toHaveBeenCalled();
+      expect(mockAddForward).toHaveBeenCalledWith(mockConn.id, 3000, 'localhost', 9000, 'remote');
+      expect(service.getSavedRules(mockConn.id)).toEqual([expect.objectContaining(reverseRule)]);
+      expect(window.setStatusBarMessage).toHaveBeenCalledWith(
+        `$(check) Port forward created and saved: ${mockConn.host.name}:9000 → localhost:3000`,
+        5000
+      );
+    });
+
+    it('creates a SOCKS proxy with one more question', async () => {
+      service.initialize(mockContext);
+      const mockConn = createMockConnection();
+      mockConn.getActiveForwards.mockReturnValue([1080]);
+      pick('dynamic', mockConn);
+      (window.showInputBox as jest.Mock).mockResolvedValueOnce('1081');
+
+      await service.promptForwardPort();
+
+      const input = (window.showInputBox as jest.Mock).mock.calls[0][0];
+      expect(input.title).toBe('Create Port Forward — Step 3 of 3');
+      expect(input.value).toBe('1080');
+      expect(input.validateInput('1080')).toBe('Local port 1080 is already forwarded');
+      expect(mockConn.forwardSocks).toHaveBeenCalledWith(1081);
+      expect(service.getSavedRules(mockConn.id)).toEqual([
+        expect.objectContaining({ direction: 'dynamic', localPort: 1081, remoteHost: '', remotePort: 0 }),
+      ]);
+    });
+
+    it('saves no direction for a local forward', async () => {
+      service.initialize(mockContext);
+      const mockConn = createMockConnection();
+
+      await service.forwardPort(mockConn as any, 3000, 'localhost', 3000);
+
+      expect(service.getSavedRules(mockConn.id)[0]).not.toHaveProperty('direction');
+    });
+
+    it('keeps a local and a reverse rule with the same numbers apart', async () => {
+      service.initialize(mockContext);
+
+      await service.saveRule('h', 3000, 'localhost', 3000);
+      await service.saveRule('h', 3000, 'localhost', 3000, 'remote');
+      await service.saveRule('h', 3000, 'localhost', 3000, 'remote');
+      await service.saveRule('h', 3000, 'localhost', 3000, 'local');
+
+      expect(service.getSavedRules('h').map((rule) => rule.direction)).toEqual([undefined, 'remote']);
+    });
+
+    it('restores every kind with its own call', async () => {
+      service.initialize(mockContext);
+      const mockConn = createMockConnection();
+      await service.saveRule(mockConn.id, 3000, 'localhost', 80);
+      await service.saveRule(mockConn.id, 3000, 'localhost', 9000, 'remote');
+      await service.saveRule(mockConn.id, 1080, '', 0, 'dynamic');
+
+      await service.restoreForwardsForConnection(mockConn as any);
+
+      expect(mockConn.forwardPort.mock.calls).toEqual([[3000, 'localhost', 80]]);
+      expect(mockConn.forwardReverse.mock.calls).toEqual([[9000, 'localhost', 3000]]);
+      expect(mockConn.forwardSocks.mock.calls).toEqual([[1080]]);
+    });
+
+    it('starts a saved reverse rule', async () => {
+      service.initialize(mockContext);
+      const mockConn = createMockConnection();
+      mockGetConnection.mockReturnValue(mockConn);
+      const rule = await service.saveRule(mockConn.id, 3000, 'localhost', 9000, 'remote');
+
+      await service.activateSavedForward(mockConn.id, rule.id);
+
+      expect(mockConn.forwardReverse).toHaveBeenCalledWith(9000, 'localhost', 3000);
+      expect(service.getSavedRules(mockConn.id)).toHaveLength(1);
+    });
+
+    it('stops a reverse forward by its server port', async () => {
+      const mockConn = createMockConnection();
+      mockGetConnection.mockReturnValue(mockConn);
+      const forward = createMockPortForward({ connectionId: mockConn.id, ...reverseRule });
+
+      await service.stopForward(forward);
+
+      expect(mockConn.stopForward.mock.calls).toEqual([[9000, 'remote']]);
+      expect(mockRemoveForward).toHaveBeenCalledWith(9000, mockConn.id, 'remote');
+    });
+
+    it('does not wait for a silent server when disconnecting', async () => {
+      const mockConn = createMockConnection();
+      mockConn.stopForward.mockReturnValue(new Promise(() => undefined));
+      mockGetConnection.mockReturnValue(mockConn);
+      mockGetForwardsForConnection.mockReturnValue([
+        createMockPortForward({ connectionId: mockConn.id, ...reverseRule }),
+      ]);
+
+      await service.deactivateAllForwardsForConnection(mockConn.id);
+
+      expect(mockConn.stopForward).not.toHaveBeenCalled(); // closing the login closes the server's ports
+      expect(mockRemoveForward).toHaveBeenCalledWith(9000, mockConn.id, 'remote');
+    });
+
+    it('takes back a reverse forward that could not be saved', async () => {
+      service.initialize(mockContext);
+      const mockConn = createMockConnection();
+      mockGlobalState.update.mockRejectedValueOnce(new Error('Storage unavailable'));
+
+      await service.forwardPort(mockConn as any, 3000, 'localhost', 9000, { direction: 'remote' });
+
+      expect(mockConn.stopForward).toHaveBeenCalledWith(9000, 'remote');
+      expect(mockRemoveForward).toHaveBeenCalledWith(9000, mockConn.id, 'remote');
+    });
+
+    it('suggests another server port when the server refuses one', async () => {
+      const mockConn = createMockConnection();
+      mockConn.forwardReverse.mockRejectedValue(new Error('The server refused to open port 80.'));
+
+      await service.forwardPort(mockConn as any, 3000, 'localhost', 80, {
+        direction: 'remote',
+        interactiveCreate: true,
+      });
+
+      expect(window.showErrorMessage).toHaveBeenCalledWith(
+        'Create port forward failed: The server refused to open port 80. Choose another server port or check the server settings.',
+        'Retry'
+      );
     });
   });
 });
