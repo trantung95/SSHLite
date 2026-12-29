@@ -198,7 +198,8 @@
       {
         "command": "sshLite.setConnectionRoute",
         "title": "Set Connection Route...",
-        "category": "SSH Lite"
+        "category": "SSH Lite",
+        "icon": "$(plug)"
       },
       {
         "command": "sshLite.refreshHosts",

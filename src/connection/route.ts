@@ -6,7 +6,7 @@ import { infoLog } from '../utils/diagnosticLog';
 import { routeFields } from '../utils/hostId';
 import { askInTurn, askLoginInput } from '../utils/loginQuestions';
 import { parseProxyUrl, proxyName, type ProxyAddress } from '../utils/proxyUrl';
-import { checkJumpHosts, resolveJumpHost, useJumpHost } from './jumpHosts';
+import { checkJumpHosts, resolveJumpHost, useJumpHost, type NewJumpHost } from './jumpHosts';
 import { expandProxyCommand, proxyCommandHash, runProxyCommand } from './proxyCommand';
 import { connectThroughProxy, ProxyLoginNeeded } from './proxyHandshake';
 import { cancelledError, routeError } from './routeErrors';
@@ -27,6 +27,7 @@ export interface RouteOptions {
   /** A reconnect nobody is watching. */
   background: boolean;
   timeoutMs: number;
+  newJumpHost: NewJumpHost;
 }
 
 const APPROVED_COMMANDS_KEY = 'sshLite.approvedProxyCommands';

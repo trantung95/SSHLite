@@ -1,12 +1,12 @@
 import type { ClientChannel } from 'ssh2';
 import type * as vscode from 'vscode';
-import { CredentialService } from '../services/CredentialService';
+import { CredentialService, type SavedCredential } from '../services/CredentialService';
 import { HostService } from '../services/HostService';
 import { ConnectionState, getConnectionType, type IHostConfig } from '../types';
 import { infoLog } from '../utils/diagnosticLog';
 import { buildHostId, isEndpointHost, routeFields } from '../utils/hostId';
 import { cancelledError, jumpHostError, routeError } from './routeErrors';
-import { SSHConnection } from './SSHConnection';
+import type { SSHConnection } from './SSHConnection';
 
 /** More jump hosts than this in a row can only be a mistake. */
 const MAX_JUMP_HOSTS = 10;
@@ -100,6 +100,9 @@ interface Shared {
   users: number;
 }
 
+/** Makes the connection to a jump host. Passed in, because SSHConnection itself uses this file. */
+export type NewJumpHost = (host: IHostConfig, credential?: SavedCredential) => SSHConnection;
+
 /** Open jump hosts by id. Servers behind the same one share it, and it closes with the last of them. */
 const shared = new Map<string, Shared>();
 
@@ -115,10 +118,10 @@ export interface Tunnel {
 /** Log in to a jump host, or join the login of another server that needs the same one. */
 export async function useJumpHost(
   host: IHostConfig,
-  o: { token: vscode.CancellationToken; background: boolean }
+  o: { token: vscode.CancellationToken; background: boolean; newJumpHost: NewJumpHost }
 ): Promise<Tunnel> {
   const existing = shared.get(host.id);
-  const entry = existing ?? start(host);
+  const entry = existing ?? start(host, o.newJumpHost);
   entry.users++;
   // A reconnect in the background must not cost a saved password; a login the user started may
   entry.connection.keepSavedPassword = o.background && (!existing || entry.connection.keepSavedPassword);
@@ -165,9 +168,9 @@ function forget(id: string, entry: Shared): void {
   }
 }
 
-function start(host: IHostConfig): Shared {
+function start(host: IHostConfig, newJumpHost: NewJumpHost): Shared {
   const credential = CredentialService.getInstance().listCredentials(host.id)[0];
-  const connection = new SSHConnection(host, credential, { isJumpHost: true });
+  const connection = newJumpHost(host, credential);
   const entry: Shared = { connection, users: 0, ready: connection.connect() };
   shared.set(host.id, entry);
   entry.ready.catch(() => forget(host.id, entry));

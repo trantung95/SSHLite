@@ -367,7 +367,6 @@ export class SSHConnection implements ISSHConnection {
   private _forwardSockets: Map<number, Set<net.Socket>> = new Map();
   private _credential: SavedCredential | undefined;
   private readonly _isJumpHost: boolean;
-  /** The id its passwords and passphrases are saved under. */
   /** Jump host or proxy in use, null for a direct connection. */
   private _route: Route | null = null;
   private _capabilities: ServerCapabilities | null = null;
@@ -823,8 +822,11 @@ export class SSHConnection implements ISSHConnection {
   }
 
   /** Never undefined for a server with a route: it must not be connected to directly then. */
-  private async prepareRoute(client: Client, options: RouteOptions): Promise<Route | null> {
-    const route = await prepareRoute(this.host, options);
+  private async prepareRoute(client: Client, options: Omit<RouteOptions, 'newJumpHost'>): Promise<Route | null> {
+    const route = await prepareRoute(this.host, {
+      ...options,
+      newJumpHost: (host, credential) => new SSHConnection(host, credential, { isJumpHost: true }),
+    });
     if (this._client !== client) {
       route?.release();
       throw this.cancelledError();
