@@ -35,6 +35,7 @@ For steps with recordings, see the [guides](FEATURES.md).
 | Remove Host | `sshLite.removeHost` | — | Tree context menu |
 | Rename Host | `sshLite.renameHost` | — | Tree context menu |
 | Set Tab Label | `sshLite.setTabLabel` | — | Tree context menu |
+| Set Connection Route... | `sshLite.setConnectionRoute` | — | Tree context menu |
 | Refresh Hosts | `sshLite.refreshHosts` | — | View toolbar |
 | View Hosts as List | `sshLite.hostsViewAsList` | — | View toolbar |
 | View Hosts as Tree (group by protocol) | `sshLite.hostsViewAsTree` | — | View toolbar |

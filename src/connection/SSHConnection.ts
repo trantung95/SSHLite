@@ -21,8 +21,11 @@ import { expandPath } from '../utils/helpers';
 import { ByteReader, readLastLines, readLineRange } from '../utils/remoteLines';
 import { deleteOnWindows, moveOnWindows } from '../services/windowsFiles';
 import { windowsPathProblem } from '../utils/windowsServer';
-import { buildHostId } from '../utils/hostId';
+import { buildHostId, buildServerKey, describeRoute } from '../utils/hostId';
 import { isPrivateKeyEncrypted, opensPrivateKey } from './keyEncryption';
+import { checkKnownHosts, knownHostsPath, preferListedKeys } from './knownHostsFile';
+import { prepareRoute, type Route, type RouteOptions } from './route';
+import { isRouteError } from './routeErrors';
 import { CredentialService, SavedCredential } from '../services/CredentialService';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { askInTurn, askLoginInput } from '../utils/loginQuestions';
@@ -121,19 +124,31 @@ function getHostKeyFingerprint(key: Buffer): string {
  * Returns true if connection should proceed, false otherwise
  */
 async function verifyHostKey(
-  host: string,
-  port: number,
+  server: IHostConfig,
   hostKey: Buffer
 ): Promise<boolean> {
-  const hostIdentifier = `${host}:${port}`;
+  const hostIdentifier = buildServerKey(server);
+  const host = [server.host, describeRoute(server)].filter(Boolean).join(' ');
   const fingerprint = getHostKeyFingerprint(hostKey);
   const knownHosts = getKnownHosts();
-  const storedFingerprint = knownHosts[hostIdentifier];
 
-  if (storedFingerprint === fingerprint) {
+  const listed = checkKnownHosts(server.host, server.port, hostKey);
+  diagLog('ssh-connect', 'known-hosts', { server: hostIdentifier, result: listed.kind, stored: !!knownHosts[hostIdentifier] });
+  if (listed.kind === 'revoked') {
+    throw new ConnectionError(
+      `The host key of ${host} is marked as revoked in ${knownHostsPath()} (line ${listed.line}). SSH Lite does not connect to it.`);
+  }
+
+  if (knownHosts[hostIdentifier] === fingerprint) {
     // Known host, fingerprint matches
     return true;
   }
+  if (listed.kind === 'match') {
+    await saveKnownHost(hostIdentifier, fingerprint);
+    return true;
+  }
+  const storedFingerprint = knownHosts[hostIdentifier]
+    ?? (listed.kind === 'changed' ? getHostKeyFingerprint(listed.listed) : undefined);
 
   if (storedFingerprint) {
     // WARNING: Host key has changed!
@@ -154,10 +169,20 @@ async function verifyHostKey(
     return false;
   }
 
+  const notes: string[] = [];
+  if (listed.kind === 'unknown' && listed.others.length > 0) {
+    const others = listed.others.map((o) => `${o.type} SHA256:${getHostKeyFingerprint(o.key)}`);
+    notes.push(`Your known_hosts file knows this server by another key (${others.join(', ')}).`);
+  }
+  if (listed.kind === 'unknown' && listed.unreadable) {
+    notes.push(`Your known_hosts file could not be read, so this server was not looked up in it (${listed.unreadable}).`);
+  }
+
   // New host - ask user to verify
   const choice = await vscode.window.showInformationMessage(
     `The authenticity of host '${host}' can't be established.\n\n` +
     `Fingerprint: SHA256:${fingerprint}\n\n` +
+    notes.map((note) => `${note}\n\n`).join('') +
     `Are you sure you want to continue connecting?`,
     { modal: true },
     'Yes, Connect',
@@ -196,7 +221,7 @@ function findAgent(): string | undefined {
   return undefined;
 }
 
-/** A key at one of the default locations. */
+/** A key at one of the default locations, or one of several keys of a host. */
 interface DefaultKey {
   path: string;
   data: Buffer;
@@ -204,10 +229,10 @@ interface DefaultKey {
   passphrase?: string;
 }
 
-/** The default keys ssh2 can use. A damaged key or an unknown format must not stop the other login methods. */
-function readDefaultKeys(): DefaultKey[] {
+/** The keys ssh2 can use. A damaged key or an unknown format must not stop the other login methods. */
+function readKeys(paths: readonly string[]): DefaultKey[] {
   const keys: DefaultKey[] = [];
-  for (const path of DEFAULT_KEY_PATHS) {
+  for (const path of paths) {
     const file = expandPath(path);
     if (!fs.existsSync(file)) { continue; }
     try {
@@ -217,11 +242,13 @@ function readDefaultKeys(): DefaultKey[] {
       if (parsed instanceof Error) { throw parsed; }
       keys.push({ path, data, encrypted });
     } catch (err) {
-      infoLog('ssh-connect', 'default-key-skipped', { path, errorMessage: (err as Error).message });
+      infoLog('ssh-connect', 'key-skipped', { path, errorMessage: (err as Error).message });
     }
   }
   return keys;
 }
+
+const readDefaultKeys = (): DefaultKey[] => readKeys(DEFAULT_KEY_PATHS);
 
 /** True when the SSH agent holds the key with this public key file. */
 function agentHolds(agent: string, publicKeyFile: string): Promise<boolean> {
@@ -340,6 +367,9 @@ export class SSHConnection implements ISSHConnection {
   /** Port forwards of the current login; made with the first one. */
   private _forwards: PortForwards | null = null;
   private _credential: SavedCredential | undefined;
+  private readonly _isJumpHost: boolean;
+  /** Jump host or proxy in use, null for a direct connection. */
+  private _route: Route | null = null;
   private _capabilities: ServerCapabilities | null = null;
   private _isWindowsServer = false;
   /** Each search there is a PowerShell of its own and holds a channel; a server allows 10 by default. */
@@ -364,9 +394,13 @@ export class SSHConnection implements ISSHConnection {
   private readonly _onFileChange = new vscode.EventEmitter<{ remotePath: string; event: 'modify' | 'delete' | 'create' }>();
   public readonly onFileChange = this._onFileChange.event;
 
-  constructor(public readonly host: IHostConfig, credential?: SavedCredential) {
+  /**
+   * @param options.isJumpHost it only passes on connections, no command runs on it
+   */
+  constructor(public readonly host: IHostConfig, credential?: SavedCredential, options: { isJumpHost?: boolean } = {}) {
     this.id = buildHostId(host);
     this._credential = credential;
+    this._isJumpHost = options.isJumpHost === true;
   }
 
   /** Server OS / watch-method capabilities (SSH-specific, detected after connect). */
@@ -541,8 +575,15 @@ export class SSHConnection implements ISSHConnection {
     };
 
     try {
+      // First the way to the server, so that its questions come in the order of the connections
+      this._route ??= await this.prepareRoute(client, { token: questions.token, background: this.keepSavedPassword, timeoutMs: timeout });
       authConfig = untriedKeys ? { tryKeyboard: true } : await this.buildAuthConfig(moreKeys);
       if (this._client !== client) {
+        throw new ConnectionError('Disconnected while connecting');
+      }
+      const sock = await this._route?.open();
+      if (this._client !== client) {
+        sock?.destroy();
         throw new ConnectionError('Disconnected while connecting');
       }
       const advertisedAuth = Object.keys(authConfig).filter(k => k !== 'passphrase');
@@ -612,7 +653,9 @@ export class SSHConnection implements ISSHConnection {
           if (e.level === 'agent') {
             return; // the SSH agent did not answer: ssh2 goes on with the next login method
           }
-          if (e.level === 'client-authentication' || isTooManyFailures(e)) {
+          if (isRouteError(e)) {
+            reject(e);
+          } else if (e.level === 'client-authentication' || isTooManyFailures(e)) {
             reject(new AuthenticationError(`Authentication failed: ${err.message}.`, err));
           } else {
             reject(new ConnectionError(`Connection error: ${err.message}`, err));
@@ -680,7 +723,11 @@ export class SSHConnection implements ISSHConnection {
           }, reject);
         });
 
+        // Only for a server without a stored fingerprint: another key type would look like a changed key
+        const algorithms = getKnownHosts()[buildServerKey(this.host)] ? undefined : preferListedKeys(this.host.host, this.host.port);
         client.connect({
+          ...(algorithms ? { algorithms } : {}),
+          ...(sock ? { sock } : {}),
           host: this.host.host,
           port: this.host.port,
           username: this.host.username,
@@ -698,7 +745,7 @@ export class SSHConnection implements ISSHConnection {
               connectionId: this.id,
               keyBytes: key.length,
             });
-            whileAsking(() => verifyHostKey(this.host.host, this.host.port, key))
+            whileAsking(() => verifyHostKey(this.host, key))
               .then((accepted) => {
                 infoLog('ssh-connect', 'host-key-decision', {
                   connectionId: this.id,
@@ -716,8 +763,8 @@ export class SSHConnection implements ISSHConnection {
                   connectionId: this.id,
                   errorMessage: (err as Error).message,
                 });
+                reject(err instanceof ConnectionError ? err : new ConnectionError('Host key verification failed'));
                 verify(false);
-                reject(new ConnectionError('Host key verification failed'));
               });
           },
         });
@@ -730,10 +777,12 @@ export class SSHConnection implements ISSHConnection {
       infoLog('ssh-connect', 'server-kind', { connectionId: this.id, windows: this._isWindowsServer });
       this.setState(ConnectionState.Connected);
 
-      // Detect server capabilities in background (don't block connection)
-      this.detectCapabilities().catch(() => {
-        // Silently ignore capability detection errors - will fall back to poll
-      });
+      if (!this._isJumpHost) {
+        // Detect server capabilities in background (don't block connection)
+        this.detectCapabilities().catch(() => {
+          // Silently ignore capability detection errors - will fall back to poll
+        });
+      }
 
       if (progress.typedPassword && !this._credential && !progress.keyAccepted) {
         // Same as the password asked for before a login: saved for next time, but only now it is known to work
@@ -760,15 +809,41 @@ export class SSHConnection implements ISSHConnection {
         await this.attemptLogin(moreKeys);
         return;
       }
+      const routeProblem = isRouteError(error) || error instanceof AuthenticationError ? undefined : this._route?.problem?.();
       this._client = null;
       this.setState(ConnectionState.Error);
       this.closeClient(client);
-      throw await this.forgetRejectedSecret(error as Error, authConfig, progress);
+      this.releaseRoute();
+      throw routeProblem ?? await this.forgetRejectedSecret(error as Error, authConfig, progress);
     } finally {
       questions.cancel();
       questions.dispose();
       this._cancelConnect = null;
     }
+  }
+
+  /** Never undefined for a server with a route: it must not be connected to directly then. */
+  private async prepareRoute(client: Client, options: Omit<RouteOptions, 'newJumpHost'>): Promise<Route | null> {
+    const route = await prepareRoute(this.host, {
+      ...options,
+      newJumpHost: (host, credential) => new SSHConnection(host, credential, { isJumpHost: true }),
+    });
+    if (this._client !== client) {
+      route?.release();
+      throw this.cancelledError();
+    }
+    return route ?? null;
+  }
+
+  private releaseRoute(): void {
+    const route = this._route;
+    this._route = null;
+    route?.release();
+  }
+
+  /** The account a question is about, with the way to it unless it is direct. */
+  private get accountText(): string {
+    return [`${this.host.username}@${this.host.host}`, describeRoute(this.host), this._isJumpHost ? '(jump host)' : ''].filter(Boolean).join(' ');
   }
 
   private cancelledError(): SSHError {
@@ -778,7 +853,7 @@ export class SSHConnection implements ISSHConnection {
   /** Ask the user something the login needs. The title says which account it is for. */
   private askLoginQuestion(prompt: string, hidden: boolean): Thenable<string | undefined> {
     return askLoginInput({
-      title: `Log in to ${this.host.username}@${this.host.host}`,
+      title: `Log in to ${this.accountText}`,
       prompt,
       password: hidden,
       ignoreFocusOut: true,
@@ -825,7 +900,7 @@ export class SSHConnection implements ISSHConnection {
       if (!this._credential && authConfig.password === undefined && !progress.passwordAsked && methodsLeft.includes('password')) {
         progress.passwordAsked = true;
         diagLog('ssh-connect', 'ask-password', { connectionId: this.id });
-        const password = await hooks.ask(`Password for ${username}@${this.host.host}`);
+        const password = await hooks.ask(`Password for ${this.accountText}`);
         if (!hooks.isCurrent()) { return; }
         if (!password) {
           hooks.cancel();
@@ -873,6 +948,22 @@ export class SSHConnection implements ISSHConnection {
       await creds.forgetRejectedPassword(this.id, old);
     }
     return { value: old, savedAsPassword: true };
+  }
+
+  /**
+   * Keys in the order to try them: those that open without a question first.
+   * `ready` says whether the first one does.
+   */
+  private async readyKeysFirst(keys: DefaultKey[]): Promise<{ keys: DefaultKey[]; ready: boolean; savedAsPassword?: string }> {
+    let savedAsPassword: string | undefined;
+    for (const key of keys.filter((k) => k.encrypted)) {
+      const saved = await this.savedPassphrase(key.data);
+      key.passphrase = saved?.value;
+      if (saved?.savedAsPassword) { savedAsPassword = saved.value; }
+    }
+    const isReady = (k: DefaultKey): boolean => !k.encrypted || k.passphrase !== undefined;
+    const ready = keys.filter(isReady);
+    return { keys: [...ready, ...keys.filter((k) => !isReady(k))], ready: ready.length > 0, savedAsPassword };
   }
 
   /**
@@ -1013,7 +1104,7 @@ export class SSHConnection implements ISSHConnection {
           const token = this._questions?.token;
           const entered = await askInTurn(async () => {
             const value = await vscode.window.showInputBox({
-              prompt: `Enter password for ${label} (${this.host.username}@${this.host.host})`,
+              prompt: `Enter password for ${label} (${this.accountText})`,
               password: true,
               ignoreFocusOut: true,
             }, token);
@@ -1024,7 +1115,7 @@ export class SSHConnection implements ISSHConnection {
           }, token);
           password = entered?.value;
           if (!password) {
-            throw new AuthenticationError('Password is required');
+            throw this._isJumpHost ? this.cancelledError() : new AuthenticationError('Password is required');
           }
           if (entered?.save) {
             await creds.updateCredentialPassword(this.id, this._credential.id, password);
@@ -1037,6 +1128,10 @@ export class SSHConnection implements ISSHConnection {
       } else if (this._credential.type === 'privateKey' && this._credential.privateKeyPath) {
         // Use private key from credential
         const keyPath = expandPath(this._credential.privateKeyPath);
+        const otherKeys = this.host.privateKeyPaths?.map(expandPath) ?? [];
+        if (otherKeys.includes(keyPath)) {
+          moreKeys.push(...(await this.readyKeysFirst(readKeys(otherKeys.filter((k) => k !== keyPath)))).keys);
+        }
         if (fs.existsSync(keyPath)) {
           authMethods.privateKey = fs.readFileSync(keyPath);
           // Get passphrase if stored
@@ -1044,7 +1139,7 @@ export class SSHConnection implements ISSHConnection {
           if (passphrase) {
             authMethods.passphrase = passphrase;
           }
-        } else {
+        } else if (moreKeys.length === 0) {
           throw new AuthenticationError(`Private key not found: ${keyPath}`);
         }
       }
@@ -1060,7 +1155,12 @@ export class SSHConnection implements ISSHConnection {
     let notAPassword: string | undefined; // a passphrase found in the place of the password
 
     // Check configured private key
-    if (this.host.privateKeyPath) {
+    if (this.host.privateKeyPaths && this.host.privateKeyPaths.length > 1) {
+      const { keys, ready, savedAsPassword } = await this.readyKeysFirst(readKeys(this.host.privateKeyPaths));
+      key = ready ? keys.shift() : undefined;
+      moreKeys.push(...keys);
+      notAPassword = savedAsPassword;
+    } else if (this.host.privateKeyPath) {
       const keyPath = expandPath(this.host.privateKeyPath);
       if (fs.existsSync(keyPath)) {
         key = { data: fs.readFileSync(keyPath) };
@@ -1073,17 +1173,11 @@ export class SSHConnection implements ISSHConnection {
     }
 
     // Without one, the keys at the default locations: those that open without a question first
-    if (!key) {
-      const defaults = readDefaultKeys();
-      for (const k of defaults.filter((d) => d.encrypted)) {
-        const saved = await this.savedPassphrase(k.data);
-        k.passphrase = saved?.value;
-        if (saved?.savedAsPassword) { notAPassword = saved.value; }
-      }
-      const isReady = (k: DefaultKey): boolean => !k.encrypted || k.passphrase !== undefined;
-      const ready = defaults.filter(isReady);
-      key = ready.shift();
-      moreKeys.push(...ready, ...defaults.filter((k) => !isReady(k)));
+    if (!key && moreKeys.length === 0) {
+      const { keys, ready, savedAsPassword } = await this.readyKeysFirst(readDefaultKeys());
+      key = ready ? keys.shift() : undefined;
+      moreKeys.push(...keys);
+      notAPassword ??= savedAsPassword;
     }
 
     const haveKey = !!key || moreKeys.length > 0;
@@ -1108,14 +1202,14 @@ export class SSHConnection implements ISSHConnection {
     const haveAgent = !!authMethods.agent;
     const password = haveKey || haveAgent
       ? await creds.get(this.id, 'password')
-      : await creds.getOrPrompt(this.id, 'password', `Password for ${this.host.username}@${this.host.host}`, this._questions?.token);
+      : await creds.getOrPrompt(this.id, 'password', `Password for ${this.accountText}`, this._questions?.token);
     if (password && password !== notAPassword) {
       authMethods.password = password;
     }
 
     // If no auth methods available, throw error
     if (Object.keys(authMethods).length === 0 && !haveKey) {
-      throw new AuthenticationError('No authentication method available');
+      throw this._isJumpHost ? this.cancelledError() : new AuthenticationError('No authentication method available');
     }
 
     // Enable trying all auth methods
@@ -1164,6 +1258,7 @@ export class SSHConnection implements ISSHConnection {
 
     this._forwards?.close();
     this._forwards = null;
+    this.releaseRoute();
     this.setState(ConnectionState.Disconnected);
   }
 
@@ -1209,10 +1304,13 @@ export class SSHConnection implements ISSHConnection {
     this._client = null;
     this._questions?.cancel();
     this._cancelConnect?.();
+    const route = this._route;
+    this._route = null;
     this.handleDisconnect();
     if (client) {
       this.closeClient(client);
     }
+    route?.release(); // after the goodbye, which goes this way too
   }
 
   /** Serialization promise for SFTP session creation — prevents duplicate sessions from concurrent calls */

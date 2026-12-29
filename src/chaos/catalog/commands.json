@@ -60,6 +60,10 @@
     "title": "Set Tab Label"
   },
   {
+    "id": "sshLite.setConnectionRoute",
+    "title": "Set Connection Route..."
+  },
+  {
     "id": "sshLite.refreshHosts",
     "title": "Refresh Hosts"
   },

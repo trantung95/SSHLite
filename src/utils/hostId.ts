@@ -1,5 +1,6 @@
 import * as crypto from 'crypto';
 import type { ConnectionType, IHostRoute } from '../types';
+import { splitProxyPassword } from './proxyUrl';
 
 /** Minimal shape needed to build a host id. */
 export interface HostIdParts extends IHostRoute {
@@ -22,14 +23,17 @@ function routeText(value: string | undefined): string {
 
 /**
  * The route of a host as it should be stored: only the field in use. When several are set,
- * the jump host wins, then the proxy address, then the proxy command.
+ * the jump host wins, then the proxy address, then the proxy command. A password in a proxy
+ * address is left out: it must not get into settings, ids or logs.
  */
 export function routeFields(h: IHostRoute): IHostRoute {
-  const proxyJump = routeText(h.proxyJump).split(',').map((hop) => hop.trim()).filter(Boolean).join(',');
+  const jump = routeText(h.proxyJump);
+  // A text without any host (",") is kept: connecting must fail then, not go to the server directly
+  const proxyJump = jump.split(',').map((hop) => hop.trim()).filter(Boolean).join(',') || jump;
   if (proxyJump) {
     return { proxyJump };
   }
-  const proxyUrl = routeText(h.proxyUrl);
+  const proxyUrl = splitProxyPassword(routeText(h.proxyUrl)).url;
   if (proxyUrl) {
     return { proxyUrl };
   }

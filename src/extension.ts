@@ -4,6 +4,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import { ConnectionManager } from './connection/ConnectionManager';
 import { SSHConnection, setGlobalState, hasAgentOrDefaultKey } from './connection/SSHConnection';
+import { setProxyCommandApprovals } from './connection/route';
+import { isRouteError } from './connection/routeErrors';
 import { isPrivateKeyEncrypted, isKeyPassphraseError } from './connection/keyEncryption';
 import { askLoginInput } from './utils/loginQuestions';
 import { pickPrivateKeyPath } from './utils/keyFilePicker';
@@ -36,6 +38,7 @@ import {
   removalConsequences,
   saveNewCredential,
 } from './commands/hostAccounts';
+import { askRoute, setConnectionRoute } from './commands/connectionRoute';
 import { ProgressiveDownloadManager } from './services/ProgressiveDownloadManager';
 import { BeaconService } from './services/BeaconService';
 import { AiActivityWatchService } from './services/AiActivityWatchService';
@@ -61,7 +64,7 @@ import { formatFileSize, formatRelativeTime, normalizeLocalPath, expandPath } fr
 import { parseHostInfoFromPath as parseHostInfo, isInSshTempDir, hasSshPrefix } from './utils/extensionHelpers';
 import { setDiagOutputChannel, refreshDiagEnabled, infoLog } from './utils/diagnosticLog';
 import { setTabPrefixMode, TabPrefixMode } from './utils/connectionPrefix';
-import { buildHostId, routeFields } from './utils/hostId';
+import { buildHostId, describeRoute, routeFields } from './utils/hostId';
 import { resolveTreeSelection } from './utils/treeSelection';
 import { normalizeTypedPath, withServerCase } from './utils/windowsServer';
 import { ensureCapability, hasCapability, ConnectionCapabilityKey } from './utils/capabilityGuard';
@@ -411,7 +414,10 @@ export function activate(context: vscode.ExtensionContext): void {
   // others (the v0.8.10 regression). Output channel shows exactly which step
   // failed so users can file precise bug reports.
   safeStep('credential-svc',   () => credentialService.initialize(context));
-  safeStep('global-state',     () => setGlobalState(context.globalState));
+  safeStep('global-state',     () => {
+    setGlobalState(context.globalState);
+    setProxyCommandApprovals(context.globalState);
+  });
   safeStep('connection-mgr',   () => connectionManager.initialize(context));
   safeStep('port-forward-svc', () => portForwardService.initialize(context));
 
@@ -1081,7 +1087,7 @@ export function activate(context: vscode.ExtensionContext): void {
           const selected = await vscode.window.showQuickPick(
             hosts.map((h) => ({
               label: h.name,
-              description: `${h.username}@${h.host}:${h.port}`,
+              description: [`${h.username}@${h.host}:${h.port}`, describeRoute(h)].filter(Boolean).join(' '),
               host: h,
             })),
             {
@@ -1363,7 +1369,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const selected = await vscode.window.showQuickPick(
           allHosts.map((h) => ({
             label: h.name,
-            description: `${h.username}@${h.host}:${h.port}`,
+            description: [`${h.username}@${h.host}:${h.port}`, describeRoute(h)].filter(Boolean).join(' '),
             host: h,
           })),
           {
@@ -1485,7 +1491,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand('sshLite.addHost', async () => {
       logCommand('addHost');
-      const host = await hostService.promptAddHost();
+      const host = await hostService.promptAddHost(askRoute);
       if (host) {
         hostTreeProvider.refresh();
         logResult('addHost', true, host.name);
@@ -1536,6 +1542,21 @@ export function activate(context: vscode.ExtensionContext): void {
       } catch (error) {
         logResult('editHost', false, (error as Error).message);
         vscode.window.showErrorMessage(`Failed to change "${savedHost.name}": ${(error as Error).message}`);
+      }
+      hostTreeProvider.refresh();
+    }),
+
+    vscode.commands.registerCommand('sshLite.setConnectionRoute', async (item?: ServerTreeItem) => {
+      logCommand('setConnectionRoute');
+      if (!item) {
+        vscode.window.showWarningMessage('No host selected');
+        return;
+      }
+      try {
+        await setConnectionRoute(item);
+      } catch (error) {
+        logResult('setConnectionRoute', false, (error as Error).message);
+        vscode.window.showErrorMessage(`Failed to change the route of "${item.primaryHost.name}": ${(error as Error).message}`);
       }
       hostTreeProvider.refresh();
     }),
@@ -3570,7 +3591,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // work on first connect. Otherwise prompt for a password.
       let effectiveCredential = credential;
       if (!effectiveCredential) {
-        if (hostConfig.privateKeyPath) {
+        if (hostConfig.privateKeyPath && !hostConfig.privateKeyPaths) {
           const expanded = expandPath(hostConfig.privateKeyPath);
           if (!fs.existsSync(expanded)) {
             vscode.window.showErrorMessage(
@@ -3634,13 +3655,13 @@ export function activate(context: vscode.ExtensionContext): void {
               credentialService.setSessionCredential(hostConfig.id, 'temp', passphrase);
             }
           }
-        } else if (hostConfig.anonymous || (hostConfig.connectionType !== 'ftp' && hasAgentOrDefaultKey())) {
-          // Nothing to ask first: anonymous FTP has no password, and an SSH agent or a default
-          // key may be all the server needs. If it is not, the login itself asks for the password.
-          log(`connectWithCredential: no saved credential, trying ${hostConfig.anonymous ? 'anonymous login' : 'the SSH agent or default key'}`);
+        } else if (hostConfig.anonymous || (hostConfig.connectionType !== 'ftp' && (hostConfig.privateKeyPaths || hasAgentOrDefaultKey()))) {
+          // Nothing to ask first: anonymous FTP has no password, and an SSH agent, a default key or
+          // one of the several keys of the host may be all the server needs. If it is not, the login itself asks for the password.
+          log(`connectWithCredential: no saved credential, trying ${hostConfig.anonymous ? 'anonymous login' : 'the SSH agent or the keys'}`);
         } else {
           const password = await askLoginInput({
-            prompt: `Enter password for ${hostConfig.username}@${hostConfig.host}`,
+            prompt: `Enter password for ${[`${hostConfig.username}@${hostConfig.host}`, describeRoute(hostConfig)].filter(Boolean).join(' ')}`,
             password: true,
             ignoreFocusOut: true,
           });
@@ -3690,13 +3711,15 @@ export function activate(context: vscode.ExtensionContext): void {
         log(`Connection failed for ${hostConfig.username}@${hostConfig.host}:${hostConfig.port}: ${(error as Error).message}`);
         if ((error as SSHError).code === 'CANCELLED') return; // the user stopped it
         const errMsg = (error as Error).message;
-        const isAuthError = errMsg.includes('authentication') || errMsg.includes('password') || errMsg.includes('Permission denied') || errMsg.includes('All configured authentication methods failed') || errMsg.includes('Invalid username');
+        // A failed login to a jump host or proxy is no reason to ask for the password of this server
+        const ofThisServer = !isRouteError(error);
+        const isAuthError = ofThisServer && (errMsg.includes('authentication') || errMsg.includes('password') || errMsg.includes('Permission denied') || errMsg.includes('All configured authentication methods failed') || errMsg.includes('Invalid username'));
         // A wrong/empty/missing passphrase shows up as a client-side
         // "Cannot parse privateKey: ..." error that contains none of the
         // server-auth keywords above, so isAuthError misses it. Detect it
         // explicitly so the key branch can show a clear "incorrect passphrase"
         // notice with a re-enter option instead of an opaque generic failure.
-        const isPassphraseError = effectiveCredential?.type === 'privateKey' && isKeyPassphraseError(errMsg);
+        const isPassphraseError = ofThisServer && effectiveCredential?.type === 'privateKey' && isKeyPassphraseError(errMsg);
 
         if (isAuthError && effectiveCredential?.type === 'password') {
           // Authentication failed - offer to retry with new password
@@ -3709,7 +3732,7 @@ export function activate(context: vscode.ExtensionContext): void {
           if (action === 'Enter New Password') {
             // Prompt for new password
             const newPassword = await askLoginInput({
-              prompt: `Enter password for ${hostConfig.username}@${hostConfig.host}`,
+              prompt: `Enter password for ${[`${hostConfig.username}@${hostConfig.host}`, describeRoute(hostConfig)].filter(Boolean).join(' ')}`,
               password: true,
               ignoreFocusOut: true,
             });
