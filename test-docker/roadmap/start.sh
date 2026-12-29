@@ -1,8 +1,8 @@
 #!/bin/sh
 # Starts the SSH server, and a small web server on port 8080 that says which container answers.
-echo "$(hostname)" > /home/testuser/whoami.txt
+cat /etc/hostname > /home/testuser/whoami.txt
 if command -v busybox >/dev/null; then
-  mkdir -p /opt/lab/www && hostname > /opt/lab/www/index.html
+  mkdir -p /opt/lab/www && cat /etc/hostname > /opt/lab/www/index.html
   busybox httpd -p 8080 -h /opt/lab/www 2>/dev/null || busybox-extras httpd -p 8080 -h /opt/lab/www || true
 fi
 cat > /opt/lab/sshd_config <<C
