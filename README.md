@@ -1,4 +1,4 @@
-# SSH Lite: Visual Server Browser (SSH, SFTP, FTP)
+# SSH Lite (SSH Tools)
 
 **A visual SSH client for VS Code, with an SFTP and FTP file browser.** Browse and edit files on your servers, open terminals, search several servers at once and see what is slowing one down. You click instead of typing commands, and nothing is installed on the server.
 
@@ -78,9 +78,9 @@ SSH Lite runs on your own computer, also in a window that is connected with Remo
 
 ## Release Notes
 
-**1.0.9** - SSH Lite now works with servers that run Windows, checked on a real OpenSSH for Windows with cmd.exe, PowerShell and Git Bash. Copy, move, backup, search, large file preview, processes, services, Server Monitor and Open Terminal Here used to fail there. **Security:** on Linux and macOS servers, a file name could run as a command when the large file preview showed lines of that file. **Name:** the extension is now listed as "Visual Server Browser"; your servers and settings stay as they are.
+**1.0.10** - The extension is listed as "SSH Lite (SSH Tools)" again. Nothing else changed.
 
-**1.0.8** - Fixes for the features that start in the Hosts panel, tested on Alpine, Ubuntu, Debian, Fedora, Rocky and BusyBox servers. **Security:** Open Terminal Here no longer runs a command hidden in a folder name, server backups are no longer readable by other accounts, and a key passphrase is no longer sent to the server as a password. **Your edits:** refreshing one file no longer drops unsaved text in another, and Clear Temp Files keeps edits that were not uploaded. **Connecting:** a rejected login removes only the password that was rejected. **Search:** the same query gives the same results with any number of workers, and missing or unreadable folders are reported.
+**1.0.9** - SSH Lite now works with servers that run Windows, checked on a real OpenSSH for Windows with cmd.exe, PowerShell and Git Bash. Copy, move, backup, search, large file preview, processes, services, Server Monitor and Open Terminal Here used to fail there. **Security:** on Linux and macOS servers, a file name could run as a command when the large file preview showed lines of that file.
 
 [Full changelog](https://github.com/trantung95/SSHLite/blob/master/.adn/CHANGELOG.md) · [All 117 commands](https://github.com/trantung95/SSHLite/blob/master/docs/COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)
 

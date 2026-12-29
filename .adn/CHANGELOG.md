@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.10 - The name is "SSH Lite (SSH Tools)" again
+
+- The longer name of 1.0.9 moved the extension down in the Marketplace search, from 15th to about 120th for `ssh`. The old name is back. The program is the same as in 1.0.9.
+
 ## v1.0.9 - Servers that run Windows, and a new Marketplace page
 
 Features that run a command on the server had no Windows version: they failed, or reported success without doing anything. They were rewritten for OpenSSH for Windows and checked on a real one, with cmd.exe, PowerShell and Git bash as the shell.
