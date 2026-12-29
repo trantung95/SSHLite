@@ -8,8 +8,8 @@ Not published yet. The version number is set at the release.
 
 - **Jump hosts**: choose a route for a server with **Set Connection Route...**, or use `ProxyJump` of `~/.ssh/config`. Chains work. Two servers with the same address behind different jump hosts keep separate passwords, backups and files.
 - **Proxies**: SOCKS5, HTTP and `ProxyCommand`. A new proxy command is shown and asked about before it runs.
-- **`~/.ssh/config`**: hosts in `Include` files are listed, and every `IdentityFile` line is tried.
-- **`~/.ssh/known_hosts`** is read, so a server that you trust already is not asked about again. The file is never changed.
+- **`~/.ssh/config`**: hosts in `Include` files are listed, every `IdentityFile` line is tried, and `%h` and the other tokens in `HostName` and `IdentityFile` are filled in.
+- **`~/.ssh/known_hosts`** is read, so a server that you trust already is not asked about again. The system-wide file, `UserKnownHostsFile` and `GlobalKnownHostsFile` count too. The files are never changed. A config file that an opened folder chooses cannot say which keys are trusted.
 - **Server groups**: move servers into groups, run a command or search on a whole group.
 - **Import from PuTTY, WinSCP and FileZilla**. Passwords are not imported.
 - An exported list that contains a jump host or proxy cannot be read by 1.0.12 and older; they say that the file needs a newer version.
@@ -35,6 +35,9 @@ Not published yet. The version number is set at the release.
 - Sockets and block devices looked like folders. Opening or downloading a device, pipe or socket, also through a link, is refused now, because reading one may never end.
 - A folder download said how many links it left out, but not which. The message names them now.
 - **The audit log could grow to 60 MB and was written again as a whole at every action.** An entry is now added at the end, and above 10 MB the changed lines of the oldest edits are removed. An edit that adds one line no longer records the rest of the file as changed, several windows no longer overwrite each other's entries, and a damaged log is kept as `audit.json.damaged` instead of being replaced.
+- Changing `sshLite.sshConfigPath` kept showing the hosts of the old file.
+- A save or upload over a slow line is no longer stopped after 60 seconds while the server still answers. A save that is cut says that the file on the server may be incomplete.
+- **Clear Saved Credentials** also removes the password of the proxy, unless another server uses that proxy.
 - A file name filter with a wildcard and a comma, bracket or accented letter could reach its limit on names that do not match.
 - Files found by the filter on an FTP server showed menu entries that need SSH.
 
