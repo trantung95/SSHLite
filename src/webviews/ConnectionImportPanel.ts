@@ -9,6 +9,11 @@ export interface ImportSide {
   /** `username@host:port`. */
   detail: string;
   keyPath?: string;
+  group?: string;
+  /** "via bastion", for a host behind a jump host or a proxy. */
+  route?: string;
+  /** Proxy command: a program that connecting runs on this computer. */
+  runsProgram?: string;
   credentialCount: number;
   pinnedCount: number;
 }
@@ -46,18 +51,36 @@ function escapeHtml(s: string): string {
     .replace(/'/g, '&#39;');
 }
 
+/** Control and direction characters can hide or reorder what is read: write them out. */
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+
+function show(text: string): string {
+  return escapeHtml(text.replace(HIDDEN, (c) => `<U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}>`));
+}
+
+export interface ImportPanelOptions {
+  title: string;
+  sourceLabel: string;
+  /** Heading of the right column; "From file: <sourceLabel>" by default. */
+  columnTitle?: string;
+  /** Start with the current version chosen for connections that exist. */
+  preferCurrent?: boolean;
+  /** What the user should know before importing. */
+  note?: readonly string[];
+}
+
 /**
  * Webview panel that reviews an import as a two-column "Current (this extension)"
  * vs "From <file>" table, split by a vertical divider. Conflicting connections
  * sort to the top (alphabetical) and get a radio per side (default: import from
- * file); non-conflicting connections show a single, always-on, dimmed radio.
+ * file); new connections have a ticked box that can be unticked.
  * Resolves with the connection ids the user chose to import from the file, or
  * undefined if cancelled / closed.
  */
 export class ConnectionImportPanel {
   static readonly viewType = 'sshLiteConnectionImport';
 
-  static pick(rows: ImportDiffRow[], opts: { title: string; sourceLabel: string }): Promise<string[] | undefined> {
+  static pick(rows: ImportDiffRow[], opts: ImportPanelOptions): Promise<string[] | undefined> {
     // Conflicts first, then new — each group sorted alphabetically by name.
     const sorted = rows.slice().sort((a, b) => {
       const ca = a.current ? 0 : 1;
@@ -156,10 +179,19 @@ export class ConnectionImportPanel {
   private static sideHtml(side: ImportSide, other: ImportSide | undefined, kind: 'current' | 'incoming'): string {
     const chg = (a: unknown, b: unknown): string => (other && a !== b && kind === 'incoming' ? ' chg' : '');
     const lines: string[] = [];
-    lines.push(`<div class="name${chg(side.name, other?.name)}">${escapeHtml(side.name)}</div>`);
-    lines.push(`<div class="f${chg(side.detail, other?.detail)}">${escapeHtml(side.detail)}</div>`);
+    lines.push(`<div class="name${chg(side.name, other?.name)}">${show(side.name)}</div>`);
+    lines.push(`<div class="f${chg(side.detail, other?.detail)}">${show(side.detail)}</div>`);
+    if (side.group) {
+      lines.push(`<div class="f${chg(side.group, other?.group)}">Group: ${show(side.group)}</div>`);
+    }
+    if (side.route) {
+      lines.push(`<div class="f${chg(side.route, other?.route)}">${show(side.route)}</div>`);
+    }
+    if (side.runsProgram) {
+      lines.push(`<div class="program">⚠ Runs a program on this computer:<code class="mono">${show(side.runsProgram)}</code></div>`);
+    }
     if (side.keyPath) {
-      lines.push(`<div class="f mono${chg(side.keyPath, other?.keyPath)}">🔑 ${escapeHtml(side.keyPath)}</div>`);
+      lines.push(`<div class="f mono${chg(side.keyPath, other?.keyPath)}">🔑 ${show(side.keyPath)}</div>`);
     }
     const chips: string[] = [];
     if (side.credentialCount > 0) {
@@ -174,7 +206,7 @@ export class ConnectionImportPanel {
     return `<div class="content">${lines.join('')}</div>`;
   }
 
-  private static getHtml(webview: vscode.Webview, rows: ImportDiffRow[], opts: { title: string; sourceLabel: string }): string {
+  private static getHtml(webview: vscode.Webview, rows: ImportDiffRow[], opts: ImportPanelOptions): string {
     const nonce = ConnectionImportPanel.makeNonce();
     const cspSource = webview.cspSource;
     const csp = [
@@ -186,6 +218,13 @@ export class ConnectionImportPanel {
     ].join('; ');
 
     const conflicts = rows.filter((r) => r.current).length;
+    const programs = rows.filter((r) => r.incoming.runsProgram).length;
+    const alert = programs
+      ? `<div class="alert">⚠ ${programs} connection${programs === 1 ? ' runs' : 's run'} a program on this computer (marked below). Import ${programs === 1 ? 'it' : 'them'} only if you know the command.</div>`
+      : '';
+    const notes = opts.note?.length
+      ? `<ul class="notes">${opts.note.map((n) => `<li>${show(n)}</li>`).join('')}</ul>`
+      : '';
 
     // Each row is two equal halves split by the divider; the radio sits at the
     // START of its own half so header + radio + content all line up per side.
@@ -194,11 +233,12 @@ export class ConnectionImportPanel {
         const isConflict = !!r.current;
         const id = escapeHtml(r.id);
         const currentSide = isConflict
-          ? `<label for="r${i}l" class="side current"><span class="radio"><input type="radio" id="r${i}l" name="row${i}" data-side="local" data-id="${id}" /></span>${ConnectionImportPanel.sideHtml(r.current as ImportSide, r.incoming, 'current')}</label>`
+          ? `<label for="r${i}l" class="side current"><span class="radio"><input type="radio" id="r${i}l" name="row${i}" data-side="local" data-id="${id}"${opts.preferCurrent ? ' checked' : ''} /></span>${ConnectionImportPanel.sideHtml(r.current as ImportSide, r.incoming, 'current')}</label>`
           : `<div class="side current empty">Not currently saved</div>`;
-        // File side is the default choice. New connections have a single (locked)
-        // radio that stays checked — a lone radio can't be unticked.
-        const fileSide = `<label for="r${i}f" class="side incoming"><span class="radio"><input type="radio" id="r${i}f" name="row${i}" data-side="file" data-id="${id}" checked${isConflict ? '' : ' class="locked"'} /></span>${ConnectionImportPanel.sideHtml(r.incoming, r.current, 'incoming')}</label>`;
+        // A new connection has a box, ticked: a lone radio could not be unticked
+        const input = isConflict ? 'radio' : 'checkbox';
+        const checked = isConflict && opts.preferCurrent ? '' : ' checked';
+        const fileSide = `<label for="r${i}f" class="side incoming"><span class="radio"><input type="${input}" id="r${i}f" name="row${i}" data-side="file" data-id="${id}"${checked} /></span>${ConnectionImportPanel.sideHtml(r.incoming, r.current, 'incoming')}</label>`;
         return `<div class="trow${isConflict ? ' is-conflict' : ''}">${currentSide}<div class="vline"></div>${fileSide}</div>`;
       })
       .join('');
@@ -233,7 +273,11 @@ export class ConnectionImportPanel {
   .side.empty:hover { background: none; }
   .radio { display: flex; align-items: center; padding-top: 1px; }
   .radio input { width: 16px; height: 16px; cursor: pointer; }
-  .radio input.locked { cursor: default; }
+  .alert, .program { border: 1px solid var(--vscode-inputValidation-warningBorder, #b89500); background: var(--vscode-inputValidation-warningBackground, rgba(184,149,0,0.15)); border-radius: 4px; }
+  .alert { margin-top: 8px; padding: 6px 10px; font-size: 0.85rem; }
+  .program { padding: 4px 8px; font-size: 0.82rem; }
+  .program code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .notes { margin: 8px 0 0; padding-left: 18px; font-size: 0.82rem; max-height: 25vh; overflow: auto; overflow-wrap: anywhere; }
   .content { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   .name { font-weight: 600; }
   .f { font-size: 0.82rem; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
@@ -250,8 +294,9 @@ export class ConnectionImportPanel {
 <body>
   <div class="wrap">
     <header>
-      <h1>${escapeHtml(opts.title)}</h1>
-      <div class="summary">${rows.length} connection${rows.length === 1 ? '' : 's'} in the file${conflicts ? ` · <strong>${conflicts}</strong> already exist (shown at the top). For each conflict, pick the current or the file version.` : ''}</div>
+      <h1>${show(opts.title)}</h1>
+      <div class="summary">${rows.length} connection${rows.length === 1 ? '' : 's'} ${opts.columnTitle ? 'found' : 'in the file'}${conflicts ? ` · <strong>${conflicts}</strong> already exist (shown at the top). For each conflict, pick the current or the file version.` : ''}</div>
+      ${alert}${notes}
     </header>
     <div class="toolbar">
       <button class="link-btn" id="none">Keep all current</button>
@@ -263,7 +308,7 @@ export class ConnectionImportPanel {
       <div class="thead">
         <div class="h">Current (this extension)</div>
         <div class="vline"></div>
-        <div class="h">From file: ${escapeHtml(opts.sourceLabel)}</div>
+        <div class="h">${show(opts.columnTitle ?? `From file: ${opts.sourceLabel}`)}</div>
       </div>
       ${rowsHtml}
     </div>
@@ -275,21 +320,29 @@ export class ConnectionImportPanel {
   <script nonce="${nonce}">
     var vscode = acquireVsCodeApi();
     try { vscode.postMessage({ type: 'log', level: 'info', scope: 'connection-import-webview', event: 'ready', payload: { rows: ${rows.length} } }); } catch (e) {}
-    var fileRadios = Array.prototype.slice.call(document.querySelectorAll('input[data-side="file"]'));
+    var fileInputs = Array.prototype.slice.call(document.querySelectorAll('input[data-side="file"]'));
     var localRadios = Array.prototype.slice.call(document.querySelectorAll('input[data-side="local"]'));
-    var allRadios = Array.prototype.slice.call(document.querySelectorAll('input[type=radio]'));
+    var allInputs = Array.prototype.slice.call(document.querySelectorAll('input[data-side]'));
     var countEl = document.getElementById('count');
-    function selectedIds() { return fileRadios.filter(function (r) { return r.checked; }).map(function (r) { return r.getAttribute('data-id'); }); }
+    function idOf(input) { return input.getAttribute('data-id'); }
+    function ticked(input) { return input.checked; }
+    function selectedIds() { return fileInputs.filter(ticked).map(idOf); }
     // Light-highlight whichever side is currently selected.
-    function syncHighlights() { allRadios.forEach(function (r) { var s = r.closest('.side'); if (s) { s.classList.toggle('sel', r.checked); } }); }
-    function refresh() { syncHighlights(); countEl.textContent = selectedIds().length + ' of ' + fileRadios.length + ' will be imported'; keepChoices(); }
-    // The page is rebuilt when its tab is shown again: remember the rows set to "current".
-    function keepChoices() { vscode.setState({ keepCurrent: localRadios.filter(function (r) { return r.checked; }).map(function (r) { return r.getAttribute('data-id'); }) }); }
-    var kept = (vscode.getState() || { keepCurrent: [] }).keepCurrent;
-    localRadios.forEach(function (r) { if (kept.indexOf(r.getAttribute('data-id')) >= 0) { r.checked = true; } });
-    allRadios.forEach(function (r) { r.addEventListener('change', refresh); });
-    document.getElementById('all').addEventListener('click', function () { fileRadios.forEach(function (r) { r.checked = true; }); refresh(); });
-    document.getElementById('none').addEventListener('click', function () { localRadios.forEach(function (r) { r.checked = true; }); refresh(); });
+    function syncHighlights() { allInputs.forEach(function (r) { var s = r.closest('.side'); if (s) { s.classList.toggle('sel', r.checked); } }); }
+    function refresh() { syncHighlights(); countEl.textContent = selectedIds().length + ' of ' + fileInputs.length + ' will be imported'; keepChoices(); }
+    // The page is rebuilt when its tab is shown again: remember what was chosen.
+    function keepChoices() { vscode.setState({ keepCurrent: localRadios.filter(ticked).map(idOf), skipped: fileInputs.filter(function (r) { return !r.checked; }).map(idOf) }); }
+    var kept = vscode.getState();
+    if (kept) {
+      var current = kept.keepCurrent || [];
+      var skipped = kept.skipped || [];
+      localRadios.forEach(function (r) { r.checked = current.indexOf(idOf(r)) >= 0; });
+      fileInputs.forEach(function (r) { r.checked = current.indexOf(idOf(r)) < 0 && skipped.indexOf(idOf(r)) < 0; });
+    }
+    allInputs.forEach(function (r) { r.addEventListener('change', refresh); });
+    function chooseAll(file) { fileInputs.forEach(function (r) { r.checked = file; }); localRadios.forEach(function (r) { r.checked = !file; }); refresh(); }
+    document.getElementById('all').addEventListener('click', function () { chooseAll(true); });
+    document.getElementById('none').addEventListener('click', function () { chooseAll(false); });
     document.getElementById('cancel').addEventListener('click', function () { vscode.postMessage({ type: 'cancel' }); });
     document.getElementById('import').addEventListener('click', function () { vscode.postMessage({ type: 'import', selectedIds: selectedIds() }); });
     window.addEventListener('error', function (e) { try { vscode.postMessage({ type: 'webviewError', message: String(e.message), stack: e.error && e.error.stack }); } catch (x) {} });

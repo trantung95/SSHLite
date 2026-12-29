@@ -9,7 +9,7 @@ import { GoogleDriveSyncService } from '../services/GoogleDriveSyncService';
 import { HostService, effectiveHostPort } from '../services/HostService';
 import { CredentialService } from '../services/CredentialService';
 import { ConnectionImportPanel, ImportSide, ImportDiffRow } from '../webviews/ConnectionImportPanel';
-import { buildHostId, HostIdParts, parseHostId } from '../utils/hostId';
+import { buildHostId, describeRoute, HostIdParts, parseHostId, routeFields } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
 
 /** Stable connection id used for conflict detection and credential keying. */
@@ -190,6 +190,13 @@ async function importConnections(): Promise<void> {
   await applyImportFlow(portability, payload, 'import', fileName);
 }
 
+/** Group and route of a connection as the review shows them; a proxy command in full. */
+function routeSides(h: HostIdParts & { group?: string }): Pick<ImportSide, 'group' | 'route' | 'runsProgram'> {
+  const runsProgram = h.connectionType === 'ftp' ? undefined : routeFields(h).proxyCommand;
+  const route = h.connectionType === 'ftp' || runsProgram ? '' : describeRoute(h);
+  return { ...(h.group ? { group: h.group } : {}), ...(route ? { route } : {}), ...(runsProgram ? { runsProgram } : {}) };
+}
+
 /** Summarize the connection a host id currently resolves to (for the diff view). */
 function existingSides(): Map<string, ImportSide> {
   const hostSvc = HostService.getInstance();
@@ -201,6 +208,7 @@ function existingSides(): Map<string, ImportSide> {
       name: h.name,
       detail: addressOf(h),
       keyPath: h.privateKeyPath,
+      ...routeSides(h),
       credentialCount: creds.length,
       pinnedCount: creds.reduce((n, c) => n + (c.pinnedFolders?.length || 0), 0),
     });
@@ -223,7 +231,8 @@ function filterPayload(payload: ConnectionsExport, chosen: Set<string>): Connect
 /**
  * Apply an import. If any imported connection already exists, the import review
  * UI (a git-diff-style current-vs-importing webview) opens immediately so the
- * user can choose which to import — no intermediate prompts. With no conflicts,
+ * user can choose which to import — no intermediate prompts. It also opens when a
+ * connection brings a proxy command: a file must not add a program unseen. Else
  * the file is merged in directly. Always merge semantics (additive + update).
  * Shared by file import and Drive pull. Returns true if data was applied.
  */
@@ -246,10 +255,10 @@ async function applyImportFlow(
   }
 
   const existing = existingSides();
-  const hasConflict = payload.hosts.some((h) => existing.has(hostId(h)));
+  const needsReview = payload.hosts.some((h) => existing.has(hostId(h)) || routeSides(h).runsProgram);
 
   let toApply = payload;
-  if (hasConflict) {
+  if (needsReview) {
     const rows: ImportDiffRow[] = payload.hosts.map((h) => {
       const id = hostId(h);
       const creds = payload.credentials?.[id] || [];
@@ -259,6 +268,7 @@ async function applyImportFlow(
           name: h.name,
           detail: addressOf(h),
           keyPath: h.privateKeyPath,
+          ...routeSides(h),
           credentialCount: creds.length,
           pinnedCount: creds.reduce((n, c) => n + (c.pinnedFolders?.length || 0), 0),
         },
@@ -284,7 +294,7 @@ async function applyImportFlow(
     added: result.hosts.added,
     updated: result.hosts.updated,
     credentialHosts: result.credentialHosts,
-    reviewed: hasConflict,
+    reviewed: needsReview,
   });
   vscode.window.showInformationMessage(
     `SSH Lite: imported connections (${result.hosts.added} added, ${result.hosts.updated} updated).`

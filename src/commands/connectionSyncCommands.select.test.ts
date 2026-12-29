@@ -79,6 +79,23 @@ describe('importConnections — conflict-gated review UI (no mode prompt)', () =
     expect(window.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining('imported'));
   });
 
+  it('shows the review before anything is saved when a file brings a proxy command', async () => {
+    const json = JSON.stringify({
+      schema: 'sshlite-connections', version: 1, credentials: {},
+      hosts: [{ ...A, proxyCommand: 'calc.exe' }],
+    });
+    (window.showOpenDialog as jest.Mock).mockResolvedValueOnce([Uri.file('/x.json')]);
+    (workspace.fs.readFile as jest.Mock).mockResolvedValueOnce(Buffer.from(json, 'utf8'));
+
+    const pending = commands.executeCommand('sshLite.importConnections');
+    await waitFor(() => (window.createWebviewPanel as jest.Mock).mock.calls.length > 0);
+    expect(lastPanel().webview.html).toContain('calc.exe');
+    lastPanel()._fireMessage({ type: 'cancel' });
+    await pending;
+
+    expect(window.showInformationMessage).not.toHaveBeenCalledWith(expect.stringContaining('imported'));
+  });
+
   it('opens the review webview immediately when a connection conflicts', async () => {
     setMockConfig('sshLite.hosts', [{ name: 'Alpha', host: '1.1.1.1', port: 22, username: 'a' }]); // conflicts with A
     (window.showOpenDialog as jest.Mock).mockResolvedValueOnce([Uri.file('/x.json')]);
