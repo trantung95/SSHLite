@@ -43,6 +43,7 @@ When bumping the version (e.g. "update to 0.8.0"), change **in this order**:
 | 3 | run `npm run docs:commands` | auto-updates `docs/COMMANDS.md` |
 | 4 | `README.md` Release Notes | prepend new `**X.X.X** —` section, then **trim the section to keep only the last 2 versions** — older entries already live in `.adn/CHANGELOG.md` via the `[Full changelog]` link |
 | 5 | `.adn/CHANGELOG.md` | prepend new `## vX.X.X —` section (this is the full archive — never trim) |
+| 6 | both stores | Publish the **same** `.vsix` to the Visual Studio Marketplace **and** Open VSX on the same day. Steps: `.adn/growth/release-channels.md` |
 
 **Why trim README**: the Marketplace listing renders README. A long, accreting Release Notes section pushes donate / license / features below the fold and makes the page look stale. Keep README = last 2 versions + `[Full changelog]` link; keep `.adn/CHANGELOG.md` = full history.
 
