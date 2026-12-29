@@ -37,7 +37,7 @@ module.exports = {
       // The file of a colleague: one server has another port, so there is something to decide.
       fs.writeFileSync(HOME + 'from-colleague.json', fs.readFileSync(HOME + 'connections.json', 'utf8').replace(/("host": "shop-db-01",\s*"port": )22/, '$12222'));
       await g.tool(H, 'Import / Export'); await g.item('Import Connections', 1500); await g.m.key('ctrl+a'); await g.write(HOME + 'from-colleague.json'); await g.enter(3000);
-      await g.webClick('Keep all current', 'button', 1500); await g.webClick('Import selected', 'button', 2000); } },
+      await g.webClick('Keep all current', 'button', 1500); await g.webClick('', 'input[type="checkbox"]', 1500); await g.webClick('Import selected', 'button', 2000); } },
   'copy-paste': { before: async (g) => { await files(g, 'apps', 'storefront', 'config'); await g.pane('Activity', false); await fold(g, R, 'shop-web-01', 'shop-api-01'); },
     during: async (g) => { await g.right('nginx.conf', R); await g.item('Copy', 1200); await g.row('shop-web-01', R); await g.pause(0.8); await expand(g, R, 'shop-api-01'); await g.right('apps', R); await g.item('Paste', 3000); await g.row('apps', R); await g.pause(1.5); await g.over('nginx.conf', R); await g.pause(2); } },
   'go-to-path': { before: (g) => files(g),
