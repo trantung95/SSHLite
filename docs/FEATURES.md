@@ -84,6 +84,8 @@ New here? Start with **[Add a server and connect](guide/add-server.md)**, then *
 | I want to... | Guide |
 |---|---|
 | Open a database or web app that only the server can reach | **[Forward a port](guide/port-forwarding.md)** |
+| Let a server open a web app that runs on my computer | **[Let a server reach your computer](guide/reverse-forwarding.md)** |
+| Open many internal pages through one server | **[Browse through a server](guide/socks-proxy.md)** |
 
 <a id="activity-and-audit-log"></a><a id="the-pixel-coder"></a><a id="background-work-and-clean-up"></a>
 

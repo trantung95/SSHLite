@@ -85,22 +85,38 @@ SSH servers enforce a maximum number of concurrent channels (`MaxSessions`, typi
 
 ## PortForwardService (`src/services/PortForwardService.ts`)
 
-Singleton service for SSH port forwarding (local → remote tunnels) with **persistent saved rules**.
+Singleton service for SSH port forwarding with **persistent saved rules**.
+
+### Three kinds (`direction`)
+
+| `direction` | Like | Listens on | Fields |
+|---|---|---|---|
+| absent or `local` | `ssh -L` | this computer, `localPort` | `remoteHost:remotePort` is reached by the server |
+| `remote` | `ssh -R` | the server, `remotePort` (127.0.0.1) | `remoteHost:localPort` is reached by this computer |
+| `dynamic` | `ssh -D` | this computer, `localPort` | `remoteHost` is `''`, `remotePort` is 0 |
+
+- `src/connection/portForwards.ts` holds the forwards of one login; `SSHConnection` makes it with the first forward and closes it on disconnect.
+- `src/connection/reverseForwards.ts`: one `tcp connection` listener for all reverse forwards; the server port tells them apart. A channel is accepted only after the target answered.
+- `src/connection/socksServer.ts`: SOCKS5 without login, SOCKS4 and SOCKS4a, CONNECT only, 127.0.0.1 only. Names are looked up by the server.
+- `src/connection/tunnelPipe.ts`: both directions with back-pressure and half-close.
+- `src/utils/portForwardRules.ts`: identity (`ruleKey`, `activeForwardId`) and row text. A local forward and a reverse one can use the same port number, so a port alone is never a key. Ids of local forwards are unchanged.
+- Rules saved before 1.1 have no `direction` and are local.
 
 ### Forward Creation
 
 ```
 sshLite.forwardPort command:
-  1. Select a Secure Shell (SSH) server; only connected servers are available
-  2. Enter the destination service port and destination host (default: localhost)
-  3. Enter the listening port on the user's computer
-  4. connection.forwardPort(localPort, remoteHost, remotePort)
-  5. Store in active forwards list
-  6. Auto-save rule to globalState for persistence
-  7. Update PortForwardTreeProvider
+  1. Choose the kind; local is first, so Enter keeps the old flow
+  2. Select a Secure Shell (SSH) server; only connected servers are available
+  3. Enter the destination service port and destination host (default: localhost; not asked for SOCKS)
+  4. Enter the listening port
+  5. connection.forwardPort / forwardReverse / forwardSocks
+  6. Store in active forwards list
+  7. Auto-save rule to globalState for persistence
+  8. Update PortForwardTreeProvider
 ```
 
-The three native Visual Studio Code steps use consistent titles. Port validation
+The native Visual Studio Code steps use consistent titles. Port validation
 accepts only American Standard Code for Information Interchange (ASCII) decimal
 digits representing integers from 1 through 65535. It rejects surrounding
 whitespace, signs, hexadecimal notation, exponent notation, decimals, and local
@@ -134,8 +150,9 @@ a replacement provider after reactivation. The
 ```typescript
 // Active forward (in-memory, tied to live TCP server)
 interface IPortForward {
-  id: string;           // "localPort:connectionId"
+  id: string;           // "localPort:connectionId"; other kinds: JSON of [direction, connectionId, listened port]
   connectionId: string;
+  direction?: 'local' | 'remote' | 'dynamic'; // absent = local
   localPort: number;
   remoteHost: string;   // Usually "localhost" or "127.0.0.1"
   remotePort: number;
@@ -145,6 +162,7 @@ interface IPortForward {
 // Saved forward rule (persisted in globalState, survives restarts)
 interface ISavedPortForwardRule {
   id: string;           // "pf_timestamp_random"
+  direction?: 'local' | 'remote' | 'dynamic'; // absent = local
   localPort: number;
   remoteHost: string;
   remotePort: number;
@@ -157,7 +175,7 @@ Rules are saved to `context.globalState` under key `sshLite.savedPortForwards`, 
 
 - **Auto-save**: Every `forwardPort()` call automatically saves the rule
 - **Auto-restore**: On `ConnectionState.Connected` event, saved rules are restored via `restoreForwardsForConnection()`
-- **Deduplication**: Rules are deduped by `localPort + remoteHost + remotePort` within a host
+- **Deduplication**: Rules are deduped by `direction + localPort + remoteHost + remotePort` within a host
 - **Initialization**: `portForwardService.initialize(context)` loads saved rules on activation
 - **Restore failure state**: A failed auto-restore remains visible with its error reason for the current extension session. The failure registry is a nested in-memory map keyed separately by host identifier and rule identifier, so delimiter-bearing backward-compatible values remain distinct. It is never written to `globalState`; the saved-rule format remains backward-compatible. Service disposal clears the failure registry, cached saved rules, extension context, and tree-provider reference before normal reactivation reloads persisted rules.
 
@@ -183,7 +201,7 @@ Forward created → listening on localPort → traffic tunneled → rule auto-sa
 ```
 
 Stopping a forward (or disconnecting) also destroys every established tunnel
-socket (`SSHConnection.closeForward`): `server.close()` alone only stops new
+socket (`PortForwards.closeListener`): `server.close()` alone only stops new
 connections, so open clients kept tunnelling. A forward whose `forwardOut` the
 server refuses (for example `AllowTcpForwarding no`, or an unreachable
 destination) shows one warning per forward with the server's error, not one per
