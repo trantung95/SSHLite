@@ -1018,3 +1018,15 @@ LESSONS:
 1. VS Code shows the `detail` of a message only when it is modal. In a normal notification it is dropped without a warning, so names belong in the text itself or behind a button.
 2. A listing uses `lstat`, so a link to `/dev/zero` looks like a file there. Check the target with `stat` in `SSHConnection` before a read (`assertReadEnds`), not in each caller. Opening a pipe already blocks the SFTP server, so the check comes before the open.
 3. After Docker restarts, one container can run without its published port (`docker port` prints nothing) and refuse connections. Create that container again before looking for a bug in the extension.
+
+## 2026-12-29 - Independent review before the merge: 20 findings that green tests had missed
+
+1. VS Code decodes the authority of a URI once. A second `decodeURIComponent(uri.authority)` breaks ids that are encoded themselves, such as those of servers with a route. The mock now decodes as the real class does; a mock that is easier than the real thing hides the bug.
+2. VS Code compares authorities without regard to upper and lower case. Put what must differ into the path.
+3. `zip -r` leaves out folders it cannot read, and pipes and sockets, and still exits with 0. Look with `find` first.
+4. A server with several host keys must be asked for the type of the stored key. Otherwise it shows another one, and a warning of a changed key is false. A false one teaches users to click "Accept".
+5. An FTP server empties a file at `STOR`, before the first byte. Read the first piece of the local file before.
+6. `$(...)` drops line breaks at the end, which can belong to a file name.
+7. `describe` with `process.platform === 'win32'` runs on the computer of the developer. A test that writes to its registry must be asked for with a variable (`SSHLITE_TEST_REGISTRY=1`).
+8. `vsce package` packs git worktrees inside the repository (`.wt/`) and stops at a linked `node_modules`. Remove them before packaging.
+9. Before `git worktree remove`, unlink a `node_modules` junction with `cmd //c rmdir <link>`, so that nothing can delete through it.
