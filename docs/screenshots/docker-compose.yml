@@ -11,10 +11,18 @@ services:
   shop-web-01:
     <<: *server
     hostname: shop-web-01
+    # Real services. Never use "privileged": systemd then changes the kernel shared with WSL and all containers.
+    command: [boot-systemd]
+    cap_add: [SYS_ADMIN]
+    security_opt: [seccomp=unconfined, apparmor=unconfined]
+    cgroup: private
+    tmpfs: [/run, /run/lock]
+    stop_signal: SIGRTMIN+3
   shop-api-01:
     <<: *server
     build: { <<: *build, args: { SERVER_ROLE: api } }
     hostname: shop-api-01
+    networks: { demo: { aliases: [test.example.com] } } # the server that the guide adds
   shop-db-01:
     <<: *server
     build: { <<: *build, args: { SERVER_ROLE: db } }
@@ -23,7 +31,7 @@ services:
     image: delfer/alpine-ftp-server
     hostname: shop-media-01
     environment: { USERS: "media|demo|/home/media|1000", MIN_PORT: 21000, MAX_PORT: 21010 }
-    networks: [demo]
+    networks: { demo: { aliases: [files.example.com] } }
   vscode:
     build: { context: ./vscode }
     hostname: laptop

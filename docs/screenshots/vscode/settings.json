@@ -16,6 +16,8 @@
   "editor.occurrencesHighlight": "off",
   "editor.wordWrap": "on",
   "editor.fontFamily": "JetBrains Mono",
+  "files.simpleDialog.enable": true,
+  "sshLite.npcAutoSetupHooks": false,
   "sshLite.confirmUpload": false,
   "sshLite.hosts": [
     { "name": "shop-web-01", "host": "shop-web-01", "port": 22, "username": "deploy" },

@@ -985,3 +985,11 @@ LESSONS:
 4. The integrated browser pauses while a notification touches it. Put notifications at `top-right` for a recording.
 5. The demo servers need `ss` (connections in the monitor), a volume (a normal disk in the monitor) and `inotifywait` (files are watched instead of polled).
 6. The slow part of the image build is the Debian mirror. Pass `DEBIAN_MIRROR`.
+
+## 2026-12-29 - Guides: one page per task, and no privileged demo server
+
+1. A link to a section lands in the wrong place when images above it load late: GitHub does not reserve their height, and the section moved down by 1,300 pixels. Keep `docs/FEATURES.md` free of images, and link images and buttons to a page in `docs/guide/`.
+2. Released README versions link to old anchors of `docs/FEATURES.md`. Keep every `<a id>` there when you rename a heading.
+3. GitHub does not support `{#id}` after a heading. It shows the text and the anchor breaks.
+4. Never run a demo server with `privileged`. Its systemd cleared the `binfmt_misc` table of the Windows Subsystem for Linux virtual machine, which all containers share, so Ubuntu could not start Windows programs and Docker lost its emulators for other processors. Use `SYS_ADMIN` with a private cgroup and masked units, as `docs/screenshots/docker-compose.yml` does, and compare `/proc/sys/fs/binfmt_misc` before and after.
+5. Check a guide against the code and by clicking through it for a recording. Reading the old text only repeats its mistakes.

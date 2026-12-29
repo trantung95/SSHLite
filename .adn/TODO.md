@@ -6,6 +6,10 @@
 3. `src/providers/FileTreeProvider.ts` near line 524: a row drawn during such a poll stays at "Loading /path...", because nothing redraws it when loading ends. A full refresh is avoided there on purpose (it loses the expansion state and tooltips), so redraw only that row.
 4. The file name filter `*.js` also shows `package.json`. Seen in the Remote Files tree; cause not confirmed, probably a substring match.
 
+5. `src/services/FileService.ts` near line 4915: on an FTP server the delete question offers "Delete with Backup" and says a backup will be created, but no backup is made and the file is deleted without a warning (`supportsServerBackup` is false, so the "Could not back up" question is skipped).
+6. `sshLite.largeFileSizeThreshold` has no effect: the 100 MB limit is a constant in `src/services/FileService.ts`.
+7. `src/extension.ts` `sshLite.pasteRemoteItem`: after Paste on a server row the new file is on the server but the tree does not show it until Refresh. The home folder is cached under the key `~`, while `refreshFolder` gets the resolved path (`/home/<user>`), so nothing is marked for reload. Pasting on a folder row works. Seen 2026-12-29 while recording docs/guide.
+
 To reproduce 2 and 3 with the servers of `docs/screenshots`, remove `inotifywait` from the container first.
 
 ## Native search tools -- SHIPPED (core) in this change

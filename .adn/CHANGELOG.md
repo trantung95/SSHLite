@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.12 - Guides with recordings
+
+- `docs/FEATURES.md` is now an index of things a user wants to do. Each links to its own page in `docs/guide/` with steps and a recording of the real extension.
+- The images on the Marketplace page open the matching guide. Before, the images of the long feature page loaded late and pushed the wanted section out of view.
+- Corrected statements about FTP servers, filters, saved port forwards, large files, keyboard shortcuts and the root file command. `docs/COMMANDS.md` no longer shows `{#...}` in its headings.
+- The program is the same as in 1.0.9.
+
 ## v1.0.11 - Listed as "SSH"
 
 - The Marketplace name is "SSH", to test whether the exact search word ranks higher. The product is still called SSH Lite and the description now starts with that name, the identifier `hybr8.ssh-lite` and all settings stay the same, and the program is the same as in 1.0.9.

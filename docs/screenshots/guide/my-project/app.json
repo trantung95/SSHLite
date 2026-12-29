@@ -1,0 +1,9 @@
+{
+  "port": 3000,
+  "currency": "EUR",
+  "sessionMinutes": 60,
+  "features": {
+    "guestCheckout": true,
+    "giftCards": true
+  }
+}

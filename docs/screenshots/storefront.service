@@ -1,0 +1,13 @@
+[Unit]
+Description=Storefront application under pm2
+After=network.target
+
+[Service]
+Type=forking
+User=deploy
+WorkingDirectory=/home/deploy/apps/storefront
+ExecStart=/usr/local/bin/pm2 start ecosystem.config.js
+ExecStop=/usr/local/bin/pm2 kill
+
+[Install]
+WantedBy=multi-user.target

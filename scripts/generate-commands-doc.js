@@ -111,6 +111,7 @@ let md = `# SSH Lite — Command Reference
 
 This document lists every command registered by SSH Lite, organized by category.
 Open the Command Palette (**Ctrl+Shift+P** / **Cmd+Shift+P**) and type the command title to find it.
+For steps with recordings, see the [guides](FEATURES.md).
 
 ---
 
@@ -129,8 +130,8 @@ md += `
 `;
 
 for (const cat of orderedCategories) {
-  const anchor = cat.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
-  md += `## ${cat} {#${anchor}}\n\n`;
+  // GitHub makes the anchor from the heading itself; a "{#id}" suffix would be shown as text.
+  md += `## ${cat}\n\n`;
 
   md += `| Command | ID | Keybinding | Where |\n`;
   md += `|---------|-----|-----------|-------|\n`;
@@ -150,16 +151,16 @@ md += `---
 
 ## Quick Reference by Feature
 
-### SSH File Explorer
+### Remote Files
 
 | Action | How |
 |--------|-----|
-| Browse remote files | Connect a host, then expand folders in the SSH Explorer sidebar |
+| Browse remote files | Connect a host, then expand folders in the **Remote Files** panel |
 | Open/edit a file | Click any file — it opens in VS Code. Save with **Ctrl+S** to write back |
 | Upload a file | Right-click a remote folder → **Upload File** |
 | Download a file/folder | Right-click → **Download File** |
-| Create a folder | Right-click a folder → **Create Folder** |
-| Rename / Move | Right-click → **Rename** (or **F2**) / **Move** |
+| Create a folder | Right-click a folder → **New Folder** |
+| Rename / Move | Right-click → **Rename** (or **F2**) / **Move To...** |
 | Delete | Right-click → **Delete** |
 | Copy / Cut / Paste | Right-click → **Copy** (**Ctrl+C**) or **Cut** (**Ctrl+X**), then right-click destination → **Paste** (**Ctrl+V**) |
 | Diff remote vs local | Right-click a file → **Diff with Local File** |
@@ -183,11 +184,11 @@ md += `---
 
 | Action | How |
 |--------|-----|
-| Add a host | Click **+** in the SSH Hosts panel or run **Add SSH Host** |
-| Connect | Click the host or run **Connect to Host** (**Ctrl+Shift+C**) |
-| Open terminal | Click the terminal icon or **Ctrl+Shift+T** |
-| Port forward | Run **Forward Port** |
-| Monitor server | Right-click connected host → **Monitor Server** |
+| Add a host | Click **+** in the **Hosts** panel or run **Add SSH Host** |
+| Connect | Expand the server and click a user, or press **Ctrl+Shift+C** while the **Hosts** panel is active |
+| Open terminal | Click the terminal icon of a connected server, or press **Ctrl+Shift+T** |
+| Port forward | Click **Create Port Forward** in the **Port Forwards** panel |
+| Monitor server | Click the **Monitor Server** icon of a connected server |
 
 ---
 

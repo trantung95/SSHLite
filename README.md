@@ -9,43 +9,43 @@
 <table>
 <tr>
 <td width="50%" valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#browse-and-edit-files"><img src="docs/images/files.png" alt="Remote file browser in VS Code with the right-click menu open"></a><br>
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/guide/edit-files.md"><img src="docs/images/files.png" alt="Remote file browser in VS Code with the right-click menu open"></a><br>
 <b>Browse and edit remote files</b><br>
 Open a file, edit it in a normal VS Code tab, save to upload. Drag files between folders and servers.
 </td>
 <td width="50%" valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#multi-server-search"><img src="docs/images/search.gif" alt="Searching file contents on three servers at once"></a><br>
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/guide/search-servers.md"><img src="docs/images/search.gif" alt="Searching file contents on three servers at once"></a><br>
 <b>Search several servers at once</b><br>
 One search box instead of <code>grep -r</code> on each server. Click a result to open that line.
 </td>
 </tr>
 <tr>
 <td valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#integrated-terminals"><img src="docs/images/terminal.png" alt="SSH terminal in VS Code opened in a folder on the server"></a><br>
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/guide/terminal.md"><img src="docs/images/terminal.png" alt="SSH terminal in VS Code opened in a folder on the server"></a><br>
 <b>Open a terminal in any folder</b><br>
 A full terminal, already in the right place. No second login.
 </td>
 <td valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#server-monitor"><img src="docs/images/monitor.png" alt="Server monitor with processor, memory, disk and process list"></a><br>
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/guide/monitor.md"><img src="docs/images/monitor.png" alt="Server monitor with processor, memory, disk and process list"></a><br>
 <b>See what a server is doing</b><br>
 Processor, memory, disk and the busiest processes. Manage services and scheduled jobs from the same menu.
 </td>
 </tr>
 <tr>
 <td valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#filter-by-name"><img src="docs/images/filter.gif" alt="Filtering remote files by name"></a><br>
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/guide/filter-files.md"><img src="docs/images/filter.gif" alt="Filtering remote files by name"></a><br>
 <b>Filter files by name</b><br>
 Type part of a name or a pattern such as <code>*.log</code>. Only matching files stay in the tree.
 </td>
 <td valign="top">
-<a href="https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md#port-forwarding"><img src="docs/images/port-forward.png" alt="A web app on the server opened through a forwarded port"></a><br>
+<a href="https://github.com/trantung95/SSHLite/blob/master/docs/guide/port-forwarding.md"><img src="docs/images/port-forward.png" alt="A web app on the server opened through a forwarded port"></a><br>
 <b>Forward a port</b><br>
 Reach a database or web app that only listens on the server. Forwards are saved and restart when you connect.
 </td>
 </tr>
 </table>
 
-**Also:** copy and paste between servers · compare with a local file · backups you can restore · edit as root · run one command on many servers · saved snippets · create and install SSH keys · import and export your server list. **[See all features](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md)**
+**Also:** copy and paste between servers · compare with a local file · backups you can restore · edit as root · run one command on many servers · saved snippets · create and install SSH keys · import and export your server list. **[Find a guide for what you want to do](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md)**
 
 ## Get started
 
@@ -78,9 +78,9 @@ SSH Lite runs on your own computer, also in a window that is connected with Remo
 
 ## Release Notes
 
-**1.0.11** - SSH Lite is now listed as "SSH" in the Marketplace. It is the same extension, and your servers and settings stay as they are. Version 1.0.10 also changed only the name.
+**1.0.12** - New [guides](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md): choose what you want to do and get the steps with a recording. The images on this page now open the matching guide. The program is the same as in 1.0.9.
 
-**1.0.9** - SSH Lite now works with servers that run Windows, checked on a real OpenSSH for Windows with cmd.exe, PowerShell and Git Bash. Copy, move, backup, search, large file preview, processes, services, Server Monitor and Open Terminal Here used to fail there. **Security:** on Linux and macOS servers, a file name could run as a command when the large file preview showed lines of that file.
+**1.0.11** - SSH Lite is now listed as "SSH" in the Marketplace. It is the same extension, and your servers and settings stay as they are. Version 1.0.10 also changed only the name.
 
 [Full changelog](https://github.com/trantung95/SSHLite/blob/master/.adn/CHANGELOG.md) · [All 117 commands](https://github.com/trantung95/SSHLite/blob/master/docs/COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)
 

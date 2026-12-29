@@ -157,6 +157,7 @@ Keep `.adn/` in sync with code changes. Mapping:
 - **Settings change** → `configuration/settings-reference.md`
 - **Connection/file ops/search/terminal/port/activity** → matching `features/*.md`, `flow/*.md`
 - **Tree provider/decoration** → `features/tree-providers.md`
+- **Anything a user sees or clicks** → the page in `docs/guide/` (index: `docs/FEATURES.md`, one row per task, no images there). Record its GIF again with `docs/screenshots/capture.sh <scene>`; scenes are in `docs/screenshots/guide/guide.js`
 - **Test/chaos change** → `testing/testing-strategy.md`, `testing/chaos-testing.md`
 - **New major concept** → create new `.adn/` file, update `.adn/README.md`
 

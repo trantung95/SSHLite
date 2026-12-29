@@ -2,7 +2,7 @@
   "name": "ssh-lite",
   "displayName": "SSH",
   "description": "SSH Lite: visual SSH client with an SFTP and FTP file browser. See your servers, don't type at them: browse and edit remote files, open terminals, search across servers and manage services by clicking. Nothing installed on the server.",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "publisher": "hybr8",
   "engines": {
     "vscode": "^1.85.0"
