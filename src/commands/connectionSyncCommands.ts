@@ -18,7 +18,7 @@ function hostId(h: HostIdParts): string {
 }
 
 /** `user@host:port`, or `host:port` for a server without accounts. */
-function addressOf(h: { host: string; port?: number; username?: string; connectionType?: 'ssh' | 'ftp' }): string {
+export function addressOf(h: { host: string; port?: number; username?: string; connectionType?: 'ssh' | 'ftp' }): string {
   return `${h.username ? `${h.username}@` : ''}${h.host}:${effectiveHostPort(h)}`;
 }
 
@@ -40,6 +40,8 @@ function hostProblem(h: unknown): string | undefined {
   if (!isRow(h)) return 'is not a connection';
   if (!isText(h.name)) return 'needs a name';
   if (!isText(h.host)) return 'needs a host';
+  // '/' starts the route in an id: such a name could pass for another connection
+  if (/[\s/\u0000-\u001f\u007f-\u009f]/.test(h.host as string)) return 'has a host name that cannot be used';
   if (!isText(h.username) && !(h.isEndpoint === true && !h.username)) return 'needs a username';
   if (h.port !== undefined && !(Number.isInteger(h.port) && (h.port as number) >= 1 && (h.port as number) <= 65535)) {
     return 'has a wrong port (it must be a number from 1 to 65535)';
@@ -70,11 +72,23 @@ function isValidCredential(c: unknown): boolean {
 function splitImport(payload: ConnectionsExport): { good: ConnectionsExport; problems: string[] } {
   const problems: string[] = [];
   const badIds = new Set<string>();
+  // Rows are chosen by id: a second entry with one id could not be chosen on its own
+  const firstWithId = new Map<string, string>();
   const hosts = payload.hosts.filter((h, i) => {
-    const problem = hostProblem(h);
+    const name = isRow(h) && isText(h.name) ? ` "${h.name}"` : '';
+    const label = `connection ${i + 1}${name}`;
+    let problem = hostProblem(h);
+    if (!problem) {
+      const id = hostId(h);
+      const first = firstWithId.get(id);
+      if (first) {
+        problem = `is the same server and user as ${first}`;
+      } else {
+        firstWithId.set(id, label);
+      }
+    }
     if (problem) {
-      const name = isRow(h) && isText(h.name) ? ` "${h.name}"` : '';
-      problems.push(`connection ${i + 1}${name} ${problem}`);
+      problems.push(`${label} ${problem}`);
       if (isRow(h)) {
         badIds.add(hostId(h));
       }
@@ -191,14 +205,18 @@ async function importConnections(): Promise<void> {
 }
 
 /** Group and route of a connection as the review shows them; a proxy command in full. */
-function routeSides(h: HostIdParts & { group?: string }): Pick<ImportSide, 'group' | 'route' | 'runsProgram'> {
-  const runsProgram = h.connectionType === 'ftp' ? undefined : routeFields(h).proxyCommand;
-  const route = h.connectionType === 'ftp' || runsProgram ? '' : describeRoute(h);
+export function routeSides(
+  h: HostIdParts & { group?: string; secure?: boolean }
+): Pick<ImportSide, 'group' | 'route' | 'runsProgram'> {
+  const ftp = h.connectionType === 'ftp';
+  const runsProgram = ftp ? undefined : routeFields(h).proxyCommand;
+  const direct = runsProgram ? '' : describeRoute(h);
+  const route = ftp ? (h.secure ? 'FTP with TLS' : 'Plain FTP, not encrypted') : direct;
   return { ...(h.group ? { group: h.group } : {}), ...(route ? { route } : {}), ...(runsProgram ? { runsProgram } : {}) };
 }
 
 /** Summarize the connection a host id currently resolves to (for the diff view). */
-function existingSides(): Map<string, ImportSide> {
+export function existingSides(): Map<string, ImportSide> {
   const hostSvc = HostService.getInstance();
   const credSvc = CredentialService.getInstance();
   const map = new Map<string, ImportSide>();
