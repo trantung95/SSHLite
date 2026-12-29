@@ -282,6 +282,18 @@ describe('a server of its own', () => {
     connection.disableSudoMode?.();
   });
 
+  it('sudo mode: a name that ends in a line break is another file', async () => {
+    asRoot(container, 'mkdir "/srv/line\n"; cd "/srv/line\n"; for f in foo "foo\n" "bar\n\n"; do printf old > "$f"; done; chown admin "foo\n"; chmod 640 "foo\n"; ln -s "bar\n\n" link'.replace(/\\n/g, '\n'));
+    connection.enableSudoMode('testpass');
+    for (const name of ['foo\n', 'link']) {
+      await sudoUpload(connection, 'testpass', `/srv/line\n/${name}`, async function* () { yield Buffer.from('new'); }, { overwrite: true });
+    }
+    connection.disableSudoMode?.();
+    const shown = asRoot(container, 'cd /srv/line*; for f in *; do printf "%s=%s %s|" "$f" "$(cat "$f")" "$(stat -c "%U %a %F" "$f")"; done; ls -A | wc -l');
+    expect(shown).toBe('bar\n\n=new root 644 regular file|foo=old root 644 regular file|foo\n=new admin 640 regular file|link=new root 777 symbolic link|' + shown.split('|').pop());
+    expect(asRoot(container, 'find /srv/line* -name ".sshlite*"; find /srv/line* -mindepth 1 | tr -dc / | wc -c')).toBe(`${4 * 3}\n`);
+  });
+
   it.each([['an existing', 'old'], ['a new', undefined]])('sudo mode: a link planted under the temporary name of %s file is not followed', async (_what, old) => {
     asRoot(container, `rm -rf /srv/open; mkdir /srv/open; chmod 777 /srv/open; echo secret > /srv/victim; ${old ? 'echo old > /srv/open/a.txt; chmod 600 /srv/open/a.txt' : ''}`);
     let planted = 0;
