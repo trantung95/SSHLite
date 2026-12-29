@@ -34,14 +34,14 @@ const COMMON = [
 
 // $1 folder, $2 format, $3 name of the archive, $4 name for $t, then the names to put in
 const COMPRESS = [
-  'd=$1; k=$2; n=$3; t=${1%/}/$4; shift 4', COMMON,
+  'd=$1; format=$2; n=$3; t=${1%/}/$4; shift 4', COMMON,
   'taken() { there "$d/$n" && { echo SSHLITE_EXISTS >&2; finish 1; }; }',
   'taken',
-  'if [ "$k" = .zip ]; then need zip; else needfortar gzip; fi',
+  'if [ "$format" = .zip ]; then need zip; else needfortar gzip; fi',
   // It may hold files that only root can read
   'isroot && umask 077',
   'mkdir -m 700 "$t" && cd "$d" || finish 1',
-  'if [ "$k" = .zip ]; then run zip -r -q -y -lf "$t/log" "$t/a.zip" "$@" >&2; code=$?; mv "$t/a.zip" "$t/a" 2>/dev/null; ' +
+  'if [ "$format" = .zip ]; then run zip -r -q -y -lf "$t/log" "$t/a.zip" "$@" >&2; code=$?; mv "$t/a.zip" "$t/a" 2>/dev/null; ' +
   // Only its log names the files that it could not read
   'grep "could not open" "$t/log.log" >&2; ' +
   // GNU tar: 1 means that files changed while they were read, which it reports; every error is 2

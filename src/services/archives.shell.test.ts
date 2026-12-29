@@ -69,6 +69,21 @@ const tarMaking = (script: string): void => program('tar', `[ "$1" = --version ]
     expect(fs.readFileSync(path.join(dir, 'work', 'a.tar.gz'), 'utf8').trim()).toBe(expected);
   });
 
+  it('nothing stays behind that waits for the end of the input', async () => {
+    root(1000);
+    program('tar', '[ "$1" = --version ] && exit 0\necho x > "$2"');
+    fs.writeFileSync(path.join(dir, 'work', 'a'), '');
+    const run = server.execWithExitCode;
+    let left = '';
+    server.execWithExitCode = async (command: string, stop: AbortSignal) => {
+      const result = await run(`${command}; grep -l 'SSHLITE_JOB_DON[E]' /proc/[0-9]*/cmdline 2>/dev/null; echo END`, stop);
+      left = result.stdout;
+      return { ...result, code: 0 };
+    };
+    await compress([row('a')]);
+    expect(left).toMatch(/^SSHLITE_JOB_DONE\s+END\s*$/);
+  });
+
   it('as root, pipes and devices of an archive are left out, and that is said', async () => {
     root();
     tarMaking('echo 1 > file; mkdir sub; mkfifo "sub/a pipe"');
