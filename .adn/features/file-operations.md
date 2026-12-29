@@ -303,7 +303,7 @@ Delete and create-folder commands also use `refreshFolder()` for targeted cache 
 
 A file gets its name only when it is complete, so a cancelled or cut upload leaves the old one. The same holds when the local file changes while it is read, and when the disk of the server is full.
 
-Exception (`moreThanMode.ts`): a file with an access control list or with hard links is written in place, because a new file under the name would lose them. FTP writes in place only when the server refuses the temporary name. A cut upload can leave such a file incomplete, and the error says so. BusyBox `ls` does not show access control lists, so on Alpine only hard links are recognised.
+Exception (`moreThanMode.ts`): a file with an access control list or with hard links is written in place, because a new file under the name would lose them. FTP writes in place when the server refuses the temporary name, for a link, and when the listing shows another user or group for the temporary file than for the old one: a rename would take the file away from its owner. In that last case the temporary file is deleted only after the old one was written, and named in the error if that failed. The first piece of the local file is read before the server is asked to store, because it empties the file first. A cut upload can leave such a file incomplete, and the error says so. BusyBox `ls` does not show access control lists, so on Alpine only hard links are recognised.
 Addresses of other schemes than `file:` are refused and named. Upload commands are on folder rows; a server row takes a drop.
 
 ## Change Permissions (`changePermissions.ts`)

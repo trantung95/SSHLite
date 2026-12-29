@@ -363,6 +363,41 @@ describe('FTP', () => {
     expect(onServer('cat ../fixed/a.txt; ls -A ../fixed')).toBe('newa.txt\n');
   });
 
+  it('a local file that cannot be read: a link and a closed folder keep the old content', async () => {
+    onServer('mkdir -p ../shut; for f in real ../shut/a.txt; do echo the old content > $f; chown ftpuser $f; done; ln -s real link; chmod 755 ../shut');
+    window.showWarningMessage.mockResolvedValue('Overwrite All');
+    const local = make({ link: 'new', 'a.txt': 'new', empty: '' });
+    const gone = (name: string) => { cancelWhen = () => { fs.rmSync(path.join(local, name), { force: true }); return false; }; };
+    gone('link');
+    await upload(connection, base, uri(local, 'link'));
+    expect(ending).toMatch(/^0 files uploaded, 1 failed\. Not uploaded: link \(.*ENOENT/);
+    gone('a.txt');
+    await upload(connection, base.replace(/files-upload$/, 'shut'), uri(local, 'a.txt'));
+    expect(ending).toMatch(/^0 files uploaded, 1 failed\. Not uploaded: a\.txt \(.*ENOENT/);
+    expect(onServer('cat real ../shut/a.txt; readlink link; ls -A . ../shut')).toBe('the old content\nthe old content\nreal\n.:\nlink\nreal\n\n../shut:\na.txt\n');
+
+    cancelWhen = () => false;
+    await upload(connection, base, memory('link', ''));
+    expect(onServer('stat -c %s real; readlink link; rm real link')).toBe('0\nreal\n');
+  });
+
+  it('a file of another account or group keeps both, and nothing else stays', async () => {
+    onServer('grep -q ^web: /etc/passwd || { addgroup -S web; adduser -S -G web web; } 2>/dev/null; grep -q ^web: /etc/passwd || { groupadd web; useradd -g web web; }; ' +
+      'for f in both user group; do echo a much longer old text > $f; chmod 666 $f; done; chown web:web both; chown web:ftpuser user; chown ftpuser:web group');
+    const before = onServer('stat -c "%n %U %G %a" *');
+    window.showWarningMessage.mockResolvedValue('Overwrite All');
+    await upload(connection, base, memory('both', 'new'), memory('user', 'new'), memory('group', 'new'));
+    expect(ending).toBe('3 files uploaded.');
+    expect(onServer('stat -c "%n %U %G %a" $(ls -A); cat *')).toBe(`${before}newnewnew`);
+
+    // Not writable for this account: refused, as writing it always was, and the new content is named
+    onServer('echo old > both; chmod 644 both');
+    await upload(connection, base, memory('both', 'new'));
+    const temp = /The complete new file is on the server as "([^"]+)"/.exec(ending)?.[1];
+    expect(onServer('cat both; ls -A')).toBe(`old\nboth\ngroup\n${path.posix.basename(temp!)}\nuser\n`);
+    expect(onServer(`cat ${path.posix.basename(temp!)}; rm *`)).toBe('new');
+  });
+
   it('a local file that gets shorter meanwhile, and a full disk: the old file stays', async () => {
     onServer('echo old > app.log; chown ftpuser app.log; echo old > ../small/big.bin; chown ftpuser ../small/big.bin');
     window.showWarningMessage.mockResolvedValue('Overwrite All');

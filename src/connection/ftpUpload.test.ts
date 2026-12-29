@@ -21,6 +21,8 @@ class FakeFtp {
   afterContent?: Error;
   /** Answer to the creation of a file that is not there. */
   refusesNew?: Error;
+  /** Answer to writing a file that is there and has content. */
+  refusesOld?: Error;
   replacesOnRename = true;
   removeError?: Error;
   /** "user group" of new files; undefined: the listing does not show it. */
@@ -46,6 +48,7 @@ class FakeFtp {
   };
   uploadFrom = async (stream: Readable, p: string) => {
     if (this.refusesNew && !this.files.has(p)) { throw this.refusesNew; }
+    if (this.refusesOld && this.files.get(p)?.content) { throw this.refusesOld; }
     const file: Entry = { mode: this.newFileMode, ...(this.newFileOwner && { owner: this.newFileOwner }), ...this.files.get(p), content: '' };
     this.files.set(p, file);
     for await (const chunk of stream) {
@@ -74,9 +77,14 @@ class FakeFtp {
 
 let server: FakeFtp;
 let notKept: string[];
-const put = (options: Partial<UploadOptions> = {}, target = '/d/a.txt') => ftpUpload(
+const put = (options: Partial<UploadOptions> = {}, target = '/d/a.txt', pieces: Array<string | Error> = ['new']) => ftpUpload(
   // As FTPConnection does: the answer of the server is the cause
-  (_label, run) => run(server as any).catch((e) => { throw new FTPError(e.message, e); }), target, async function* () { yield Buffer.from('new'); },
+  (_label, run) => run(server as any).catch((e) => { throw new FTPError(e.message, e); }), target, async function* () {
+    for (const piece of pieces) {
+      if (piece instanceof Error) { throw piece; }
+      yield Buffer.from(piece);
+    }
+  },
   { overwrite: false, onModeNotKept: (mode) => notKept.push(mode), ...options });
 const there = (name = 'a.txt', mode = '644') => server.files.set(`/d/${name}`, { content: 'old', mode });
 
@@ -158,6 +166,78 @@ describe('an existing file', () => {
     expect(server.stored).toBe(1);
     expect(left).toHaveLength(1);
     expect(server.files.get(left[0])?.content).toBe('old');
+  });
+});
+
+describe('a file that is written itself, here through a link', () => {
+  const link = () => server.files.set('/d/link', { content: 'old', mode: '777', link: true });
+  const locked = new Error('EBUSY: resource busy or locked');
+
+  it.each([[['a', 'b', 'c'], 'abc'], [[], '']])('gets all pieces: %j', async (pieces, content) => {
+    link();
+    await put({ overwrite: true }, '/d/link', pieces);
+    expect([...server.files]).toEqual([['/d/link', { content, mode: '777', link: true }]]);
+  });
+
+  it('stays as it is when the local file cannot be read', async () => {
+    link();
+    const error = await put({ overwrite: true }, '/d/link', [locked]).catch((e) => e);
+    expect(error.message).toBe(locked.message); // nothing about an incomplete file
+    expect(server.files.get('/d/link')?.content).toBe('old');
+
+    there();
+    server.refusesNew = reply(553, 'Could not create file.');
+    await expect(put({ overwrite: true }, '/d/a.txt', [locked])).rejects.toThrow(locked.message);
+    expect(server.files.get('/d/a.txt')?.content).toBe('old');
+  });
+
+  it('is called incomplete when the local file fails later', async () => {
+    link();
+    await expect(put({ overwrite: true }, '/d/link', ['a', locked])).rejects.toThrow('EBUSY: resource busy or locked. "/d/link" on the server may be incomplete');
+  });
+});
+
+describe('the owner of a replaced file', () => {
+  const owned = (owner?: string) => server.files.set('/d/a.txt', { content: 'old', mode: '664', owner });
+
+  it.each(['www ftp', 'ftp www', 'www www'])('is kept: %s', async (owner) => {
+    owned(owner);
+    server.newFileOwner = 'ftp ftp';
+    let sent = 0;
+    await put({ overwrite: true, onProgress: (bytes) => { sent += bytes; } });
+    expect([...server.files]).toEqual([['/d/a.txt', { content: 'new', mode: '664', owner }]]);
+    expect(notKept).toEqual([]);
+    expect(sent).toBe(3);
+  });
+
+  it.each(['ftp ftp', undefined])('is no reason to send the file twice when it is the same or not known: %s', async (owner) => {
+    owned(owner);
+    server.newFileOwner = owner;
+    await put({ overwrite: true });
+    expect([...server.files]).toEqual([['/d/a.txt', { content: 'new', mode: '664', owner }]]);
+    expect(server.stored).toBe(1);
+  });
+
+  it('the complete new file is kept, and named, when the old one cannot be written', async () => {
+    owned('www www');
+    server.newFileOwner = 'ftp ftp';
+    server.refusesOld = reply(553, 'Could not create file.');
+    const error = await put({ overwrite: true }).catch((e) => e);
+    const [temp] = [...server.files.keys()].filter((p) => p !== '/d/a.txt');
+    expect(server.files.get(temp)?.content).toBe('new');
+    expect(server.files.get('/d/a.txt')?.content).toBe('old');
+    expect(error.message).toContain('Could not create file.');
+    expect(error.message).toContain(`The complete new file is on the server as "${temp}"`);
+  });
+
+  it('a listing that fails is an error, and the old file stays', async () => {
+    owned('www www');
+    server.newFileOwner = 'ftp ftp';
+    const list = server.list;
+    let calls = 0;
+    server.list = async (folder) => { if (++calls === 2) { throw new Error('Connection lost'); } return list(folder); };
+    await expect(put({ overwrite: true })).rejects.toThrow('Connection lost');
+    expect(server.files.get('/d/a.txt')?.content).toBe('old');
   });
 });
 

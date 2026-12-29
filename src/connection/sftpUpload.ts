@@ -23,7 +23,7 @@ export interface UploadOptions {
   onModeNotKept?: (oldMode: string) => void;
   /** Write over an existing file itself: a new one would lose its access control list or its hard links. */
   inPlace?: boolean;
-  /** The file was replaced, but its old version could not be deleted and is still there under this name. */
+  /** The file was replaced, but its old version, or a second copy of the new one, could not be deleted and is still there under this name. */
   onOldFileLeft?: (remotePath: string) => void;
 }
 
