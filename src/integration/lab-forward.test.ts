@@ -30,7 +30,8 @@ async function localPort(): Promise<number> {
       probe.once('error', () => resolve(false));
       probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
     });
-    if (free) return port;
+    // Windows lets this computer and Docker listen on one port, so also see that nobody answers
+    if (free && await refused(port)) return port;
   }
   throw new Error('No free port');
 }
