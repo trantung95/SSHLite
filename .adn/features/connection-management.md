@@ -158,6 +158,7 @@ Which files are read:
 - `~/.ssh/known_hosts` and the file for all users: `/etc/ssh/ssh_known_hosts`, on Windows `%ProgramData%\ssh\ssh_known_hosts`. `known_hosts2` is not read.
 - `UserKnownHostsFile` and `GlobalKnownHostsFile` of the SSH config file replace them, for hosts of that file and saved hosts with the same id. They are ignored when an opened folder or workspace chose the SSH config file (`sshLite.sshConfigPath`): a repository must not vouch for a server.
 - On Windows any user may create the default file for all users. A key found only there is not trusted silently: SSH Lite asks once and names the file. Its `@revoked` lines and changed keys count.
+- `HostKeyAlias` of the SSH config file is looked up in place of address and port, without a port, also for a jump host with an entry there. The same hosts as in the line above have it. Fingerprints accepted in SSH Lite stay under address and port.
 - A missing file is skipped. An unreadable one is named in the question and never stops a login.
 
 `@cert-authority`: ssh2 1.17 cannot negotiate host certificates. Such a line is never taken for a key of the host, so it gives neither trust nor a "key changed" warning. The plain key of the server is checked as usual, and the question says that the authority could not be used. A server that offers nothing but a certificate is refused.
@@ -261,16 +262,17 @@ Rules that must stay true:
 - A route error says nothing about the login of the server, so it never removes a saved password of the server (`isRouteError`). A permanent one stops the reconnect (`isPermanentRouteError`).
 - A jump host given by address only gets the password saved for that jump host, never the one of a server with the same address behind another route.
 - A proxy command is approved once per command as typed. Values are put in only if they hold no character that a shell gives a meaning to, and never in the place of a program name.
-- Proxy passwords live in `CredentialService` under the name of the proxy. They are never in settings, logs or exports.
+- A jump host named without a user, in any place of the list, is logged in to as the user of the server the list belongs to (`jumpUser`). For a host of the SSH config file it is the user of this computer, as with OpenSSH.
+- Proxy passwords live in `CredentialService` under the name of the proxy. They are never in settings, logs or exports. One is deleted when the last listed server that uses the proxy is removed or gets another route.
 - `Match exec` runs its command as often as before `Include` was supported. An `Include` inside such a block is not followed.
 
 Known limits:
 
-- Renaming a host breaks the routes that use its name; the error says which one.
+- Renaming or removing a host breaks the routes that use its name; the error says which one. **Rename Host**, **Edit Host** and **Remove Host** name those servers first.
 - **Clear Saved Credentials** keeps the password of a proxy that other servers use too, and says so.
 - A host of `~/.ssh/config` with `ProxyJump` or `ProxyCommand` has a new id since routes exist. Passwords, pinned folders and forward rules saved before under the plain address are not carried over: the same address behind two jump hosts can be two servers, so copying them could give one server the password of another.
 - When a jump host or proxy only signals the end of its data, the connection is closed at once (`end`). A proxy command that keeps running after the server is gone is noticed by the keepalive only, as with OpenSSH.
-- Certificate authorities (`@cert-authority`) and `HostKeyAlias` are not used to check a host key; the question about the plain key comes instead.
+- Certificate authorities (`@cert-authority`) are not used to check a host key; the question about the plain key comes instead.
 - Editor tabs of two servers with the same name show the same label.
 
 ## User Actions
