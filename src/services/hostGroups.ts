@@ -4,7 +4,7 @@
  */
 import * as vscode from 'vscode';
 import { IHostConfig } from '../types';
-import { buildServerKey, HostIdParts } from '../utils/hostId';
+import { buildHostId, buildServerKey, HostIdParts } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
 
 /** An SSH and an FTP server can share one address. A host name cannot hold a '/'. */
@@ -128,11 +128,21 @@ export function forgetHostGroups(removed: readonly HostIdParts[], listed: readon
   });
 }
 
-/** Imported connections that name a group get it; the others keep what they have. */
-export function importHostGroups(hosts: ReadonlyArray<HostIdParts & { group?: string }>): Promise<void> {
+/**
+ * Imported connections that name a group get it. A server that was listed before the import keeps
+ * what it has, also no group, unless a listed account of it is in `hosts`: the review lets a saved
+ * account in only when the user chose the version of the file.
+ */
+export function importHostGroups(
+  hosts: ReadonlyArray<HostIdParts & { group?: string }>,
+  listedBefore: readonly HostIdParts[]
+): Promise<void> {
+  const accounts = new Set(listedBefore.map(buildHostId));
+  const servers = new Set(listedBefore.map(groupKey));
   return change('import', (groups) => {
     for (const host of hosts) {
-      if (typeof host.group === 'string' && host.group.trim()) {
+      const mayMove = !servers.has(groupKey(host)) || accounts.has(buildHostId(host));
+      if (mayMove && typeof host.group === 'string' && host.group.trim()) {
         groups.set(groupKey(host), host.group.trim());
       }
     }
