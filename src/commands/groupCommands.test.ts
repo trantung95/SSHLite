@@ -11,7 +11,7 @@ var live = new Map<string, unknown>();
 var failures = new Map<string, Error>();
 var mockDisconnect = jest.fn();
 var mockCredentials = jest.fn().mockReturnValue([]);
-var panel = { scopes: new Map<string, string>() };
+var panel = { scopes: new Map<string, string>(), kept: [] as string[] };
 
 jest.mock('../services/HostService', () => ({
   HostService: {
@@ -47,6 +47,7 @@ jest.mock('../webviews/SearchPanel', () => ({
   SearchPanel: {
     getInstance: () => ({
       clearScopes: () => { panel.scopes.clear(); },
+      keepConnection: (id: string) => { panel.kept.push(id); },
       addScope: (path: string, connection: { id: string }) => { panel.scopes.set(connection.id, path); },
     }),
   },
@@ -200,7 +201,10 @@ describe('group commands', () => {
       connected('a');
       failures.set(host('c').id, new Error('All configured authentication methods failed'));
       warn().mockResolvedValueOnce('Connect Them First');
+      panel.kept = [];
       await run('sshLite.runCommandOnGroup', webRow());
+      // A search that connected one of them must not disconnect it while the command runs
+      expect(new Set(panel.kept)).toEqual(new Set(['a', 'b', 'c'].map((name) => host(name).id)));
       expect(warn().mock.calls[0][0]).toBe('2 of 3 servers in "Web" are not connected.');
       expect(batch.mock.calls[0][0].map((c: { host: IHostConfig }) => c.host.name)).toEqual(['a', 'b']);
       expect(batch.mock.calls[0][1].join()).toMatch(/c.*authentication methods failed/);

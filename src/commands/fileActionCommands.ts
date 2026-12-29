@@ -9,6 +9,7 @@ import type { IRemoteFile } from '../types';
 import { infoLog } from '../utils/diagnosticLog';
 import { unlinked } from '../utils/notificationText';
 import { resolveTreeSelection } from '../utils/treeSelection';
+import { SearchPanel } from '../webviews/SearchPanel';
 
 export interface FileActionDeps {
   tree: Pick<FileTreeProvider, 'refreshFolder' | 'refreshBelow'>;
@@ -43,6 +44,7 @@ export function registerFileActionCommands(deps: FileActionDeps): vscode.Disposa
         return;
       }
       deps.log(command, rows.map((row) => row.file.path).join(', ').slice(0, 500));
+      rows.forEach((row) => SearchPanel.getInstance().keepConnection(row.connection.id));
       await attempt(what, () => run(rows));
     });
 

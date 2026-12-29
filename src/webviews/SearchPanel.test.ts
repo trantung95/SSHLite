@@ -2585,10 +2585,10 @@ describe('SearchPanel', () => {
           expect(s.disconnect).toHaveBeenCalledTimes(stays ? 0 : 1);
         });
 
-        it('a port is forwarded', async () => {
+        it.each(['getActiveForwards', 'getActiveReverseForwards'])('a port is forwarded: %s', async (forwards) => {
           const s = autoServer();
           mockPanel();
-          (s.conn as any).getActiveForwards.mockReturnValue([8080]);
+          (s.conn as any)[forwards] = jest.fn().mockReturnValue([8080]);
           await run();
           expect(s.disconnect).not.toHaveBeenCalled();
         });

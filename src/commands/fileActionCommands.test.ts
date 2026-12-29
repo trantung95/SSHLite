@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { createMockConnection, createMockRemoteFile } from '../__mocks__/testHelpers';
+import { SearchPanel } from '../webviews/SearchPanel';
 import { registerFileActionCommands } from './fileActionCommands';
 
 const window = vscode.window as any;
@@ -34,6 +35,12 @@ it('from the menu, with several selected, and from the command palette; the fold
   selected = [row('/etc/a.tar.gz')];
   await commands.get('sshLite.extractHere')!();
   expect(refreshed).toEqual(['/srv', '/etc']);
+});
+
+it.each(['changePermissions', 'followLog', 'compress', 'extractHere'])('%s: a search that connected the server leaves it connected', async (command) => {
+  const kept = jest.spyOn(SearchPanel.getInstance(), 'keepConnection');
+  await commands.get(`sshLite.${command}`)!(row('/srv/a.tar'));
+  expect(kept).toHaveBeenCalledWith(server.id);
 });
 
 it('without a file it says what to do', async () => {

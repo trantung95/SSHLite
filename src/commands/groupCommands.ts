@@ -229,6 +229,7 @@ async function connectGroup(group: string, capability: 'supportsExec' | 'support
             progress.report({ message: unlinked(`${index + 1} of ${waiting.length}: ${account.name}`) });
             const cancel = token.onCancellationRequested(() => void manager.disconnect(account.id));
             try {
+              SearchPanel.getInstance().keepConnection(account.id);
               const credential = CredentialService.getInstance().listCredentials(account.id)[0];
               add(await (credential ? manager.connectWithCredential(account, credential) : manager.connect(account)));
             } catch (error) {
@@ -265,6 +266,7 @@ async function runCommandOnGroup(item: unknown): Promise<void> {
   }
   const found = await connectGroup(group, 'supportsExec');
   if (found) {
+    found.connections.forEach((connection) => SearchPanel.getInstance().keepConnection(connection.id));
     await vscode.commands.executeCommand('sshLite.batchRun', found.connections, found.leftOut);
   }
 }

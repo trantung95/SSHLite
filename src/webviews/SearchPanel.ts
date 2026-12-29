@@ -597,7 +597,8 @@ export class SearchPanel {
   private async closeUnusedConnections(serverIds: Iterable<string>): Promise<void> {
     await Promise.all([...serverIds].map(async (id) => {
       if (!this.autoConnectedIds.has(id) || this.isServerInUse(id)) return;
-      const forwards = this.connectionResolver?.(id)?.getActiveForwards?.() ?? [];
+      const connection = this.connectionResolver?.(id);
+      const forwards = [...connection?.getActiveForwards?.() ?? [], ...connection?.getActiveReverseForwards?.() ?? []];
       const terminals = TerminalService.getInstance().getTerminalCount(id);
       this.autoConnectedIds.delete(id);
       if (terminals > 0 || forwards.length > 0) return;
