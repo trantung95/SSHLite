@@ -23,6 +23,7 @@ import { CommandGuard } from './services/CommandGuard';
 import { RemoteEnvDocumentProvider, RemoteCronDocumentProvider, ENV_SCHEME, CRON_SCHEME } from './providers/VirtualDocProviders';
 import { registerSshToolsCommands } from './commands/sshToolsCommands';
 import { registerConnectionSyncCommands } from './commands/connectionSyncCommands';
+import { registerGroupCommands } from './commands/groupCommands';
 import {
   applyHostEdit,
   applyTabLabel,
@@ -704,6 +705,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.createTreeView('sshLite.hosts', {
       treeDataProvider: hostTreeProvider,
       showCollapseAll: false,
+      canSelectMany: true, // "Move to Group..." on several servers
     })
   );
 
@@ -4330,6 +4332,13 @@ export function activate(context: vscode.ExtensionContext): void {
     portForwardTreeProvider,
     activityTreeProvider,
     ...commands
+  );
+
+  context.subscriptions.push(
+    ...registerGroupCommands({
+      refresh: () => hostTreeProvider.refresh(),
+      getSelection: () => hostTreeView?.selection ?? [],
+    })
   );
 
   // Register SSH Tools commands (phases 3-5: process viewer, service manager, env,

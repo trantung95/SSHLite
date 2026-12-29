@@ -69,6 +69,7 @@ import {
   AddCredentialTreeItem,
   NoHostsTreeItem,
   ProtocolGroupTreeItem,
+  HostGroupTreeItem,
 } from './HostTreeProvider';
 
 describe('HostTreeProvider', () => {
@@ -936,5 +937,89 @@ describe('HostTreeProvider protocol grouping (tree vs flat)', () => {
     const groups = provider.getChildren() as ProtocolGroupTreeItem[];
     expect(groups[0].id).toBe('protocolGroup:ssh');
     expect(groups[1].id).toBe('protocolGroup:ftp');
+  });
+});
+
+describe('HostTreeProvider server groups', () => {
+  let provider: HostTreeProvider;
+  const host = (name: string, more: Partial<IHostConfig> = {}) =>
+    createMockHostConfig({ id: `${name}:22:u`, host: name, port: 22, name, username: 'u', ...more });
+  const hosts = () => [
+    host('alpha'),
+    host('beta', { group: 'Web' }),
+    host('gamma', { group: 'Web' }),
+    host('gamma', { id: 'gamma:22:admin', username: 'admin', group: 'Web' }),
+    host('delta', { group: 'Database' }),
+    host('files', { id: 'files:21:u', port: 21, connectionType: 'ftp', group: 'Web' }),
+  ];
+  const labels = (items: unknown[]) => (items as Array<{ label: string }>).map((i) => i.label);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetAllHosts.mockReturnValue(hosts());
+    mockGetAllConnections.mockReturnValue([{ id: 'gamma:22:admin' }]);
+    mockListCredentials.mockReturnValue([]);
+    mockGetLastConnectionAttempt.mockReturnValue(undefined);
+    provider = new HostTreeProvider();
+    provider.setGrouped(false);
+  });
+
+  afterEach(() => provider.dispose());
+
+  it('lists groups first, sorted by name, then the servers without a group', () => {
+    const root = provider.getChildren();
+    expect(labels(root)).toEqual(['Database', 'Web', 'alpha']);
+    expect(root[0]).toBeInstanceOf(HostGroupTreeItem);
+    expect(root[2]).toBeInstanceOf(ServerTreeItem);
+  });
+
+  it('shows the servers of a group, and how many are connected', () => {
+    const web = provider.getChildren()[1] as HostGroupTreeItem;
+    expect(web.description).toBe('1 of 3 connected');
+    expect(web.id).toBe('hostGroup:Web');
+    expect(web.contextValue).toBe('hostGroup');
+    expect(web.collapsibleState).toBe(2);
+    const servers = provider.getChildren(web) as ServerTreeItem[];
+    expect(labels(servers)).toEqual(['beta', 'gamma', 'files']);
+    expect(servers[1].hosts).toHaveLength(2);
+    expect(servers.map((s) => s.id)).toEqual(['server:beta:22', 'server:gamma:22', 'server:ftp:files:21']);
+  });
+
+  it('keeps the same group id when the protocol view is switched', () => {
+    provider.setGrouped(true);
+    const root = provider.getChildren();
+    expect(labels(root)).toEqual(['Database', 'Web', 'SSH', 'FTP']);
+    expect(root.map((i) => i.id)).toEqual(['hostGroup:Database', 'hostGroup:Web', 'protocolGroup:ssh', 'protocolGroup:ftp']);
+    const [ssh, ftp] = root.slice(2) as ProtocolGroupTreeItem[];
+    expect(ssh.description).toBe('1 host');
+    expect(ftp.description).toBe('No hosts');
+    expect(labels(provider.getChildren(ssh))).toEqual(['alpha']);
+    expect(labels(provider.getChildren(root[1]))).toEqual(['beta', 'gamma', 'files']);
+  });
+
+  it('leaves out the empty protocol rows when every server is in a group', () => {
+    provider.setGrouped(true);
+    mockGetAllHosts.mockReturnValue(hosts().slice(1));
+    expect(labels(provider.getChildren())).toEqual(['Database', 'Web']);
+  });
+
+  it('looks as before when no server has a group', () => {
+    mockGetAllHosts.mockReturnValue([host('alpha'), host('beta')]);
+    expect(provider.getChildren().map((i) => i.id)).toEqual(['server:alpha:22', 'server:beta:22']);
+    provider.setGrouped(true);
+    expect(provider.getChildren().map((i) => i.id)).toEqual(['protocolGroup:ssh', 'protocolGroup:ftp']);
+  });
+
+  it('filters by group name and shows only groups with matches', () => {
+    provider.setFilter('database');
+    let root = provider.getChildren();
+    expect(labels(root)).toEqual(['Database']);
+    expect(labels(provider.getChildren(root[0]))).toEqual(['delta']);
+
+    provider.setFilter('gamma');
+    root = provider.getChildren();
+    expect(labels(root)).toEqual(['Web']);
+    expect(labels(provider.getChildren(root[0]))).toEqual(['gamma']);
+    expect((root[0] as HostGroupTreeItem).description).toBe('1 of 3 connected');
   });
 });

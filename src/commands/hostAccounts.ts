@@ -8,6 +8,7 @@ import { ConnectionManager } from '../connection/ConnectionManager';
 import { SSHConnection } from '../connection/SSHConnection';
 import { ServerTreeItem } from '../providers/HostTreeProvider';
 import { CredentialService, CredentialType, SavedCredential } from '../services/CredentialService';
+import { followHostGroups, forgetHostGroups } from '../services/hostGroups';
 import { HostService, IHostEdit } from '../services/HostService';
 import { PortForwardService } from '../services/PortForwardService';
 import { IHostConfig } from '../types';
@@ -44,10 +45,15 @@ export function removalConsequences(hosts: readonly IHostConfig[]): string {
   return ` This also deletes the saved passwords and key passphrases${folders}.${live}`;
 }
 
-/** Delete the credentials of removed accounts. An account that is still listed keeps its own. */
+/**
+ * Delete the credentials of removed accounts. An account that is still listed keeps its own,
+ * and a server keeps its group while it has an account.
+ */
 export async function forgetRemovedAccounts(hosts: readonly IHostConfig[]): Promise<void> {
   const credentialService = CredentialService.getInstance();
-  const listed = new Set(HostService.getInstance().getAllHosts().map((h) => h.id));
+  const listedHosts = HostService.getInstance().getAllHosts();
+  await forgetHostGroups(hosts, listedHosts);
+  const listed = new Set(listedHosts.map((h) => h.id));
   for (const { id } of hosts.filter((h) => !listed.has(h.id))) {
     await credentialService.deleteAll(id);
     infoLog('host-accounts', 'credentials-removed', { hostId: id });
@@ -115,7 +121,9 @@ export async function applyHostEdit(edit: IHostEdit): Promise<void> {
   }
 
   // The old address may still be listed, for example in ~/.ssh/config: then it keeps what it has
-  const listed = new Set(HostService.getInstance().getAllHosts().map((h) => h.id));
+  const listedHosts = HostService.getInstance().getAllHosts();
+  await followHostGroups(edit.changes, listedHosts);
+  const listed = new Set(listedHosts.map((h) => h.id));
   for (const { from, to } of moved) {
     for (const rule of listed.has(from.id) ? [] : portForwardService.getSavedRules(from.id)) {
       await portForwardService.deleteSavedRule(from.id, rule.id);
