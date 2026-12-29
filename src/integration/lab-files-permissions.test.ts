@@ -96,7 +96,7 @@ ew"; echo 1 > ../outside; ln -s ../outside link; chmod 1700 sub; echo 1 > shut/i
     choose(EVERYTHING);
     tick((ticked) => ticked);
     await changePermissions([row(connection, '/etc/ssh', true)]);
-    expect(messages[0]).toMatch(/^Could not change the permissions of \d+ items?|files?: .*\/etc\/ssh\/.*ssh_/);
+    expect(messages[0]).toMatch(/^Could not change the permissions of \d+ files: \/etc\/ssh/);
     messages = [];
     tick((ticked) => ticked);
     await changePermissions([row(connection, '/etc/passwd')]);
@@ -169,13 +169,22 @@ describe('FTP', () => {
     removeThrowAway('perm-ftp');
   });
 
-  it('one file: special bits are seen and kept', async () => {
+  it('one file', async () => {
+    onServer('echo 1 > plain; chown ftpuser plain; chmod 644 plain');
+    tick((ticked) => [...ticked, 'Owner: run', 'Group: write']);
+    await changePermissions([row(connection, `${base}/plain`)]);
+    expect(messages).toEqual([]);
+    expect(onServer('stat -c %a plain')).toBe('764\n');
+  });
+
+  // vsftpd sets only the nine plain permissions and answers "SITE CHMOD command ok" all the same
+  it('set user is shown, and the user is told when the server drops it', async () => {
     let ticked: string[] = [];
     tick((now) => { ticked = now; return now.filter((l) => l !== 'Others: run'); });
     await changePermissions([row(connection, `${base}/a b`)]);
     expect(ticked).toContain('Set user');
-    expect(messages).toEqual([]);
-    expect(onServer('stat -c %a "a b"')).toBe('4754\n');
+    expect(messages).toEqual(['Could not change the permissions of a b: the server shows 754 (rwxr-xr--), not 4754 (rwsr-xr--)']);
+    expect(onServer('stat -c %a "a b"')).toBe('754\n');
   });
 
   it('everything in a folder, links left alone; a refusal is named', async () => {
