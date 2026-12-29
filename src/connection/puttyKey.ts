@@ -31,6 +31,9 @@ export function isPuttyKey(data: string | Buffer): boolean {
   return /^\s*PuTTY-User-Key-File-\d/.test(data.slice(0, 64).toString('latin1'));
 }
 
+/** A plain whole number, or NaN: Number() also takes -1, 1.5, 0x10, 1e9 and an empty text. */
+const wholeNumber = (text: string | undefined): number => (/^\d+$/.test(text?.trim() ?? '') ? Number(text) : NaN);
+
 function parse(data: string | Buffer): PpkFile | Error {
   const lines = Buffer.from(data).toString('latin1').trim().split(/\r\n|\r|\n/);
   const headers = new Map<string, string>();
@@ -39,7 +42,7 @@ function parse(data: string | Buffer): PpkFile | Error {
     const [, name, value] = /^([A-Za-z0-9-]+): ?(.*)$/.exec(lines[i]) ?? [];
     if (name === undefined) { return new Error('The PuTTY key file is damaged or cut off'); }
     if (/^(Public|Private)-Lines$/.test(name)) {
-      const count = Number(value);
+      const count = wholeNumber(value);
       if (!(count <= lines.length - i - 1)) { return new Error('The PuTTY key file is damaged or cut off'); }
       blobs.set(name, Buffer.from(lines.slice(i + 1, i + 1 + count).join(''), 'base64'));
       i += count;
@@ -86,11 +89,11 @@ function unusable(file: PpkFile): string | undefined {
 
 function argonOptions(file: PpkFile): Parameters<typeof argon2>[1] | undefined {
   const kind = file.headers.get('Key-Derivation');
-  const [memory, passes, parallelism] = ['Memory', 'Passes', 'Parallelism'].map((n) => Number(file.headers.get(`Argon2-${n}`)));
+  const [memory, passes, parallelism] = ['Memory', 'Passes', 'Parallelism'].map((n) => wholeNumber(file.headers.get(`Argon2-${n}`)));
   const salt = Buffer.from(file.headers.get('Argon2-Salt') ?? '', 'hex');
-  const whole = (n: number, max: number): boolean => Number.isInteger(n) && n >= 1 && n <= max;
-  if (!/^Argon2(i|d|id)$/.test(kind ?? '') || !whole(passes, 0xffffffff) || !whole(parallelism, 0xffffff)
-    || !whole(memory, 0xffffffff) || memory < 8 * parallelism) {
+  const inRange = (n: number, max: number): boolean => n >= 1 && n <= max; // false for NaN
+  if (!/^Argon2(i|d|id)$/.test(kind ?? '') || !inRange(passes, 0xffffffff) || !inRange(parallelism, 0xffffff)
+    || !inRange(memory, 0xffffffff) || memory < 8 * parallelism) {
     return undefined;
   }
   return { kind: kind as Argon2Kind, memory, passes, parallelism, salt, length: 80 };

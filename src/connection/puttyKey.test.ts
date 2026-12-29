@@ -79,6 +79,23 @@ describe('damaged files', () => {
     expect(Date.now() - start).toBeLessThan(1000);
   });
 
+  // A count below zero once led the reader back to the same line, for ever
+  const notNumbers = ['-1', '-5', '1.5', '', ' ', '0x10', '1e9', 'Infinity', 'NaN', '99999999999', '9'.repeat(400)];
+  it.each(['Public-Lines', 'Private-Lines'].flatMap((name) => notNumbers.map((value) => [name, value])))('refuses "%s: %s"', (name, value) => {
+    const changed = text.replace(new RegExp(`^${name}: .*`, 'm'), `${name}: ${value}`);
+    expect(changed).not.toBe(text);
+    expect(String(parsePrivateKey(changed))).toContain('damaged or cut off');
+  });
+
+  it.each(['Memory', 'Passes', 'Parallelism'].flatMap((name) => ['0', ...notNumbers].map((value) => [name, value])))('refuses "Argon2-%s: %s"', (name, value) => {
+    const locked = read('v3-ed25519-locked.ppk').toString();
+    const changed = locked.replace(new RegExp(`^Argon2-${name}: .*`, 'm'), `Argon2-${name}: ${value}`);
+    expect(changed).not.toBe(locked);
+    const start = Date.now();
+    expect(String(parsePrivateKey(changed, PASSPHRASE))).toMatch(/damaged or cut off/);
+    expect(Date.now() - start).toBeLessThan(500);
+  });
+
   it('names version 1', () => {
     expect(String(parsePrivateKey('PuTTY-User-Key-File-1: ssh-rsa\r\nEncryption: none\r\n'))).toContain('version 1');
   });
