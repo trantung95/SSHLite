@@ -14,6 +14,7 @@ import { PriorityQueueService, PreloadPriority } from './PriorityQueueService';
 import { ActivityService } from './ActivityService';
 import { CommandGuard } from './CommandGuard';
 import { CredentialService } from './CredentialService';
+import { UploadService } from './UploadService';
 import { formatFileSize, normalizeLocalPath } from '../utils/helpers';
 import { isLikelyBinary, isImageFile, DEFAULT_PROGRESSIVE_CONFIG } from '../types/progressive';
 import { registerTabLabel, buildLocalTempPath, buildAuxTempFileName } from '../utils/connectionPrefix';
@@ -4568,23 +4569,6 @@ export class FileService {
   }
 
   /**
-   * Read bytes from a URI returned by showOpenDialog. Goes through
-   * vscode.workspace.fs which respects the URI scheme — handles file:,
-   * vscode-remote:, vscode-vfs:, and any registered FileSystemProvider scheme.
-   * The older direct fs.readFileSync(uri.fsPath, ...) / fs.statSync(uri.fsPath)
-   * calls broke when the dialog returned a non-file: URI (e.g. on a Remote-SSH
-   * workspace host the picker returns `vscode-remote://` URIs whose .fsPath the
-   * raw `fs` module cannot reach). See .adn/lessons.md 2026-05-22.
-   */
-  private async readUserSelectedUri(uri: vscode.Uri): Promise<{ content: Buffer; size: number }> {
-    // stat() rejects on failure (it never resolves to null), so a successful
-    // resolve guarantees a numeric size.
-    const stat = await vscode.workspace.fs.stat(uri);
-    const data = await vscode.workspace.fs.readFile(uri);
-    return { content: Buffer.from(data), size: stat.size };
-  }
-
-  /**
    * Whether this extension instance is running on the VS Code workspace
    * (remote) extension host while connected over Remote-SSH. In that placement
    * file dialogs browse the *remote* server's filesystem, not the user's local
@@ -4815,91 +4799,35 @@ export class FileService {
   }
 
   /**
-   * Upload a file from local to remote
+   * Ask for local files or folders and upload them. Returns the remote folders whose content changed.
    */
-  async uploadFileTo(connection: SSHConnection, remoteFolderPath: string): Promise<void> {
+  async uploadFileTo(
+    connection: SSHConnection,
+    remoteFolderPath: string,
+    kind: 'files' | 'folders' = 'files'
+  ): Promise<string[]> {
     // On the remote workspace host the picker browses the server, not the
     // user's machine — warn before opening a dialog that cannot reach local
     // files. (No-op on the UI/local host, where uploads work as expected.)
     if (this.onRemoteWorkspaceHost && !(await this.warnRemoteWorkspaceUpload())) {
-      return;
+      return [];
     }
 
-    const fileUri = await vscode.window.showOpenDialog({
-      canSelectFolders: false,
-      canSelectFiles: true,
-      canSelectMany: false,
-      openLabel: 'Select File to Upload',
+    const uris = await vscode.window.showOpenDialog({
+      canSelectFolders: kind === 'folders', // a Windows dialog shows either files or folders
+      canSelectFiles: kind === 'files',
+      canSelectMany: true,
+      openLabel: 'Upload',
+      title: kind === 'files' ? 'Select Files to Upload' : 'Select Folders to Upload',
       defaultUri: this.lastUploadUri ?? vscode.Uri.file(os.homedir()),
     });
-
-    if (!fileUri || fileUri.length === 0) {
-      return;
+    if (!uris || uris.length === 0) {
+      return [];
     }
 
-    const selectedUri = fileUri[0];
     // Remember the parent folder as a URI (scheme-preserving) for next time.
-    this.lastUploadUri = vscode.Uri.joinPath(selectedUri, '..');
-    // Derive the leaf name from the URI path (always '/'-separated, scheme-safe)
-    // rather than fsPath, which mangles non-file: schemes. `Uri.path` is already
-    // decoded (Uri.parse percent-decodes it), so it is used as is: decoding it
-    // again uploaded a local "a%20b.txt" as "a b.txt", overwriting that file.
-    const fileName = path.posix.basename(selectedUri.path);
-    const localPath = selectedUri.fsPath; // display/audit only — never fed to raw fs
-    const remotePath = `${remoteFolderPath}/${fileName}`;
-
-    const activityService = ActivityService.getInstance();
-    // Read BEFORE starting the activity; a read failure must surface to the user
-    // (the caller only logs), matching the download path's error handling.
-    let localContent: Buffer;
-    let fileSize: number;
-    try {
-      ({ content: localContent, size: fileSize } = await this.readUserSelectedUri(selectedUri));
-    } catch (error) {
-      vscode.window.showErrorMessage(`Failed to read file for upload: ${(error as Error).message}`);
-      return;
-    }
-    const activityId = activityService.startActivity(
-      'upload',
-      connection.id,
-      connection.host.name,
-      `Upload: ${fileName}`,
-      {
-        detail: formatFileSize(fileSize),
-        cancellable: false,
-      }
-    );
-
-    try {
-      await vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: `Uploading ${fileName}...`,
-          cancellable: false,
-        },
-        async () => {
-          activityService.updateProgress(activityId, 50, 'Uploading...');
-          await connection.writeFile(remotePath, localContent);
-        }
-      );
-
-      this.auditService.log({
-        action: 'upload',
-        connectionId: connection.id,
-        hostName: connection.host.name,
-        username: connection.host.username,
-        remotePath,
-        localPath,
-        fileSize,
-        success: true,
-      });
-
-      activityService.completeActivity(activityId, 'Done');
-      vscode.window.setStatusBarMessage(`$(check) Uploaded ${fileName}`, 3000);
-    } catch (error) {
-      activityService.failActivity(activityId, (error as Error).message);
-      vscode.window.showErrorMessage(`Failed to upload file: ${(error as Error).message}`);
-    }
+    this.lastUploadUri = vscode.Uri.joinPath(uris[0], '..');
+    return UploadService.getInstance().upload(connection, remoteFolderPath, uris.map((uri) => ({ uri })));
   }
 
   /**

@@ -19,6 +19,8 @@ import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { askInTurn, askLoginInput } from '../utils/loginQuestions';
 import { buildHostId } from '../utils/hostId';
 import { parseFtpModifiedTime } from './ftpDate';
+import { ftpUpload } from './ftpUpload';
+import type { UploadOptions, UploadSource } from './sftpUpload';
 
 /**
  * Build the user-facing message for a failed FTP operation (issue #17).
@@ -302,6 +304,11 @@ export class FTPConnection implements IConnection {
     await this.enqueue('write', async (client) => {
       await client.uploadFrom(Readable.from(content), target);
     });
+  }
+
+  /** Upload one file: complete under its name or not at all. */
+  async uploadFile(remotePath: string, source: UploadSource, options: UploadOptions): Promise<void> {
+    await ftpUpload((label, run) => this.enqueue(label, run), this.resolvePath(remotePath), source, options);
   }
 
   async deleteFile(remotePath: string): Promise<void> {

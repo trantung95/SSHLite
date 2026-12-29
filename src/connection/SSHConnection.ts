@@ -21,6 +21,7 @@ import { deleteOnWindows, moveOnWindows } from '../services/windowsFiles';
 import { windowsPathProblem } from '../utils/windowsServer';
 import { buildHostId } from '../utils/hostId';
 import { isPrivateKeyEncrypted, opensPrivateKey } from './keyEncryption';
+import { sftpUpload, sudoUpload, type UploadOptions, type UploadSource } from './sftpUpload';
 import { CredentialService, SavedCredential } from '../services/CredentialService';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { askInTurn, askLoginInput } from '../utils/loginQuestions';
@@ -1908,6 +1909,21 @@ export class SSHConnection implements ISSHConnection {
         });
       });
     });
+  }
+
+  /** Upload one file: complete under its name or not at all. Through sudo when Sudo Mode is on and needed. */
+  async uploadFile(remotePath: string, source: UploadSource, options: UploadOptions): Promise<void> {
+    logSFTPOperation(this.host.name, 'UPLOAD', remotePath);
+    this.assertNameForServer(remotePath);
+    try {
+      await sftpUpload(await this.getSFTP(), remotePath, source, options, this._isWindowsServer);
+    } catch (error) {
+      if (!this.sudoMode || !this.sudoPassword || !/permission denied/i.test((error as Error).message)) {
+        throw error;
+      }
+      infoLog('sudo', 'upload-refused-file', { connectionId: this.id, remotePath });
+      await sudoUpload(this, this.sudoPassword, remotePath, source, options);
+    }
   }
 
   /**

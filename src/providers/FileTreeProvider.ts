@@ -7,6 +7,8 @@ import { formatFileSize, formatRelativeTime, formatDateTime } from '../utils/hel
 import { ensureCapability, hasCapability } from '../utils/capabilityGuard';
 import { FolderHistoryService } from '../services/FolderHistoryService';
 import { FileService } from '../services/FileService';
+import { UploadService } from '../services/UploadService';
+import { readDroppedItems, UPLOAD_MIME_TYPES } from '../services/droppedItems';
 import { PriorityQueueService, PreloadPriority } from '../services/PriorityQueueService';
 import { ActivityService } from '../services/ActivityService';
 import { infoLog } from '../utils/diagnosticLog';
@@ -379,7 +381,8 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
   // Drag and drop configuration: connections (reorder) + files/folders (move, issue #18)
-  readonly dropMimeTypes = [CONNECTION_MIME_TYPE, FILE_MIME_TYPE];
+  // and files from this computer (upload)
+  readonly dropMimeTypes = [CONNECTION_MIME_TYPE, FILE_MIME_TYPE, ...UPLOAD_MIME_TYPES];
   readonly dragMimeTypes = [CONNECTION_MIME_TYPE, FILE_MIME_TYPE];
 
   private connectionManager: ConnectionManager;
@@ -1869,7 +1872,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
 
     const transferItem = dataTransfer.get(CONNECTION_MIME_TYPE);
     if (!transferItem) {
-      return;
+      return this.handleUploadDrop(target, dataTransfer);
     }
 
     const draggedConnectionIds: string[] = transferItem.value;
@@ -1927,6 +1930,32 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
     // Update order and refresh
     this.connectionOrder = newOrder;
     this.refresh();
+  }
+
+  /** Upload files and folders dropped from this computer, or from the Explorer of VS Code. */
+  private async handleUploadDrop(target: TreeItem | undefined, dataTransfer: vscode.DataTransfer): Promise<void> {
+    try {
+      const { items, refused } = await readDroppedItems(dataTransfer);
+      infoLog('file-tree-dnd', 'drop-upload', { items: items.length, refused: refused.length });
+      if (refused.length > 0) {
+        void vscode.window.showWarningMessage(
+          `Only files and folders on this computer can be uploaded. Left out: ${refused.slice(0, 5).join(', ')}${refused.length > 5 ? ` and ${refused.length - 5} more` : ''}`
+        );
+      }
+      if (items.length === 0) {
+        return;
+      }
+      const dest = await this.resolveDropDestination(target);
+      if (!dest) {
+        vscode.window.showInformationMessage('Drop onto a folder or a server to upload.');
+        return;
+      }
+      const changed = await UploadService.getInstance().upload(dest.connection, dest.folder, items);
+      changed.forEach((folder) => this.refreshFolder(dest.connection.id, folder));
+    } catch (error) {
+      infoLog('file-tree-dnd', 'drop-upload-failed', { error: (error as Error).message });
+      vscode.window.showErrorMessage(`Upload failed: ${(error as Error).message}`);
+    }
   }
 
   /**

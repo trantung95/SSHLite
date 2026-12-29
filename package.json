@@ -251,7 +251,13 @@
       },
       {
         "command": "sshLite.uploadFile",
-        "title": "Upload File",
+        "title": "Upload Files...",
+        "category": "SSH Lite",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "sshLite.uploadFolder",
+        "title": "Upload Folders...",
         "category": "SSH Lite",
         "icon": "$(cloud-upload)"
       },
@@ -1315,6 +1321,11 @@
         },
         {
           "command": "sshLite.uploadFile",
+          "when": "view == sshLite.fileExplorer && viewItem =~ /^folder/",
+          "group": "1_actions@3"
+        },
+        {
+          "command": "sshLite.uploadFolder",
           "when": "view == sshLite.fileExplorer && viewItem =~ /^folder/",
           "group": "1_actions@3"
         },

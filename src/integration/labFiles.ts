@@ -1,5 +1,6 @@
 /** Helpers of the lab-files-*.test.ts files: the FTP server, commands as root, and the file tree on a real connection. */
 import { execFileSync } from 'child_process';
+import * as net from 'net';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { FTPConnection } from '../connection/FTPConnection';
 import { FileTreeProvider } from '../providers/FileTreeProvider';
@@ -37,4 +38,32 @@ export async function shownFiles(provider: FileTreeProvider, connectionId: strin
     await new Promise((r) => setTimeout(r, 50));
   }
   throw new Error('The folder did not load');
+}
+
+/**
+ * A container of its own for tests that fill the disk, change accounts or cut the connection.
+ * Returns its name for asRoot(). Ports 23150-23199 are free for this.
+ */
+export async function throwAway(name: string, service: string, port: number, ...options: string[]): Promise<string> {
+  const container = `sshlite-roadmap-files-${name}`;
+  removeThrowAway(name);
+  execFileSync('docker', ['run', '-d', '--name', container, '-p', `127.0.0.1:${port}:22`, ...options, `sshlite-roadmap-${service}:latest`], { stdio: 'ignore' });
+  for (let i = 0; i < 100; i++) {
+    const greeting = await new Promise<string>((resolve) => {
+      const socket = net.connect(port, '127.0.0.1');
+      socket.setTimeout(1000, () => socket.destroy());
+      socket.once('data', (data) => { resolve(data.toString()); socket.destroy(); });
+      socket.once('error', () => resolve(''));
+      socket.once('close', () => resolve(''));
+    });
+    if (greeting.startsWith('SSH-')) { return container; }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`${container} did not start`);
+}
+
+export function removeThrowAway(name: string): void {
+  try {
+    execFileSync('docker', ['rm', '-f', `sshlite-roadmap-files-${name}`], { stdio: 'ignore' });
+  } catch { /* it was not there */ }
 }

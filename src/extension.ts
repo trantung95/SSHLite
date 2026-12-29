@@ -2056,7 +2056,9 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
 
-    vscode.commands.registerCommand('sshLite.uploadFile', async (item?: FileTreeItem | ConnectionTreeItem) => {
+    ...(['uploadFile', 'uploadFolder'] as const).map((command) => vscode.commands.registerCommand(`sshLite.${command}`, async (
+      item?: FileTreeItem | ConnectionTreeItem
+    ) => {
       if (!item) {
         return;
       }
@@ -2083,15 +2085,16 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      logCommand('uploadFile', remotePath);
+      logCommand(command, remotePath);
       try {
-        await fileService.uploadFileTo(connection, remotePath);
-        logResult('uploadFile', true, remotePath);
-        fileTreeProvider.refreshFolder(connection.id, remotePath);
+        const changed = await fileService.uploadFileTo(connection, remotePath, command === 'uploadFile' ? 'files' : 'folders');
+        logResult(command, true, remotePath);
+        changed.forEach((folder) => fileTreeProvider.refreshFolder(connection.id, folder));
       } catch (error) {
-        logResult('uploadFile', false, (error as Error).message);
+        logResult(command, false, (error as Error).message);
+        vscode.window.showErrorMessage(`Upload failed: ${(error as Error).message}`);
       }
-    }),
+    })),
 
     // Multi-select-aware delete. VS Code passes (clickedItem, allSelectedItems)
     // to context-menu commands when the tree has canSelectMany: true
