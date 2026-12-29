@@ -375,7 +375,9 @@ async function forgetSession(name: string): Promise<void> {
   CredentialService.getInstance().clearSession();
 }
 
-(process.platform === 'win32' ? describe : describe.skip)('PuTTY sessions read by the real reg.exe', () => {
+// Writes to the registry of this computer, under a key of its own that it deletes again: only when asked for
+const mayWriteRegistry = process.platform === 'win32' && process.env.SSHLITE_TEST_REGISTRY === '1';
+(mayWriteRegistry ? describe : describe.skip)('PuTTY sessions read by the real reg.exe', () => {
   const registryRoot = `SSHLiteTest-${Math.random().toString(36).slice(2, 10)}`;
   const temporary = `HKCU\\Software\\${registryRoot}`;
   const sessions = `${temporary}\\SimonTatham\\PuTTY\\Sessions`;

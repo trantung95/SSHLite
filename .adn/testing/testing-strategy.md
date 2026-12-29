@@ -96,7 +96,7 @@ npx jest --config jest.lab.config.js --runInBand lab-routes
 | `lab-routes` | Jump hosts, chains, proxies, proxy command, `Include`, `known_hosts`, lost connections |
 | `lab-forward` | `-L`, `-R`, `-D` on every distribution and through routes |
 | `lab-files-*` | Upload, permissions, follow log, archives, tree |
-| `lab-groups`, `lab-import` | Group commands and imported connections |
+| `lab-groups`, `lab-import` | Group commands and imported connections. The 9 tests that read PuTTY sessions with the real `reg.exe` write a temporary key `HKCU\Software\SSHLiteTest-...` and delete it; they only run on Windows with `SSHLITE_TEST_REGISTRY=1` |
 | `lab-together` | Features combined, through the commands of the extension |
 | `lab-mixed` | Transfers, searches, commands and forwards at the same time on five routes, and `GatewayPorts` |
 
