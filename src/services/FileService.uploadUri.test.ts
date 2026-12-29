@@ -31,6 +31,12 @@ var mockConnection = {
   host: { name: 'Test Server', host: 'test-host', port: 22, username: 'testuser' },
   state: 'connected',
   writeFile: jest.fn().mockResolvedValue(undefined),
+  /** What arrives on the server under the final name. */
+  uploadFile: jest.fn(async (remotePath: string, source: () => AsyncIterable<Buffer>) => {
+    const pieces: Buffer[] = [];
+    for await (const piece of source()) { pieces.push(piece); }
+    await mockConnection.writeFile(remotePath, Buffer.concat(pieces));
+  }),
   readFile: jest.fn().mockResolvedValue(Buffer.from('downloaded-bytes')),
   listFiles: jest.fn().mockResolvedValue([]),
   exec: jest.fn().mockResolvedValue(''),
@@ -230,7 +236,7 @@ describe('FileService upload — URI-scheme-safe reads (v0.8.18 regression net)'
     (vscode.workspace.fs.readFile as jest.Mock).mockRejectedValueOnce(new Error('FileNotFound'));
 
     // Must not throw out of the method (would become an unhandled rejection).
-    await expect(service.uploadFileTo(mockConnection as any, '/remote/dir')).resolves.toBeUndefined();
+    await expect(service.uploadFileTo(mockConnection as any, '/remote/dir')).resolves.toEqual(expect.any(Array));
 
     expect(vscode.window.showErrorMessage).toHaveBeenCalledTimes(1);
     expect((vscode.window.showErrorMessage as jest.Mock).mock.calls[0][0]).toContain('FileNotFound');

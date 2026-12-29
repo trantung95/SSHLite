@@ -4,16 +4,16 @@ const commandIconBaseIds = new Set([
   'add', 'archive', 'arrow-circle-down', 'arrow-up', 'bug', 'calendar', 'clear-all',
   'clippy', 'close', 'cloud-download', 'cloud-upload', 'collapse-all', 'copy',
   'dashboard', 'database', 'debug-disconnect', 'diff', 'edit', 'expand-all', 'export',
-  'feedback', 'file', 'filter', 'fold-down', 'folder-library', 'folder-opened', 'gear',
+  'feedback', 'file', 'file-zip', 'filter', 'fold-down', 'folder-library', 'folder-opened', 'gear',
   'go-to-file', 'heart', 'history', 'home', 'info', 'key', 'link', 'list-flat',
-  'list-tree', 'move', 'new-file', 'new-folder', 'output', 'person', 'pin', 'play',
+  'list-tree', 'lock', 'move', 'new-file', 'new-folder', 'output', 'person', 'pin', 'play',
   'plug', 'pulse', 'refresh', 'remote-explorer', 'root-folder', 'run', 'save',
   'search', 'search-stop', 'server-process', 'shield', 'sign-in', 'sign-out', 'star',
   'stop', 'stop-circle', 'symbol-snippet', 'symbol-variable', 'tag', 'target',
   'terminal', 'terminal-bash', 'trash',
 ]);
 
-// `sync` is only a modifier-syntax fixture; 66 command icon base IDs remain in use.
+// `sync` is only a modifier-syntax fixture; 68 command icon base IDs remain in use.
 const minimumSupportedBaseIcons = new Set([...commandIconBaseIds, 'sync']);
 
 const baseCodiconId = (icon?: string): string | undefined =>
@@ -92,7 +92,7 @@ describe('UI manifest contract', () => {
   });
 
   it('uses only Codicons supported by VS Code 1.85.2 for every command', () => {
-    expect(manifest.contributes.commands).toHaveLength(124);
+    expect(manifest.contributes.commands).toHaveLength(129);
     for (const command of manifest.contributes.commands) {
       const id = baseCodiconId(command.icon);
       expect(id && minimumSupportedBaseIcons.has(id)).toBe(true);

@@ -51,7 +51,8 @@ For steps with recordings, see the [guides](FEATURES.md).
 | Go to Root (/) | `sshLite.goToRoot` | — | View toolbar |
 | Open File | `sshLite.openFile` | — | Tree context menu |
 | Download File | `sshLite.downloadFile` | — | Tree context menu |
-| Upload File | `sshLite.uploadFile` | — | Tree context menu |
+| Upload Files... | `sshLite.uploadFile` | — | Tree context menu |
+| Upload Folders... | `sshLite.uploadFolder` | — | Tree context menu |
 | Delete | `sshLite.deleteRemote` | `delete / cmd+backspace (Mac)` | Keybinding: delete / cmd+backspace (Mac), Tree context menu |
 | Rename | `sshLite.renameRemote` | `f2` | Keybinding: f2, Tree context menu |
 | Move To... | `sshLite.moveRemote` | — | Tree context menu |
@@ -61,6 +62,10 @@ For steps with recordings, see the [guides](FEATURES.md).
 | Save File as User… | `sshLite.saveAsUser` | — | Command Palette only |
 | New File as Root… | `sshLite.newFileAsRoot` | — | Tree context menu |
 | Properties | `sshLite.showProperties` | — | Tree context menu |
+| Change Permissions... | `sshLite.changePermissions` | — | Tree context menu |
+| Follow Log | `sshLite.followLog` | — | Tree context menu |
+| Compress... | `sshLite.compress` | — | Tree context menu |
+| Extract Here | `sshLite.extractHere` | — | Tree context menu |
 | Refresh Files | `sshLite.refreshFiles` | `ctrl+shift+r / cmd+shift+r (Mac)` | Keybinding: ctrl+shift+r / cmd+shift+r (Mac), View toolbar |
 | Open Terminal | `sshLite.openTerminal` | `ctrl+shift+t / cmd+shift+t (Mac)` | Keybinding: ctrl+shift+t / cmd+shift+t (Mac), Tree context menu |
 | Create Port Forward — Automatically Save Rule | `sshLite.forwardPort` | — | View toolbar |

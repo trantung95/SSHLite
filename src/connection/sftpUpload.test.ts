@@ -1,0 +1,149 @@
+import { EventEmitter } from 'events';
+import { sftpUpload, type UploadOptions } from './sftpUpload';
+
+type Entry = { content: Buffer; uid: number; gid: number; mode: number; link?: string };
+const failure = (code: number, message: string): Error => Object.assign(new Error(message), { code });
+const missing = () => failure(2, 'No such file');
+const denied = () => failure(3, 'Permission denied');
+
+/** The part of an SFTP session that an upload uses, with files in memory. This account is user 1000. */
+class FakeSftp extends EventEmitter {
+  files = new Map<string, Entry>();
+  handles = new Map<string, string>();
+  folderClosed = false;
+  posixRename = true;
+  writes = 0;
+  failWrite?: Error;
+
+  private resolve = (p: string): string => this.files.get(p)?.link ?? p;
+  private answer(done: any, error?: Error | null, value?: unknown): void { setImmediate(() => done(error, value)); }
+  private stats = (f: Entry) => ({ ...f, size: f.content.length, isFile: () => true, isDirectory: () => false });
+
+  stat(p: string, done: any) { const f = this.files.get(this.resolve(p)); this.answer(done, f ? null : missing(), f && this.stats(f)); }
+  lstat(p: string, done: any) { const f = this.files.get(p); this.answer(done, f ? null : missing(), f && this.stats(f)); }
+  realpath(p: string, done: any) { this.answer(done, null, this.resolve(p)); }
+  open(p: string, flags: string, done: any) {
+    const old = this.files.get(p);
+    if (flags === 'wx') {
+      if (this.folderClosed) { return this.answer(done, denied()); }
+      this.files.set(p, { content: Buffer.alloc(0), uid: 1000, gid: 1000, mode: 0o644 });
+    } else if (!old) { return this.answer(done, missing()); }
+    const handle = Buffer.from(String(this.handles.size));
+    this.handles.set(handle.toString(), p);
+    this.answer(done, null, handle);
+  }
+  private at = (handle: Buffer): Entry => this.files.get(this.handles.get(handle.toString())!)!;
+  fstat(h: Buffer, done: any) { this.answer(done, null, this.stats(this.at(h))); }
+  fchown(h: Buffer, uid: number, gid: number, done: any) { void h; void uid; void gid; this.answer(done, denied()); }
+  fchmod(h: Buffer, mode: number, done: any) { this.at(h).mode = mode; this.answer(done); }
+  fsetstat(h: Buffer, attrs: { size: number }, done: any) { const f = this.at(h); f.content = f.content.subarray(0, attrs.size); this.answer(done); }
+  write(h: Buffer, data: Buffer, _off: number, length: number, position: number, done: any) {
+    this.writes++;
+    if (this.failWrite) { return this.answer(done, this.failWrite); }
+    const f = this.at(h);
+    const next = Buffer.alloc(Math.max(f.content.length, position + length));
+    f.content.copy(next);
+    data.copy(next, position);
+    f.content = next;
+    this.answer(done);
+  }
+  close(_h: Buffer, done: any) { this.answer(done); }
+  unlink(p: string, done: any) { this.answer(done, this.files.delete(p) ? null : missing()); }
+  rename(from: string, to: string, done: any) {
+    if (this.files.has(to)) { return this.answer(done, failure(4, 'Failure')); }
+    this.files.set(to, this.files.get(from)!);
+    this.files.delete(from);
+    this.answer(done);
+  }
+  ext_openssh_rename(from: string, to: string, done: any) {
+    if (!this.posixRename) { throw new Error('Server does not support this extended request'); }
+    this.files.delete(to);
+    this.rename(from, to, done);
+  }
+}
+
+let sftp: FakeSftp;
+const source = (...pieces: string[]) => async function* () { for (const piece of pieces) { yield Buffer.from(piece); } };
+const put = (options: Partial<UploadOptions> = {}, pieces = ['new ', 'content'], windows = false) =>
+  sftpUpload(sftp as any, '/d/a.txt', source(...pieces), { overwrite: false, ...options }, windows);
+const existing = (more: Partial<Entry> = {}) =>
+  sftp.files.set('/d/a.txt', { content: Buffer.from('the old content'), uid: 1000, gid: 1000, mode: 0o100640, ...more });
+const text = (p = '/d/a.txt') => sftp.files.get(p)?.content.toString();
+
+beforeEach(() => { sftp = new FakeSftp(); });
+afterEach(() => { expect([...sftp.files.keys()].filter((name) => name.includes('.sshlite-upload-'))).toEqual([]); });
+
+it('puts a new file in place', async () => {
+  const progress: number[] = [];
+  await put({ onProgress: (n) => progress.push(n) });
+  expect(text()).toBe('new content');
+  expect(progress).toEqual([4, 7]);
+});
+
+it('replaces a file only when that was agreed, and keeps its mode with set user', async () => {
+  existing({ mode: 0o104750 });
+  await expect(put()).rejects.toThrow('already exists');
+  expect(text()).toBe('the old content');
+  await put({ overwrite: true });
+  expect(text()).toBe('new content');
+  expect(sftp.files.get('/d/a.txt')!.mode).toBe(0o4750);
+});
+
+it('a file created by someone else meanwhile stays', async () => {
+  const late = async function* () { yield Buffer.from('mine'); existing({ content: Buffer.from('theirs') }); };
+  await expect(sftpUpload(sftp as any, '/d/a.txt', late, { overwrite: false })).rejects.toThrow('already exists');
+  expect(text()).toBe('theirs');
+});
+
+it.each([true, false])('keeps the old file when it is cancelled or fails halfway (server with posix-rename: %s)', async (posixRename) => {
+  sftp.posixRename = posixRename;
+  existing();
+  await expect(put({ overwrite: true, isCancelled: () => sftp.writes > 0 })).rejects.toThrow('cancelled');
+  expect(text()).toBe('the old content');
+  sftp.failWrite = failure(4, 'Failure');
+  await expect(put({ overwrite: true })).rejects.toThrow('Its disk may be full');
+  expect(text()).toBe('the old content');
+  sftp.failWrite = undefined;
+  await put({ overwrite: true });
+  expect(text()).toBe('new content');
+});
+
+it('writes into the file itself when it belongs to someone else, or the folder takes no new files', async () => {
+  existing({ uid: 0 });
+  await put({ overwrite: true });
+  expect(text()).toBe('new content');
+  expect(sftp.files.get('/d/a.txt')!.uid).toBe(0);
+
+  existing();
+  sftp.folderClosed = true;
+  await put({ overwrite: true, isCancelled: () => sftp.writes > 1 }); // not left half written
+  expect(text()).toBe('new content');
+  await expect(sftpUpload(sftp as any, '/d/new.txt', source('x'), { overwrite: false })).rejects.toThrow('Permission denied');
+});
+
+it('says that a file written in place may be incomplete when that fails', async () => {
+  existing({ uid: 0 });
+  sftp.failWrite = failure(4, 'Failure');
+  await expect(put({ overwrite: true })).rejects.toThrow('"/d/a.txt" on the server may be incomplete');
+});
+
+it('replaces the file a link points to; the link stays', async () => {
+  existing({ link: '/real/a.txt' });
+  sftp.files.set('/real/a.txt', { content: Buffer.from('old'), uid: 1000, gid: 1000, mode: 0o644 });
+  await put({ overwrite: true });
+  expect(text('/real/a.txt')).toBe('new content');
+  expect(sftp.files.get('/d/a.txt')!.link).toBe('/real/a.txt');
+});
+
+it('does not touch owner and mode on a Windows server', async () => {
+  existing({ uid: 7 });
+  await put({ overwrite: true }, ['x'], true);
+  expect(text()).toBe('x');
+});
+
+it('ends at once when the connection is lost, and names the unfinished file', async () => {
+  sftp.write = () => { sftp.emit('close'); };
+  const error = await put().catch((e) => e);
+  expect(error.message).toMatch(/connection to the server was lost\. An unfinished file may be left on the server: \/d\/\.sshlite-upload-/);
+  sftp.files.clear();
+});

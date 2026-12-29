@@ -25,6 +25,7 @@ import { SnippetService } from './services/SnippetService';
 import { CommandGuard } from './services/CommandGuard';
 import { RemoteEnvDocumentProvider, RemoteCronDocumentProvider, ENV_SCHEME, CRON_SCHEME } from './providers/VirtualDocProviders';
 import { registerSshToolsCommands } from './commands/sshToolsCommands';
+import { registerFileActionCommands } from './commands/fileActionCommands';
 import { registerConnectionSyncCommands } from './commands/connectionSyncCommands';
 import { registerGroupCommands } from './commands/groupCommands';
 import { registerProgramImportCommands } from './commands/programImportCommands';
@@ -67,6 +68,7 @@ import { parseHostInfoFromPath as parseHostInfo, isInSshTempDir, hasSshPrefix } 
 import { setDiagOutputChannel, refreshDiagEnabled, infoLog } from './utils/diagnosticLog';
 import { setTabPrefixMode, TabPrefixMode } from './utils/connectionPrefix';
 import { buildHostId, describeRoute, routeFields } from './utils/hostId';
+import { bulkDeleteQuestion } from './utils/deleteQuestion';
 import { resolveTreeSelection } from './utils/treeSelection';
 import { normalizeTypedPath, withServerCase } from './utils/windowsServer';
 import { ensureCapability, hasCapability, ConnectionCapabilityKey } from './utils/capabilityGuard';
@@ -2077,7 +2079,9 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
 
-    vscode.commands.registerCommand('sshLite.uploadFile', async (item?: FileTreeItem | ConnectionTreeItem) => {
+    ...(['uploadFile', 'uploadFolder'] as const).map((command) => vscode.commands.registerCommand(`sshLite.${command}`, async (
+      item?: FileTreeItem | ConnectionTreeItem
+    ) => {
       if (!item) {
         return;
       }
@@ -2104,15 +2108,16 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      logCommand('uploadFile', remotePath);
+      logCommand(command, remotePath);
       try {
-        await fileService.uploadFileTo(connection, remotePath);
-        logResult('uploadFile', true, remotePath);
-        fileTreeProvider.refreshFolder(connection.id, remotePath);
+        const changed = await fileService.uploadFileTo(connection, remotePath, command === 'uploadFile' ? 'files' : 'folders');
+        logResult(command, true, remotePath);
+        changed.forEach((folder) => fileTreeProvider.refreshFolder(connection.id, folder));
       } catch (error) {
-        logResult('uploadFile', false, (error as Error).message);
+        logResult(command, false, (error as Error).message);
+        vscode.window.showErrorMessage(`Upload failed: ${(error as Error).message}`);
       }
-    }),
+    })),
 
     // Multi-select-aware delete. VS Code passes (clickedItem, allSelectedItems)
     // to context-menu commands when the tree has canSelectMany: true
@@ -2150,17 +2155,13 @@ export function activate(context: vscode.ExtensionContext): void {
       // Bulk path: one summary confirm, then loop with skipConfirm so each
       // item doesn't show its own dialog. We collect distinct (connId, parent)
       // pairs and refresh each once at the end.
-      const sample = targets.slice(0, 5).map((t) => t.file.name).join(', ');
-      const more = targets.length > 5 ? `, +${targets.length - 5} more` : '';
+      const question = bulkDeleteQuestion(targets);
       const choice = await vscode.window.showWarningMessage(
-        `Delete ${targets.length} items? (${sample}${more})`,
-        {
-          modal: true,
-          detail: 'Each item will be backed up before deletion. Use single-item delete if you want to choose "Delete Permanently" per item.',
-        },
-        'Delete with Backup'
+        question.message,
+        { modal: true, detail: question.detail },
+        question.button
       );
-      if (choice !== 'Delete with Backup') {
+      if (choice !== question.button) {
         logResult('deleteRemote', false, `bulk cancelled (${targets.length} items)`);
         return;
       }
@@ -4375,6 +4376,10 @@ export function activate(context: vscode.ExtensionContext): void {
       cronProvider,
       outputChannel,
     })
+  );
+
+  context.subscriptions.push(
+    ...registerFileActionCommands({ tree: fileTreeProvider, selection: () => fileTreeView?.selection, log: logCommand })
   );
 
   // Register connection import / export / sync commands (issue #11)

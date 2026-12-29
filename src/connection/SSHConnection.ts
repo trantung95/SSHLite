@@ -20,14 +20,17 @@ import { PortForwards } from './portForwards';
 import { expandPath } from '../utils/helpers';
 import { ByteReader, readLastLines, readLineRange } from '../utils/remoteLines';
 import { deleteOnWindows, moveOnWindows } from '../services/windowsFiles';
+import { quoteForAnyShell } from '../utils/remoteShell';
 import { windowsPathProblem } from '../utils/windowsServer';
 import { buildHostId, buildServerKey, describeRoute } from '../utils/hostId';
 import { isPrivateKeyEncrypted, opensPrivateKey } from './keyEncryption';
 import { checkKnownHosts, knownHostsPath, preferListedKeys } from './knownHostsFile';
 import { prepareRoute, type Route, type RouteOptions } from './route';
 import { isRouteError } from './routeErrors';
+import { sftpUpload, sudoUpload, type UploadOptions, type UploadSource } from './sftpUpload';
 import { CredentialService, SavedCredential } from '../services/CredentialService';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { modeText, octalText } from '../utils/fileMode';
 import { askInTurn, askLoginInput } from '../utils/loginQuestions';
 import {
   RemoteSearchTools,
@@ -1555,8 +1558,9 @@ export class SSHConnection implements ISSHConnection {
    * Execute a command and report the exit code instead of throwing on it.
    * Unlike exec(), a non-zero exit is returned (never swallowed, never thrown) and stderr is
    * always returned, even when the exit code is 0. Use when the caller must show the outcome.
+   * With `stop`, the input of the command stays open until that is aborted (see serverJob.ts).
    */
-  async execWithExitCode(command: string): Promise<{ stdout: string; stderr: string; code: number }> {
+  async execWithExitCode(command: string, stop?: AbortSignal): Promise<{ stdout: string; stderr: string; code: number }> {
     if (!this._client || this.state !== ConnectionState.Connected) {
       throw new ConnectionError('Not connected');
     }
@@ -1587,8 +1591,19 @@ export class SSHConnection implements ISSHConnection {
         });
       });
 
-      stream.end(); // see exec()
+      this.endInput(stream, stop); // see exec()
     });
+  }
+
+  /** End the input of a command: now, or when `stop` is aborted. */
+  private endInput(stream: ClientChannel, stop?: AbortSignal): void {
+    if (!stop || stop.aborted) {
+      stream.end();
+      return;
+    }
+    const end = (): void => { stream.end(); };
+    stop.addEventListener('abort', end, { once: true });
+    stream.once('close', () => stop.removeEventListener('abort', end));
   }
 
   /**
@@ -1720,25 +1735,7 @@ export class SSHConnection implements ISSHConnection {
    * Convert Unix mode to permission string (e.g., "rwxr-xr-x")
    */
   private formatPermissions(mode: number): string {
-    const perms = mode & 0o777; // Get only permission bits
-    let result = '';
-
-    // Owner permissions
-    result += (perms & 0o400) ? 'r' : '-';
-    result += (perms & 0o200) ? 'w' : '-';
-    result += (perms & 0o100) ? 'x' : '-';
-
-    // Group permissions
-    result += (perms & 0o040) ? 'r' : '-';
-    result += (perms & 0o020) ? 'w' : '-';
-    result += (perms & 0o010) ? 'x' : '-';
-
-    // Other permissions
-    result += (perms & 0o004) ? 'r' : '-';
-    result += (perms & 0o002) ? 'w' : '-';
-    result += (perms & 0o001) ? 'x' : '-';
-
-    return result;
+    return modeText(mode);
   }
 
   /**
@@ -2005,6 +2002,21 @@ export class SSHConnection implements ISSHConnection {
     });
   }
 
+  /** Upload one file: complete under its name or not at all. Through sudo when Sudo Mode is on and needed. */
+  async uploadFile(remotePath: string, source: UploadSource, options: UploadOptions): Promise<void> {
+    logSFTPOperation(this.host.name, 'UPLOAD', remotePath);
+    this.assertNameForServer(remotePath);
+    try {
+      await sftpUpload(await this.getSFTP(), remotePath, source, options, this._isWindowsServer);
+    } catch (error) {
+      if (!this.sudoMode || !this.sudoPassword || !/permission denied/i.test((error as Error).message)) {
+        throw error;
+      }
+      infoLog('sudo', 'upload-refused-file', { connectionId: this.id, remotePath });
+      await sudoUpload(this, this.sudoPassword, remotePath, source, options);
+    }
+  }
+
   /**
    * Delete a remote file or directory
    */
@@ -2176,7 +2188,7 @@ export class SSHConnection implements ISSHConnection {
     command: string,
     password: string,
     stdinPayload?: Buffer | string,
-    options?: { runAsUser?: string }
+    options?: { runAsUser?: string; stop?: AbortSignal }
   ): Promise<{ stdout: Buffer; stderr: string; code: number }> {
     if (!this._client || this.state !== ConnectionState.Connected) {
       throw new ConnectionError('Not connected');
@@ -2285,7 +2297,7 @@ export class SSHConnection implements ISSHConnection {
           if (stdinPayload !== undefined) {
             stream.write(stdinPayload);
           }
-          stream.end();
+          this.endInput(stream, options?.stop);
           return;
         }
 
@@ -2374,6 +2386,45 @@ export class SSHConnection implements ISSHConnection {
     const result = await this._sudoExecRaw(command, password, undefined, { runAsUser });
     this.checkSudoResult(result, 'Sudo command');
     return result.stdout.toString('utf8');
+  }
+
+  /** execWithExitCode() with the rights of the administrator. Throws when sudo itself refuses. */
+  async sudoExecWithExitCode(command: string, password: string, stop?: AbortSignal): Promise<{ stdout: string; stderr: string; code: number }> {
+    const result = await this._sudoExecRaw(command, password, undefined, { stop });
+    return { ...result, stdout: result.stdout.toString('utf8') };
+  }
+
+  /** Run an SFTP request; when it is refused and Sudo Mode is on, do it through sudo instead. */
+  private async orThroughSudo<T>(run: (sftp: SFTPWrapper, done: (error?: Error | null, value?: T) => void) => void, sudo: (password: string) => Promise<T>): Promise<T> {
+    const sftp = await this.getSFTP();
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        run(sftp, (error, value) => (error ? reject(new SFTPError(error.message, error)) : resolve(value as T)));
+      });
+    } catch (error) {
+      if (!this.sudoMode || !this.sudoPassword || !/permission denied/i.test((error as Error).message)) { throw error; }
+      return sudo(this.sudoPassword);
+    }
+  }
+
+  /** The permission bits of a file or folder, with set user, set group and sticky. A link: of its target. */
+  async getMode(remotePath: string): Promise<number> {
+    return this.orThroughSudo<number>(
+      (sftp, done) => sftp.stat(remotePath, (error, stats) => done(error, error ? undefined : stats.mode & 0o7777)),
+      async (password) => {
+        const q = quoteForAnyShell(remotePath);
+        return parseInt(await this.sudoExec(`stat -L -c %a ${q} 2>/dev/null || stat -L -f %Mp%Lp ${q}`, password), 8);
+      }
+    );
+  }
+
+  async setMode(remotePath: string, mode: number): Promise<void> {
+    logSFTPOperation(this.host.name, 'CHMOD', `${octalText(mode)} ${remotePath}`);
+    await this.orThroughSudo<void>(
+      (sftp, done) => sftp.chmod(remotePath, mode, done),
+      // Five digits: with fewer, GNU chmod keeps set user and set group of a folder
+      async (password) => { await this.sudoExec(`chmod ${mode.toString(8).padStart(5, '0')} ${quoteForAnyShell(remotePath)}`, password); }
+    );
   }
 
   /**

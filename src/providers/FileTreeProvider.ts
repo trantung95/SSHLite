@@ -7,9 +7,12 @@ import { formatFileSize, formatRelativeTime, formatDateTime } from '../utils/hel
 import { ensureCapability, hasCapability } from '../utils/capabilityGuard';
 import { FolderHistoryService } from '../services/FolderHistoryService';
 import { FileService } from '../services/FileService';
+import { UploadService } from '../services/UploadService';
+import { readDroppedItems, UPLOAD_MIME_TYPES } from '../services/droppedItems';
 import { PriorityQueueService, PreloadPriority } from '../services/PriorityQueueService';
 import { ActivityService } from '../services/ActivityService';
 import { infoLog } from '../utils/diagnosticLog';
+import { archiveOf } from '../utils/archiveName';
 import { withDestinationNames, withoutNested } from '../utils/destinationNames';
 
 // Retained for activation compatibility; Remote Files now uses native ThemeIcon
@@ -127,6 +130,11 @@ function getRefreshInterval(): number {
   return config.get<number>('treeRefreshIntervalSeconds', 0);
 }
 
+/** "Extract Here" is in the menu of these files. */
+function isArchive(file: IRemoteFile, connection: SSHConnection): boolean {
+  return connection.capabilities.supportsExec && !connection.isWindowsServer && archiveOf(file.name) !== undefined;
+}
+
 /**
  * Tree item representing a remote file or directory
  */
@@ -157,7 +165,7 @@ export class FileTreeItem extends vscode.TreeItem {
     const ftpSuffix = connection.capabilities.type === 'ftp' ? '.ftp' : '';
     this.contextValue = file.isDirectory
       ? (isFiltered ? `folder${ftpSuffix}.filtered` : `folder${ftpSuffix}`)
-      : `file${ftpSuffix}`;
+      : isArchive(file, connection) ? 'file.archive' : `file${ftpSuffix}`;
 
     // Set icon based on type, with special indicators for open/loading files
     if (file.isDirectory) {
@@ -312,7 +320,7 @@ export class FilteredFileItem extends vscode.TreeItem {
     // Unique ID for VS Code to preserve expand/collapse state
     this.id = `filtered:${connection.id}:${file.path}`;
     this.resourceUri = vscode.Uri.parse(`ssh://${connection.id}${file.path}`);
-    this.contextValue = 'file'; // Same context as regular file for menus
+    this.contextValue = isArchive(file, connection) ? 'file.archive' : 'file'; // Same context as regular file for menus
 
     // Show parent directory in description
     const parentDir = path.posix.dirname(file.path);
@@ -379,7 +387,8 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
   // Drag and drop configuration: connections (reorder) + files/folders (move, issue #18)
-  readonly dropMimeTypes = [CONNECTION_MIME_TYPE, FILE_MIME_TYPE];
+  // and files from this computer (upload)
+  readonly dropMimeTypes = [CONNECTION_MIME_TYPE, FILE_MIME_TYPE, ...UPLOAD_MIME_TYPES];
   readonly dragMimeTypes = [CONNECTION_MIME_TYPE, FILE_MIME_TYPE];
 
   private connectionManager: ConnectionManager;
@@ -445,6 +454,8 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
 
   // Loading state tracking: files currently being loaded/refreshed from server
   private loadingFilePaths: Set<string> = new Set();
+  /** The rows on screen with the "Loading" mark, by row id, to take the mark off again. */
+  private loadingRows: Map<string, FileTreeItem> = new Map();
 
   // Track expanded folders to restore expansion state
   // Key format: "connectionId:path"
@@ -518,17 +529,15 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
     });
 
     // Subscribe to file loading changes (for spinner indicators)
-    // NOTE: We only update state tracking here - NO tree refresh
-    // This preserves tooltips. The spinner icon will appear when VS Code
-    // re-renders the item (on scroll, expand, or next manual refresh)
+    // NOTE: NO full tree refresh, which would lose tooltips and expansion state. The spinner
+    // appears when VS Code draws the row again; when the loading ends, only those rows are redrawn.
     this.fileService.onFileLoadingChanged(({ remotePath, isLoading }) => {
       if (isLoading) {
         this.loadingFilePaths.add(remotePath);
       } else {
         this.loadingFilePaths.delete(remotePath);
+        this.redrawLoadedRows(remotePath);
       }
-      // Do NOT refresh tree - this preserves tooltip state
-      // The correct icon will show on next natural tree render
     });
 
     // Subscribe to reconnecting events (for auto-reconnect UI updates)
@@ -539,6 +548,28 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       this.debouncedConnectionRefresh();
     });
 
+  }
+
+  private trackLoadingRow(row: FileTreeItem): FileTreeItem {
+    if (row.isLoading) {
+      this.loadingRows.set(row.id!, row);
+    }
+    return row;
+  }
+
+  /** Take the "Loading" mark off the rows of a file. VS Code finds a row by its object, so the object is changed. */
+  private redrawLoadedRows(remotePath: string): void {
+    for (const [id, row] of this.loadingRows) {
+      if (row.file.path !== remotePath) {
+        continue;
+      }
+      this.loadingRows.delete(id);
+      Object.assign(row, new FileTreeItem(
+        row.file, row.connection, row.isHighlighted, this.openFilePaths.has(remotePath), false,
+        row.shouldBeExpanded, row.isFiltered, row.filterPattern, row.isEmptyAfterFilter, row.matchCount, row.filterLimit
+      ));
+      this._onDidChangeTreeData.fire(row);
+    }
   }
 
   /**
@@ -1167,21 +1198,49 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
   }
 
   /**
+   * Whether a full path can be the folder that is shown now as "~" or "~/x". Also true for a path
+   * the tree does not know: the home folder can be empty, or have another name through a link.
+   */
+  private maybeCurrentHomePath(connectionId: string, folderPath: string): boolean {
+    const shown = this.getCurrentPath(connectionId);
+    if (shown !== '~' && !shown.startsWith('~/')) {
+      return false;
+    }
+    const resolved = this.resolveCurrentPathSync(connectionId);
+    return resolved === folderPath || resolved === shown ||
+      !(this.directoryCache.has(this.getCacheKey(connectionId, folderPath)) || folderPath.startsWith(`${resolved}/`));
+  }
+
+  /**
    * Refresh a specific folder by path
    * Preserves cached rows while loading a replacement, then triggers a targeted refresh
    */
   refreshFolder(connectionId: string, folderPath: string): void {
-    const key = this.getCacheKey(connectionId, folderPath);
-    // Preserve the previous successful listing while its replacement loads.
-    // With no cache, getChildren() follows the normal first-load path.
-    if (this.directoryCache.has(key)) {
-      this.pendingDirectoryRefreshes.add(key);
+    const keys = [this.getCacheKey(connectionId, folderPath)];
+    if (this.maybeCurrentHomePath(connectionId, folderPath)) {
+      keys.push(this.getCacheKey(connectionId, this.getCurrentPath(connectionId)));
     }
-    // Explicit refresh: allow a previously failed directory to be retried (issue #13).
-    this.failedLoads.delete(key);
+    for (const key of keys) {
+      // Preserve the previous successful listing while its replacement loads.
+      // With no cache, getChildren() follows the normal first-load path.
+      if (this.directoryCache.has(key)) {
+        this.pendingDirectoryRefreshes.add(key);
+      }
+      // Explicit refresh: allow a previously failed directory to be retried (issue #13).
+      this.failedLoads.delete(key);
+    }
 
     // Use targeted refresh to preserve other connections' tree state
     this.refreshConnection(connectionId);
+  }
+
+  /** Refresh a folder and every folder in it that was opened before. */
+  refreshBelow(connectionId: string, folderPath: string): void {
+    const top = this.getCacheKey(connectionId, folderPath);
+    for (const key of this.directoryCache.keys()) {
+      if (key.startsWith(`${top}/`)) { this.pendingDirectoryRefreshes.add(key); }
+    }
+    this.refreshFolder(connectionId, folderPath);
   }
 
   /**
@@ -1437,7 +1496,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
           const filterKey = `${element.connection.id}:${file.path}`;
           const activeFilter = this.activeFilters.get(filterKey);
           const matchCount = file.isDirectory ? this.getMatchCount(element.connection.id, file.path) : 0;
-          return new FileTreeItem(
+          return this.trackLoadingRow(new FileTreeItem(
             file,
             element.connection,
             this.isPathHighlighted(element.connection.id, file),
@@ -1449,7 +1508,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
             isEmpty,
             matchCount,
             activeFilter?.maxResults || 0
-          );
+          ));
         });
         const failedMessage = this.failedLoads.get(loadingKey);
         if (failedMessage !== undefined) {
@@ -1519,7 +1578,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       const filterKey = `${connection.id}:${file.path}`;
       const activeFilter = this.activeFilters.get(filterKey);
       const matchCount = file.isDirectory ? this.getMatchCount(connection.id, file.path) : 0;
-      return new FileTreeItem(
+      return this.trackLoadingRow(new FileTreeItem(
         file,
         connection,
         this.isPathHighlighted(connection.id, file),
@@ -1531,7 +1590,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
         isEmpty,
         matchCount,
         activeFilter?.maxResults || 0
-      );
+      ));
     }));
 
     // Add filter results section if filter is active
@@ -1828,7 +1887,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
 
     const transferItem = dataTransfer.get(CONNECTION_MIME_TYPE);
     if (!transferItem) {
-      return;
+      return this.handleUploadDrop(target, dataTransfer);
     }
 
     const draggedConnectionIds: string[] = transferItem.value;
@@ -1886,6 +1945,32 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
     // Update order and refresh
     this.connectionOrder = newOrder;
     this.refresh();
+  }
+
+  /** Upload files and folders dropped from this computer, or from the Explorer of VS Code. */
+  private async handleUploadDrop(target: TreeItem | undefined, dataTransfer: vscode.DataTransfer): Promise<void> {
+    try {
+      const { items, refused } = await readDroppedItems(dataTransfer);
+      infoLog('file-tree-dnd', 'drop-upload', { items: items.length, refused: refused.length });
+      if (refused.length > 0) {
+        void vscode.window.showWarningMessage(
+          `Only files and folders on this computer can be uploaded. Left out: ${refused.slice(0, 5).join(', ')}${refused.length > 5 ? ` and ${refused.length - 5} more` : ''}`
+        );
+      }
+      if (items.length === 0) {
+        return;
+      }
+      const dest = await this.resolveDropDestination(target);
+      if (!dest) {
+        vscode.window.showInformationMessage('Drop onto a folder or a server to upload.');
+        return;
+      }
+      const changed = await UploadService.getInstance().upload(dest.connection, dest.folder, items);
+      changed.forEach((folder) => this.refreshFolder(dest.connection.id, folder));
+    } catch (error) {
+      infoLog('file-tree-dnd', 'drop-upload-failed', { error: (error as Error).message });
+      vscode.window.showErrorMessage(`Upload failed: ${(error as Error).message}`);
+    }
   }
 
   /**
@@ -2170,7 +2255,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
         }
 
         // Convert search results to IRemoteFile format
-        const files: IRemoteFile[] = results.map((r) => ({
+        const files: IRemoteFile[] = this.withMatchingName(results, pattern).map((r) => ({
           name: path.posix.basename(r.path),
           path: r.path,
           isDirectory: false,
@@ -2558,13 +2643,14 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       const maxResults = filterConfig.get<number>('filterMaxResults', 500);
 
       // Search for files/folders matching the pattern (fd / mdfind when available)
-      const results = await connection.searchFiles(basePath, pattern, {
+      const found = await connection.searchFiles(basePath, pattern, {
         searchContent: false,
         caseSensitive: false,
         maxResults,
         findType,
         nativeTools: filterConfig.get<'auto' | 'off'>('searchNativeTools', 'auto'),
       });
+      const results = this.withMatchingName(found, patternLower);
 
       // Build highlighted paths set and match counts
       const highlightedPaths = new Set<string>();
@@ -2601,7 +2687,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
         maxResults,
       });
 
-      const hitLimit = results.length >= maxResults;
+      const hitLimit = found.length >= maxResults;
       activityService.completeActivity(activityId, `${results.length} results${hitLimit ? ' (limit reached)' : ''}`);
       this.showSuccess(`Found ${results.length} ${modeLabel} matching "${pattern}" (limit: ${maxResults})`);
       this._onDidChangeTreeData.fire();
@@ -2652,6 +2738,11 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
     return false;
   }
 
+  /** The server search finds "*text*" in a name, also when the text has a wildcard: "*.js" finds "package.json". */
+  private withMatchingName<T extends { path: string }>(results: T[], pattern: string): T[] {
+    return results.filter((r) => this.nameMatchesPattern(path.posix.basename(r.path).toLowerCase(), pattern));
+  }
+
   /**
    * Check if a file/folder name matches a pattern (substring or glob).
    * Shared helper for shouldHighlightByFilter and isEmptyAfterFilter.
@@ -2666,7 +2757,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       .replace(/\*/g, '.*')
       .replace(/\?/g, '.');
     try {
-      return new RegExp(`^${regexPattern}$`, 'i').test(name);
+      return new RegExp(`^${regexPattern}$`, 'is').test(name);
     } catch {
       return name.includes(pattern);
     }

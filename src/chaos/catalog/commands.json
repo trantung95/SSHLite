@@ -125,7 +125,11 @@
   },
   {
     "id": "sshLite.uploadFile",
-    "title": "Upload File"
+    "title": "Upload Files..."
+  },
+  {
+    "id": "sshLite.uploadFolder",
+    "title": "Upload Folders..."
   },
   {
     "id": "sshLite.deleteRemote",
@@ -162,6 +166,22 @@
   {
     "id": "sshLite.showProperties",
     "title": "Properties"
+  },
+  {
+    "id": "sshLite.changePermissions",
+    "title": "Change Permissions..."
+  },
+  {
+    "id": "sshLite.followLog",
+    "title": "Follow Log"
+  },
+  {
+    "id": "sshLite.compress",
+    "title": "Compress..."
+  },
+  {
+    "id": "sshLite.extractHere",
+    "title": "Extract Here"
   },
   {
     "id": "sshLite.refreshFiles",

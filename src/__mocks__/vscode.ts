@@ -62,7 +62,7 @@ export class Uri {
   ) {}
 
   get fsPath(): string {
-    return this.path;
+    return this.path.replace(/^\/(?=[A-Za-z]:)/, ''); // "/c:/x" is the drive path "c:/x"
   }
 
   toString(): string {
@@ -241,6 +241,13 @@ export enum ProgressLocation {
 
 // Drag-and-drop data transfer (tree views). Mirrors the subset of the VS Code
 // API that FileTreeProvider.handleDrag/handleDrop use.
+export enum FileType {
+  Unknown = 0,
+  File = 1,
+  Directory = 2,
+  SymbolicLink = 64,
+}
+
 export class DataTransferItem {
   constructor(public readonly value: unknown) {}
   asString(): Promise<string> {
@@ -563,6 +570,8 @@ export function createMockWebviewView(): {
     _fireMessage: (msg: unknown) => messageEmitter.fire(msg),
   };
 }
+
+export const QuickPickItemKind = { Separator: -1, Default: 0 } as const;
 
 // QuickPick mock factory (for window.createQuickPick — multi-select pickers).
 // Drive interactions in tests via _accept(), _hide(), _triggerButton(btn).
