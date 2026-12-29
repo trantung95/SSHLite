@@ -5,6 +5,7 @@
  */
 import * as vscode from 'vscode';
 import { ConnectionManager } from '../connection/ConnectionManager';
+import { forgetProxyPasswords } from '../connection/route';
 import { SSHConnection } from '../connection/SSHConnection';
 import { ServerTreeItem } from '../providers/HostTreeProvider';
 import { CredentialService, CredentialType, SavedCredential } from '../services/CredentialService';
@@ -61,7 +62,7 @@ export async function forgetRemovedAccounts(hosts: readonly IHostConfig[]): Prom
 }
 
 /** Delete passwords and passphrases, but keep accounts, key paths and pinned folders. */
-export async function clearSavedSecrets(hostId: string): Promise<void> {
+async function clearSavedSecrets(hostId: string): Promise<void> {
   const credentialService = CredentialService.getInstance();
   const kept = credentialService
     .listCredentials(hostId)
@@ -73,6 +74,15 @@ export async function clearSavedSecrets(hostId: string): Promise<void> {
       await credentialService.importCredentialMetadata(hostId, kept, 'merge');
     }
   }
+}
+
+/** Clear the passwords of all accounts of a server and of its proxy. Returns the proxies that keep theirs for other servers. */
+export async function clearServerSecrets(hosts: readonly IHostConfig[]): Promise<string[]> {
+  for (const { id } of hosts) {
+    await clearSavedSecrets(id);
+  }
+  const cleared = new Set(hosts.map((h) => h.id));
+  return forgetProxyPasswords(hosts, HostService.getInstance().getAllHosts().filter((h) => !cleared.has(h.id)));
 }
 
 /**
