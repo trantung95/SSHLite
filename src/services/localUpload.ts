@@ -31,11 +31,26 @@ const BROKEN_LINK = 'it is a link to something that is missing';
 const nothing: UploadSource = async function* () { /* a folder has no content */ };
 
 function readFrom(uri: vscode.Uri, size: number): UploadSource {
-  // Only a "file:" address is a path this computer's own file system knows
-  if (uri.scheme === 'file' && size >= READ_WHOLE_BELOW) {
-    return () => fs.createReadStream(uri.fsPath, { highWaterMark: PIECE });
-  }
-  return async function* () { yield Buffer.from(await vscode.workspace.fs.readFile(uri)); };
+  const pieces: UploadSource = async function* () {
+    // Only a "file:" address is a path this computer's own file system knows
+    if (uri.scheme === 'file' && size >= READ_WHOLE_BELOW) {
+      yield* fs.createReadStream(uri.fsPath, { highWaterMark: PIECE });
+    } else {
+      yield Buffer.from(await vscode.workspace.fs.readFile(uri));
+    }
+  };
+  return async function* () {
+    const before = await vscode.workspace.fs.stat(uri);
+    let read = 0;
+    for await (const piece of pieces()) {
+      read += piece.length;
+      yield piece;
+    }
+    const after = await Promise.resolve(vscode.workspace.fs.stat(uri)).catch(() => undefined);
+    if (read !== before.size || after?.size !== before.size || after.mtime !== before.mtime) {
+      throw new Error('the file on this computer changed while it was read');
+    }
+  };
 }
 
 export async function readLocalItems(

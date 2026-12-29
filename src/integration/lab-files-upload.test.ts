@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import { localFolder, localUri, useRealFiles } from '../__mocks__/realFiles';
 import { sudoUpload } from '../connection/sftpUpload';
 import { CredentialService } from '../services/CredentialService';
+import { filesWithMoreThanAMode } from '../services/moreThanMode';
 import { UploadService } from '../services/UploadService';
 import { asRoot, connectLabFtp, removeThrowAway, throwAway } from './labFiles';
 import { DISTRIBUTIONS, LAB, connectLab, useMemoryState } from './labServers';
@@ -90,6 +91,14 @@ describe.each(DISTRIBUTIONS)('%s', (name) => {
     expect(await names(`${base}/site`)).toEqual(['.env', 'a.txt', 'empty', 'own', 'run.sh', 'sub']);
   });
 
+  it('Overwrite keeps the other names of a file', async () => {
+    await connection.exec(`cd ${base}; echo a longer old text > a; ln a "it's b"; echo old > c`);
+    window.showWarningMessage.mockResolvedValue('Overwrite All');
+    await upload(connection, base, memory('a', 'new'), memory('c', 'new'));
+    expect(ending).toBe('2 files uploaded.');
+    expect(await connection.exec(`cd ${base}; cat "it's b" c; stat -c ' %h' a; ls -A`)).toBe("newnew 2\na\nc\nit's b\n");
+  });
+
   it('Overwrite through a link replaces the target', async () => {
     await connection.exec(`cd ${base}; echo old > real; ln -s real link`);
     window.showWarningMessage.mockResolvedValue('Overwrite All');
@@ -131,7 +140,9 @@ describe('ubuntu', () => {
   it('200 MB with the same checksum, and Cancel in the middle leaves the old file', async () => {
     const data = crypto.randomBytes(200 * 1024 * 1024);
     const local = make({ 'big.bin': data });
+    const start = Date.now();
     await upload(connection, base, uri(local, 'big.bin'));
+    console.warn(`200 MB in ${Date.now() - start} ms`);
     expect(ending).toContain('1 file uploaded.');
     expect((await connection.exec(`sha256sum ${base}/big.bin`)).split(' ')[0]).toBe(sha(data));
 
@@ -141,6 +152,80 @@ describe('ubuntu', () => {
     await upload(connection, base, uri(make({ 'big.bin': Buffer.alloc(200 * 1024 * 1024) }), 'big.bin'));
     expect(ending).toBe('Upload cancelled. 0 files uploaded, 1 not uploaded.');
     expect((await connection.exec(`cd ${base}; sha256sum big.bin; ls -A`)).split(/\s+/)).toEqual([sha(data), 'big.bin', 'big.bin', 'many', '']);
+  });
+});
+
+/** Cuts the file when half of it is on its way. */
+const cutHalfway = (file: string): void => {
+  let reports = 0;
+  cancelWhen = () => {
+    if (++reports === 10) { fs.truncateSync(file, 12 * 1024 * 1024); }
+    return false;
+  };
+};
+
+describe('a server with access control lists', () => {
+  let container: string;
+  let connection: any;
+  beforeAll(async () => {
+    container = await throwAway('lists', 'rocky', 23152);
+    asRoot(container, 'dnf install -y -q sudo >/dev/null 2>&1; echo "testuser ALL=(ALL) ALL" > /etc/sudoers.d/files; mkdir /srv/www; echo a longer old text > /srv/www/root.txt; chmod 640 /srv/www/root.txt; setfacl -m u:admin:rw /srv/www/root.txt; ln /srv/www/root.txt /srv/www/other');
+    connection = await connectLab(23152);
+  }, 180000);
+  afterAll(async () => {
+    await connection?.disconnect();
+    removeThrowAway('lists');
+  });
+
+  it('Overwrite keeps the list, and the group gets no more access', async () => {
+    await connection.exec('mkdir acl; cd acl; echo a longer old text > a.txt; echo old > b.txt; chmod 640 a.txt b.txt; setfacl -m u:admin:rw a.txt');
+    const before = await connection.exec('getfacl acl/a.txt');
+    expect(before).toContain('user:admin:rw-');
+    window.showWarningMessage.mockResolvedValue('Overwrite All');
+    await upload(connection, '/home/testuser/acl', memory('a.txt', 'new'), memory('b.txt', 'new'));
+    expect(await connection.exec('getfacl acl/a.txt')).toBe(before);
+    expect(await connection.exec('cat acl/*.txt; ls -A acl')).toBe('newnewa.txt\nb.txt\n');
+  });
+
+  it('in sudo mode too, and the other names', async () => {
+    const before = asRoot(container, 'getfacl -p /srv/www/root.txt; ls -i /srv/www');
+    connection.enableSudoMode('testpass');
+    window.showWarningMessage.mockResolvedValue('Overwrite All');
+    await upload(connection, '/srv/www', memory('root.txt', 'new'));
+    connection.disableSudoMode();
+    expect(ending).toContain('1 file uploaded.');
+    expect(asRoot(container, 'getfacl -p /srv/www/root.txt; ls -i /srv/www')).toBe(before);
+    expect(asRoot(container, 'cat /srv/www/other')).toBe('new');
+  });
+
+  it('1,500 files are looked at in a few seconds', async () => {
+    const names = Array.from({ length: 1500 }, (_, i) => `a rather long name of a file, number ${i}.txt`);
+    await connection.exec('mkdir long; cd long; i=0; while [ $i -lt 1500 ]; do echo old > "a rather long name of a file, number $i.txt"; i=$((i+1)); done; ln "a rather long name of a file, number 1499.txt" second');
+    const start = Date.now();
+    const found = await filesWithMoreThanAMode(connection, names.map((n) => `/home/testuser/long/${n}`));
+    console.warn(`1,500 files looked at in ${Date.now() - start} ms`);
+    expect([...found]).toEqual([`/home/testuser/long/${names[1499]}`]);
+  });
+});
+
+describe('a login shell that reads quotes in its own way (fish)', () => {
+  let connection: any;
+  beforeAll(async () => {
+    const container = await throwAway('fish', 'fedora', 23153);
+    asRoot(container, 'dnf install -y -q --setopt=install_weak_deps=False fish >/dev/null 2>&1; usermod -s "$(command -v fish)" testuser; echo "testuser ALL=(ALL) ALL" > /etc/sudoers.d/files');
+    connection = await connectLab(23153);
+  }, 180000);
+  afterAll(async () => {
+    await connection?.disconnect();
+    removeThrowAway('fish');
+  });
+
+  it('sudo mode writes, lists and reads names with quotes and backslashes', async () => {
+    const names = ["it's", 'back\\slash', "q\\'q", 'end\\', 'two\\\\', "x'\\y", '$(x)!'];
+    for (const n of names) { await connection.sudoWriteFile(`/root/${n}`, Buffer.from(n), 'testpass'); }
+    const listed = (await connection.sudoListFiles('/root', 'testpass')).map((f: any) => f.name).filter((n: string) => !n.startsWith('.'));
+    expect(listed.sort()).toEqual([...names].sort());
+    for (const n of names) { expect((await connection.sudoReadFile(`/root/${n}`, 'testpass')).toString()).toBe(n); }
   });
 });
 
@@ -163,6 +248,16 @@ describe('a server of its own', () => {
     await upload(connection, '/small', memory('big.bin', 'x'.repeat(5 * 1024 * 1024)), memory('small.txt', 'fits'));
     expect(ending).toMatch(/^1 file uploaded, 1 failed\. Not uploaded: big\.bin \(.*disk may be full\)$/);
     expect(await connection.exec('cat /small/big.bin; ls -A /small')).toBe('old\nbig.bin\nsmall.txt\n');
+  });
+
+  it('a local file that gets shorter meanwhile fails, and the old one stays', async () => {
+    const local = make({ 'app.log': Buffer.alloc(30 * 1024 * 1024, 'x') });
+    await connection.exec('mkdir cut; echo old > cut/app.log');
+    window.showWarningMessage.mockResolvedValue('Overwrite All');
+    cutHalfway(path.join(local, 'app.log'));
+    await upload(connection, '/home/testuser/cut', uri(local, 'app.log'));
+    expect(ending).toBe('0 files uploaded, 1 failed. Not uploaded: app.log (the file on this computer changed while it was read)');
+    expect(await connection.exec('cat cut/app.log; ls -A cut')).toBe('old\napp.log\n');
   });
 
   it('a file of someone else that this account may write keeps its owner', async () => {
@@ -227,7 +322,7 @@ describe('FTP', () => {
   let base: string;
   beforeAll(async () => {
     jest.spyOn(CredentialService.getInstance(), 'getCredentialSecret').mockResolvedValue('ftppass');
-    container = await throwAway('upload-ftp', 'ftp', 23170);
+    container = await throwAway('upload-ftp', 'ftp', 23170, '--tmpfs', '/home/ftpuser/small:size=3m,mode=1777');
     connection = await connectLabFtp(23170);
     base = `${(await connection.resolveHomePath()).replace(/\/$/, '')}/files-upload`;
     asRoot(container, 'mkdir /home/ftpuser/files-upload; chown ftpuser /home/ftpuser/files-upload');
@@ -258,6 +353,29 @@ describe('FTP', () => {
     expect(during).toBe('600\n');
     expect(onServer('stat -c "%a %s" key; ls -A')).toBe(`600 ${30 * 1024 * 1024}\nkey\n`);
     onServer('rm key');
+  });
+
+  it('a file in a folder that takes no new files is written itself', async () => {
+    onServer('mkdir ../fixed; echo a longer old text > ../fixed/a.txt; chown ftpuser ../fixed/a.txt; chmod 755 ../fixed');
+    window.showWarningMessage.mockResolvedValue('Overwrite All');
+    await upload(connection, base.replace(/files-upload$/, 'fixed'), memory('a.txt', 'new'));
+    expect(ending).toContain('1 file uploaded.');
+    expect(onServer('cat ../fixed/a.txt; ls -A ../fixed')).toBe('newa.txt\n');
+  });
+
+  it('a local file that gets shorter meanwhile, and a full disk: the old file stays', async () => {
+    onServer('echo old > app.log; chown ftpuser app.log; echo old > ../small/big.bin; chown ftpuser ../small/big.bin');
+    window.showWarningMessage.mockResolvedValue('Overwrite All');
+    const local = make({ 'app.log': Buffer.alloc(30 * 1024 * 1024, 'x') });
+    cutHalfway(path.join(local, 'app.log'));
+    await upload(connection, base, uri(local, 'app.log'));
+    expect(ending).toContain('app.log (the file on this computer changed while it was read)');
+    expect(onServer('cat app.log; ls -A; rm app.log')).toBe('old\napp.log\n');
+
+    cancelWhen = () => false;
+    await upload(connection, base.replace(/files-upload$/, 'small'), memory('big.bin', 'x'.repeat(5 * 1024 * 1024)));
+    expect(ending).toContain('0 files uploaded, 1 failed. Not uploaded: big.bin');
+    expect(onServer('cat ../small/big.bin; ls -A ../small')).toBe('old\nbig.bin\n');
   });
 
   it('skip, overwrite with the mode kept, empty folders, cancel', async () => {

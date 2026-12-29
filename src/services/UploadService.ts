@@ -10,6 +10,7 @@ import { formatFileSize } from '../utils/helpers';
 import { isWindowsServer, windowsNameProblem } from '../utils/windowsServer';
 import { ActivityService } from './ActivityService';
 import { AuditService } from './AuditService';
+import { filesWithMoreThanAMode } from './moreThanMode';
 import { readLocalItems, type LocalEntry, type UploadItem, type UploadProblem } from './localUpload';
 
 const OVERWRITE = 'Overwrite All';
@@ -57,6 +58,8 @@ interface Outcome {
   cancelled: boolean;
   /** Files that allow more than before, with their old mode. */
   opened: string[];
+  /** Old versions of replaced files that are still on the server. */
+  oldFiles: string[];
 }
 
 /**
@@ -97,7 +100,7 @@ export class UploadService {
       const toSend = overwrite ? plan.files : plan.files.filter((file) => !plan.existing.has(file.relativePath));
       const skipped = plan.files.length - toSend.length;
       if (toSend.length === 0 && plan.folders.length === 0) {
-        this.report(connection, folder, { uploaded: 0, folders: 0, skipped, failed: 0, remaining: 0, cancelled: false, opened: [] }, problems);
+        this.report(connection, folder, { uploaded: 0, folders: 0, skipped, failed: 0, remaining: 0, cancelled: false, opened: [], oldFiles: [] }, problems);
         return [];
       }
       return await this.send(connection, folder, plan, toSend, skipped, problems, stop);
@@ -170,7 +173,7 @@ export class UploadService {
         // A link to a folder is listed as a file
         const isFolder = remote.isDirectory || await connection.stat(remotePath).then((s) => s.isDirectory, () => false);
         if (!isFolder) {
-          leaveOut(entry, 'a file with this name exists on the server');
+          leaveOut(entry, 'a file or a link with this name exists on the server');
           continue;
         }
         plan.merged.push(remotePath);
@@ -209,7 +212,7 @@ export class UploadService {
     stop: vscode.CancellationTokenSource
   ): Promise<string[]> {
     connection = ConnectionManager.getInstance().getConnection(connection.id) ?? connection; // reconnected during the question
-    const result: Outcome = { uploaded: 0, folders: 0, skipped, failed: 0, remaining: 0, cancelled: false, opened: [] };
+    const result: Outcome = { uploaded: 0, folders: 0, skipped, failed: 0, remaining: 0, cancelled: false, opened: [], oldFiles: [] };
     const total = toSend.reduce((sum, file) => sum + file.size + PER_FILE, 0) || 1;
     const activities = ActivityService.getInstance();
     const what = toSend.length === 0 ? folders(plan.folders.length)
@@ -232,6 +235,9 @@ export class UploadService {
           sent += bytes;
           progress.report({ message, increment: (bytes / total) * 100 });
         };
+        const replaced = toSend.filter((file) => plan.existing.has(file.relativePath)).map((file) => joinRemote(folder, file.relativePath));
+        const inPlace = replaced.length > 0 && hasCapability(connection, 'supportsExec') && !isWindowsServer(connection)
+          ? await filesWithMoreThanAMode(connection, replaced) : new Set<string>();
         const missing = await this.makeFolders(connection, folder, plan.folders, problems, result, isCancelled);
 
         let next = 0;
@@ -246,8 +252,9 @@ export class UploadService {
             const message = `${next} of ${toSend.length}: ${file.relativePath}`;
             advance(0, message);
             activities.updateProgress(activityId, (sent / total) * 100, message);
-            await this.sendOne(connection, joinRemote(folder, file.relativePath), file, {
-              overwrite: plan.existing.has(file.relativePath), isCancelled, onProgress: (bytes) => advance(bytes),
+            const remotePath = joinRemote(folder, file.relativePath);
+            await this.sendOne(connection, remotePath, file, {
+              overwrite: plan.existing.has(file.relativePath), inPlace: inPlace.has(remotePath), isCancelled, onProgress: (bytes) => advance(bytes),
             }, result, problems, uploaded);
             advance(PER_FILE);
           }
@@ -315,7 +322,7 @@ export class UploadService {
     connection: SSHConnection,
     remotePath: string,
     file: LocalEntry,
-    options: { overwrite: boolean; isCancelled: () => boolean; onProgress: (bytes: number) => void },
+    options: { overwrite: boolean; inPlace: boolean; isCancelled: () => boolean; onProgress: (bytes: number) => void },
     result: Outcome,
     problems: UploadProblem[],
     uploaded: Set<string>
@@ -323,6 +330,7 @@ export class UploadService {
     try {
       await connection.uploadFile(remotePath, file.read, {
         ...options, onModeNotKept: (oldMode) => result.opened.push(`${file.relativePath} (was ${oldMode})`),
+        onOldFileLeft: (old) => result.oldFiles.push(old),
       });
       result.uploaded++;
       uploaded.add(file.relativePath);
@@ -378,11 +386,16 @@ export class UploadService {
     ].join(', ');
     const lost = !result.cancelled && result.remaining > 0 ? 'Connection lost during the upload. ' : '';
     const summary = `${result.cancelled ? 'Upload cancelled. ' : lost}${counts}.`;
-    infoLog('upload', 'end', { connectionId: connection.id, folder, ...result, opened: result.opened.length, problems: problems.length });
+    infoLog('upload', 'end', { connectionId: connection.id, folder, ...result, opened: result.opened.length, oldFiles: result.oldFiles.length, problems: problems.length });
 
     if (result.opened.length > 0) {
       void vscode.window.showWarningMessage(
         `${connection.host.name} could not keep the permissions of replaced files. More people may now be able to read or change: ${someNames(result.opened)}`);
+    }
+    if (result.oldFiles.length > 0) {
+      const one = result.oldFiles.length === 1;
+      void vscode.window.showWarningMessage(
+        `The old version of ${one ? 'a replaced file' : 'some replaced files'} could not be deleted from ${connection.host.name}. You can delete ${one ? 'it' : 'them'}: ${someNames(result.oldFiles)}`);
     }
     if (problems.length > 0) {
       const text = `${summary} Not uploaded: ${someNames(problems.map((p) => (problems.length === 1 ? `${p.name} (${p.reason})` : p.name)))}`;

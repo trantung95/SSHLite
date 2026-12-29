@@ -235,6 +235,78 @@ describe('failures', () => {
     expect(audited).toEqual([expect.objectContaining({ remotePath: '/data/d', success: false, error: '2 of 4 files not uploaded: d/2, d/3' })]);
   });
 
+  it.each([
+    ['gets shorter', 9 * 1024 * 1024, (file: string) => fs.truncateSync(file, 2 * 1024 * 1024)],
+    ['gets longer', 9 * 1024 * 1024, (file: string) => fs.appendFileSync(file, 'more')],
+    ['gets other content of the same length', 5, (file: string) => { fs.writeFileSync(file, 'other'); fs.utimesSync(file, 1, 1); }],
+    ['is deleted', 5, (file: string) => fs.unlinkSync(file)],
+  ])('a local file that %s while it is read has failed, and the old one stays', async (_what, size, change) => {
+    const local = make({ 'app.log': Buffer.alloc(size, 'x'), 'b.txt': 'b' });
+    server.files.set('/data/app.log', 'old');
+    answer('Overwrite All');
+    const send = server.uploadFile;
+    server.uploadFile = (p, source, options) => send(p, async function* () {
+      let first = p.endsWith('app.log');
+      for await (const piece of source()) {
+        if (first) { change(path.join(local, 'app.log')); first = false; }
+        yield piece;
+      }
+    }, options);
+    await upload(uri(local, 'app.log'), uri(local, 'b.txt'));
+    expect(server.tree()).toEqual(['app.log', 'b.txt']);
+    expect(server.files.get('/data/app.log')).toBe('old');
+    expect(ending()).toBe('1 file uploaded, 1 failed. Not uploaded: app.log (the file on this computer changed while it was read)');
+  });
+
+  it('names an old version that is still on the server; the upload has succeeded', async () => {
+    const local = make({ 'a': 'new' });
+    server.files.set('/data/a', 'old');
+    answer('Overwrite All');
+    const send = server.uploadFile;
+    server.uploadFile = async (p, source, options) => { await send(p, source, options); options.onOldFileLeft('/data/.sshlite-upload-1'); };
+    await upload(uri(local, 'a'));
+    expect(ending()).toBe('$(check) 1 file uploaded.');
+    expect(window.showWarningMessage).toHaveBeenLastCalledWith(
+      'The old version of a replaced file could not be deleted from Box. You can delete it: /data/.sshlite-upload-1');
+  });
+
+  it('files that would lose something as a new file are written in place: one question to the server for all', async () => {
+    const local = make({ 'a': '1', 'b': '2', 'c': '3', 'new': '4' });
+    for (const name of ['a', 'b', 'c']) { server.files.set(`/data/${name}`, 'old'); }
+    answer('Overwrite All');
+    const asked: string[] = [];
+    (server as any).exec = async (command: string) => { asked.push(command); return 'Welcome!\nSSHLITE_OUTPUT_START\n2\n'; };
+    const inPlace: string[] = [];
+    const send = server.uploadFile;
+    server.uploadFile = async (p, source, options) => { if (options.inPlace) { inPlace.push(p); } await send(p, source, options); };
+    await upload(...['a', 'b', 'c', 'new'].map((name) => uri(local, name)));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain("'/data/a' '/data/b' '/data/c'");
+    expect(asked[0]).not.toContain('/data/new');
+    expect(inPlace).toEqual(['/data/b']);
+  });
+
+  it('without a shell on the server, files are replaced as before', async () => {
+    const local = make({ 'a': 'new' });
+    server.files.set('/data/a', 'old');
+    answer('Overwrite All');
+    (server as any).exec = async () => { throw new Error('This service allows sftp connections only.'); };
+    await upload(uri(local, 'a'));
+    expect(server.files.get('/data/a')).toBe('new');
+    expect(ending()).toBe('$(check) 1 file uploaded.');
+  });
+
+  it('a folder over a link that FTP does not see through: the message fits', async () => {
+    const local = make({ 'site/a': '1' });
+    server.files.set('/data/site', 'link to a folder');
+    await upload(uri(local, 'site'));
+    expect(ending()).toContain('Not uploaded: site, site/a');
+    window.showErrorMessage.mockClear();
+    const empty = make({ 'site/': '' });
+    await upload(uri(empty, 'site'));
+    expect(ending()).toContain('site (a file or a link with this name exists on the server)');
+  });
+
   it('says which replaced files more people can read now', async () => {
     const local = make({ 'key': 'new' });
     server.files.set('/data/key', 'old');

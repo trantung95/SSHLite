@@ -1,5 +1,6 @@
 import * as path from 'path';
 import { Readable } from 'stream';
+import { FTPError } from '../types';
 import { ftpUpload } from './ftpUpload';
 import type { UploadOptions } from './sftpUpload';
 
@@ -16,6 +17,13 @@ class FakeFtp {
   hidesEverything = false;
   chmodError?: Error;
   newFileMode = '644';
+  /** Answer after the content arrived, for example when the disk is full. */
+  afterContent?: Error;
+  /** Answer to the creation of a file that is not there. */
+  refusesNew?: Error;
+  replacesOnRename = true;
+  removeError?: Error;
+  stored = 0;
   /** The mode of the file at each moment that content arrived in it. */
   modesWhileStoring: string[] = [];
 
@@ -32,12 +40,16 @@ class FakeFtp {
     })).filter((f) => !this.hidesEverything && !(this.hidesDotFiles && f.name.startsWith('.')));
   };
   uploadFrom = async (stream: Readable, p: string) => {
+    if (this.refusesNew && !this.files.has(p)) { throw this.refusesNew; }
     const file = { content: '', mode: this.files.get(p)?.mode ?? this.newFileMode };
     this.files.set(p, file);
     for await (const chunk of stream) {
       file.content += chunk;
       this.modesWhileStoring.push(file.mode);
     }
+    if (!file.content) { return; }
+    this.stored++;
+    if (this.afterContent) { throw this.afterContent; }
   };
   send = async (command: string) => {
     if (this.chmodError) { throw this.chmodError; }
@@ -45,16 +57,21 @@ class FakeFtp {
     this.files.get(p)!.mode = mode;
   };
   rename = async (from: string, to: string) => {
+    if (!this.replacesOnRename && this.files.has(to)) { throw reply(550, 'File exists'); }
     this.files.set(to, this.files.get(from)!);
     this.files.delete(from);
   };
-  remove = async (p: string) => { this.files.delete(p); };
+  remove = async (p: string) => {
+    if (this.removeError && this.files.get(p)?.content === 'old') { throw this.removeError; }
+    this.files.delete(p);
+  };
 }
 
 let server: FakeFtp;
 let notKept: string[];
 const put = (options: Partial<UploadOptions> = {}, target = '/d/a.txt') => ftpUpload(
-  (_label, run) => run(server as any), target, async function* () { yield Buffer.from('new'); },
+  // As FTPConnection does: the answer of the server is the cause
+  (_label, run) => run(server as any).catch((e) => { throw new FTPError(e.message, e); }), target, async function* () { yield Buffer.from('new'); },
   { overwrite: false, onModeNotKept: (mode) => notKept.push(mode), ...options });
 const there = (name = 'a.txt', mode = '644') => server.files.set(`/d/${name}`, { content: 'old', mode });
 
@@ -100,6 +117,42 @@ describe('a new file never replaces one that nobody asked about', () => {
     there('.env');
     await expect(put({}, '/d/.env')).rejects.toThrow('does not tell whether ".env" exists');
     expect([...server.files.values()].map((f) => f.content)).toEqual(['old', 'old']);
+  });
+});
+
+describe('an existing file', () => {
+  it.each([550, 553])('stays as it is when the server refuses the content with %i, as some do for a full disk', async (code) => {
+    there();
+    server.afterContent = reply(code, 'Disk full');
+    await expect(put({ overwrite: true })).rejects.toThrow('Disk full');
+    expect([...server.files]).toEqual([['/d/a.txt', { content: 'old', mode: '644' }]]);
+    expect(server.stored).toBe(1);
+  });
+
+  it('is written itself when the folder takes no new files', async () => {
+    there();
+    server.refusesNew = reply(553, 'Could not create file.');
+    await put({ overwrite: true });
+    expect([...server.files]).toEqual([['/d/a.txt', { content: 'new', mode: '644' }]]);
+  });
+
+  it('is written itself when it cannot be renamed', async () => {
+    there();
+    server.rename = async () => { throw reply(550, 'Permission denied.'); };
+    await put({ overwrite: true });
+    expect([...server.files]).toEqual([['/d/a.txt', { content: 'new', mode: '644' }]]);
+  });
+
+  it('is uploaded once, and named, when the old version cannot be deleted', async () => {
+    there();
+    server.replacesOnRename = false;
+    server.removeError = reply(550, 'Permission denied.');
+    const left: string[] = [];
+    await put({ overwrite: true, onOldFileLeft: (p) => left.push(p) });
+    expect(server.files.get('/d/a.txt')?.content).toBe('new');
+    expect(server.stored).toBe(1);
+    expect(left).toHaveLength(1);
+    expect(server.files.get(left[0])?.content).toBe('old');
   });
 });
 

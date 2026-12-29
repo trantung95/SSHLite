@@ -21,6 +21,10 @@ export interface UploadOptions {
   onProgress?: (bytes: number) => void;
   /** The file was replaced, but the server could not give it the old mode (octal) and it allows more now. */
   onModeNotKept?: (oldMode: string) => void;
+  /** Write over an existing file itself: a new one would lose its access control list or its hard links. */
+  inPlace?: boolean;
+  /** The file was replaced, but its old version could not be deleted and is still there under this name. */
+  onOldFileLeft?: (remotePath: string) => void;
 }
 
 export class UploadCancelledError extends Error {
@@ -34,6 +38,8 @@ export const uploadTempName = (): string => `.sshlite-upload-${crypto.randomByte
 export const NAME_TAKEN = 'A file or folder with this name already exists on the server';
 
 const STALLED_MS = 60_000;
+/** One request each, so that STALLED_MS is not for more. OpenSSH takes no more than this at once. */
+const SLICE = 255 * 1024;
 const SFTP_NO_SUCH_FILE = 2;
 const SFTP_PERMISSION_DENIED = 3;
 const SFTP_FAILURE = 4;
@@ -91,9 +97,10 @@ function withoutMissing<T>(promise: Promise<T>): Promise<T | undefined> {
 
 async function send(sftp: SFTPWrapper, handle: Buffer, source: UploadSource, options: UploadOptions): Promise<number> {
   let position = 0;
-  for await (const chunk of source()) {
-    if (options.isCancelled?.()) { throw new UploadCancelledError(); }
-    if (chunk.length > 0) {
+  for await (const piece of source()) {
+    for (let from = 0; from < piece.length; from += SLICE) {
+      if (options.isCancelled?.()) { throw new UploadCancelledError(); }
+      const chunk = piece.subarray(from, from + SLICE);
       await request(sftp, (done) => sftp.write(handle, chunk, 0, chunk.length, position, done)).catch((error) => {
         // The answer to a full disk is only "Failure"
         throw failedWith(error, SFTP_FAILURE) ? new SFTPError('The server could not write the file. Its disk may be full', error) : error;
@@ -105,6 +112,9 @@ async function send(sftp: SFTPWrapper, handle: Buffer, source: UploadSource, opt
   if (options.isCancelled?.()) { throw new UploadCancelledError(); }
   return position;
 }
+
+const incomplete = (error: unknown, target: string): SFTPError =>
+  new SFTPError(`${(error as Error).message}. "${target}" on the server may be incomplete: upload it again`, error as Error);
 
 /**
  * Write over the file itself, for a file of another owner or in a folder that takes no new files.
@@ -118,7 +128,7 @@ async function writeInPlace(sftp: SFTPWrapper, target: string, source: UploadSou
     await request(sftp, (done) => sftp.fsetstat(handle, { size }, done));
     written = true;
   } catch (error) {
-    throw new SFTPError(`${(error as Error).message}. "${target}" on the server may be incomplete: upload it again`, error as Error);
+    throw incomplete(error, target);
   } finally {
     await request(sftp, (done) => sftp.close(handle, done)).catch((error) => {
       if (written) { throw error; }
@@ -127,7 +137,7 @@ async function writeInPlace(sftp: SFTPWrapper, target: string, source: UploadSou
 }
 
 /** Give the complete upload the name of the file it replaces. */
-async function replace(sftp: SFTPWrapper, temp: string, target: string): Promise<void> {
+async function replace(sftp: SFTPWrapper, temp: string, target: string, options: UploadOptions): Promise<void> {
   try {
     await request(sftp, (done) => sftp.ext_openssh_rename(temp, target, done));
     return;
@@ -145,7 +155,10 @@ async function replace(sftp: SFTPWrapper, temp: string, target: string): Promise
     });
     throw error;
   }
-  await request(sftp, (done) => sftp.unlink(old, done));
+  await request(sftp, (done) => sftp.unlink(old, done)).catch((error) => {
+    infoLog('sftp-upload', 'old-file-left', { old, error: (error as Error).message });
+    options.onOldFileLeft?.(old);
+  });
 }
 
 export async function sftpUpload(
@@ -162,6 +175,7 @@ export async function sftpUpload(
   }
   // Through a link, the file it points to is replaced and the link stays
   const target = old ? await request<string>(sftp, (done) => sftp.realpath(remotePath, done)) : remotePath;
+  if (old && options.inPlace) { return writeInPlace(sftp, target, source, options); }
   const temp = path.posix.join(path.posix.dirname(target), uploadTempName());
 
   let handle: Buffer | undefined;
@@ -195,7 +209,7 @@ export async function sftpUpload(
     await request(sftp, (done) => sftp.close(open, done));
     handle = undefined;
     if (old) {
-      await replace(sftp, temp, target);
+      await replace(sftp, temp, target, options);
     } else {
       await request(sftp, (done) => sftp.rename(temp, target, done)).catch(async (error) => {
         const taken = await request<Stats>(sftp, (done) => sftp.lstat(target, done)).then(() => true, () => false);
@@ -248,6 +262,11 @@ export async function sudoUpload(
     pieces.push(chunk);
   }
   const content = Buffer.concat(pieces);
+  if (options.overwrite && options.inPlace) {
+    await connection.sudoWriteFile(remotePath, content, password).catch((error) => { throw incomplete(error, remotePath); });
+    options.onProgress?.(content.length);
+    return;
+  }
   const name = uploadTempName();
   // For an existing file: a copy with its owner and mode takes the new content. Prints the folder it is in.
   // "set -C" creates the file only if there is nothing with that name, so no planted link is followed.

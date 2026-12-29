@@ -1,5 +1,6 @@
+import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
-import { sftpUpload, type UploadOptions } from './sftpUpload';
+import { sftpUpload, sudoUpload, type UploadOptions } from './sftpUpload';
 
 type Entry = { content: Buffer; uid: number; gid: number; mode: number; link?: string };
 const failure = (code: number, message: string): Error => Object.assign(new Error(message), { code });
@@ -14,6 +15,7 @@ class FakeSftp extends EventEmitter {
   posixRename = true;
   writes = 0;
   failWrite?: Error;
+  largestWrite = 0;
 
   private resolve = (p: string): string => this.files.get(p)?.link ?? p;
   private answer(done: any, error?: Error | null, value?: unknown): void { setImmediate(() => done(error, value)); }
@@ -39,6 +41,7 @@ class FakeSftp extends EventEmitter {
   fsetstat(h: Buffer, attrs: { size: number }, done: any) { const f = this.at(h); f.content = f.content.subarray(0, attrs.size); this.answer(done); }
   write(h: Buffer, data: Buffer, _off: number, length: number, position: number, done: any) {
     this.writes++;
+    this.largestWrite = Math.max(this.largestWrite, length);
     if (this.failWrite) { return this.answer(done, this.failWrite); }
     const f = this.at(h);
     const next = Buffer.alloc(Math.max(f.content.length, position + length));
@@ -133,6 +136,49 @@ it('replaces the file a link points to; the link stays', async () => {
   await put({ overwrite: true });
   expect(text('/real/a.txt')).toBe('new content');
   expect(sftp.files.get('/d/a.txt')!.link).toBe('/real/a.txt');
+});
+
+it('sends large pieces in small requests, so that the time limit is for one of those', async () => {
+  const large = crypto.randomBytes(3 * 1024 * 1024 + 7);
+  await sftpUpload(sftp as any, '/d/a.txt', async function* () { yield large; }, { overwrite: false });
+  expect(sftp.files.get('/d/a.txt')!.content.equals(large)).toBe(true);
+  expect(sftp.largestWrite).toBeLessThanOrEqual(256 * 1024);
+});
+
+it('writes into the file itself when a new one would lose something', async () => {
+  existing();
+  const before = sftp.files.get('/d/a.txt');
+  await put({ overwrite: true, inPlace: true });
+  expect(text()).toBe('new content');
+  expect(sftp.files.get('/d/a.txt')).toBe(before);
+});
+
+it('with sudo too, and says that the file may be incomplete when that fails', async () => {
+  const content = new Map([['/d/a.txt', 'old']]);
+  const connection = {
+    sudoExec: async (command: string) => { throw new Error(`not expected: ${command}`); },
+    sudoRename: async () => { throw new Error('not expected'); },
+    sudoWriteFile: async (p: string, data: Buffer) => { content.set(p, data.toString()); },
+  };
+  const replaceIt = () => sudoUpload(connection, 'pw', '/d/a.txt', source('new'), { overwrite: true, inPlace: true });
+  await replaceIt();
+  expect([...content]).toEqual([['/d/a.txt', 'new']]);
+  connection.sudoWriteFile = async () => { throw new Error('No space left on device'); };
+  await expect(replaceIt()).rejects.toThrow('No space left on device. "/d/a.txt" on the server may be incomplete');
+});
+
+it('an old version that cannot be deleted is named, and the upload has succeeded', async () => {
+  sftp.posixRename = false;
+  existing();
+  const unlink = sftp.unlink;
+  sftp.unlink = (_p, done) => { setImmediate(() => done(denied())); };
+  const left: string[] = [];
+  await put({ overwrite: true, onOldFileLeft: (p) => left.push(p) });
+  expect(text()).toBe('new content');
+  expect(left).toEqual([expect.stringMatching(/^\/d\/\.sshlite-upload-/)]);
+  expect(text(left[0])).toBe('the old content');
+  sftp.unlink = unlink;
+  sftp.files.delete(left[0]);
 });
 
 it('does not touch owner and mode on a Windows server', async () => {

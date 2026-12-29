@@ -9,11 +9,11 @@ const { FileType } = vscode;
 const typeOf = (stat: fs.Stats): vscode.FileType =>
   stat.isDirectory() ? FileType.Directory : stat.isFile() ? FileType.File : FileType.Unknown;
 
-async function typeAt(file: string): Promise<{ type: vscode.FileType; size: number }> {
+async function typeAt(file: string): Promise<{ type: vscode.FileType; size: number; mtime: number }> {
   const own = await fs.promises.lstat(file);
-  if (!own.isSymbolicLink()) { return { type: typeOf(own), size: own.size }; }
+  if (!own.isSymbolicLink()) { return { type: typeOf(own), size: own.size, mtime: own.mtimeMs }; }
   const target = await fs.promises.stat(file).catch(() => undefined);
-  return { type: FileType.SymbolicLink | (target ? typeOf(target) : FileType.Unknown), size: (target ?? own).size };
+  return { type: FileType.SymbolicLink | (target ? typeOf(target) : FileType.Unknown), size: (target ?? own).size, mtime: (target ?? own).mtimeMs };
 }
 
 export function useRealFiles(): void {
