@@ -11,6 +11,7 @@
 import * as fs from 'fs';
 import { Uri, ThemeColor, setMockConfig, clearMockConfig } from '../__mocks__/vscode';
 import { SSHFileDecorationProvider } from './FileDecorationProvider';
+import { buildHostId } from '../utils/hostId';
 
 jest.mock('fs');
 
@@ -120,6 +121,18 @@ describe('SSHFileDecorationProvider', () => {
       expect(decoration!.badge).toBeUndefined();
       expect(decoration!.color).toBeUndefined();
     });
+  });
+
+  it.each([
+    [{ host: 'fe80::1', port: 2222, username: 'joe' }, 'Server: [fe80::1]:2222 (joe)'],
+    [{ host: '10.0.0.5', port: 22, username: 'joe', proxyJump: 'my bastion,b@c' }, 'Server: 10.0.0.5:22 (joe) via my bastion, b@c'],
+    [{ host: '::1', port: 22, username: 'joe', proxyUrl: 'socks5://p:1080' }, 'Server: [::1]:22 (joe) via socks5://p:1080'],
+    [{ host: 'box', port: 22, username: 'joe', proxyCommand: 'nc --token x %h' }, 'Server: box:22 (joe) via a proxy command'],
+  ])('names the server of %j in the tooltip', (host, line) => {
+    fileService.getFileMapping.mockReturnValue({ connectionId: buildHostId(host), remotePath: '/a' });
+    connectionManager.getConnection.mockReturnValue({});
+    const { tooltip } = provider.provideFileDecoration({ scheme: 'file', fsPath: `${tempDir}/c/a` } as any)!;
+    expect(tooltip!.split('\n')).toContain(line);
   });
 
   describe('upload state badges', () => {

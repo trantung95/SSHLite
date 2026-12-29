@@ -1,4 +1,4 @@
-import { buildHostId, parseHostId, isEndpointHost, defaultPort, buildServerKey, describeRoute, routeFields } from './hostId';
+import { buildHostId, parseHostId, isEndpointHost, defaultPort, buildServerKey, describeIdRoute, describeRoute, routeFields } from './hostId';
 
 describe('hostId', () => {
   describe('buildHostId', () => {
@@ -58,6 +58,12 @@ describe('hostId', () => {
 
 describe('hosts behind a jump host or a proxy', () => {
   const direct = { host: '10.0.0.5', port: 22, username: 'root' };
+
+  it('the route can be read from the id', () => {
+    for (const route of [{}, { proxyJump: 'me@b:23, c' }, { proxyUrl: 'http://p:1' }, { proxyCommand: 'nc %h %p' }]) {
+      expect(describeIdRoute(buildHostId({ ...direct, host: '::1', ...route }))).toBe(describeRoute(route));
+    }
+  });
 
   it('keeps the id of a direct host exactly as it always was', () => {
     expect(buildHostId(direct)).toBe('10.0.0.5:22:root');

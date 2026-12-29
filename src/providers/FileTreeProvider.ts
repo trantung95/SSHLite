@@ -15,6 +15,7 @@ import { infoLog } from '../utils/diagnosticLog';
 import { unlinked } from '../utils/notificationText';
 import { archiveOf } from '../utils/archiveName';
 import { withDestinationNames, withoutNested } from '../utils/destinationNames';
+import { remoteItemUri } from '../utils/remoteItemUri';
 
 // Retained for activation compatibility; Remote Files now uses native ThemeIcon
 // presentation so product icon themes can style connection roots consistently.
@@ -162,7 +163,7 @@ export class FileTreeItem extends vscode.TreeItem {
 
     // Unique ID for VS Code to preserve expand/collapse state
     this.id = `file:${connection.id}:${file.path}`;
-    this.resourceUri = vscode.Uri.parse(`ssh://${connection.id}${file.path}`);
+    this.resourceUri = remoteItemUri(connection.id, file.path);
     const ftpSuffix = connection.capabilities.type === 'ftp' ? '.ftp' : '';
     this.contextValue = file.isDirectory
       ? (isFiltered ? `folder${ftpSuffix}.filtered` : `folder${ftpSuffix}`)
@@ -320,7 +321,7 @@ export class FilteredFileItem extends vscode.TreeItem {
 
     // Unique ID for VS Code to preserve expand/collapse state
     this.id = `filtered:${connection.id}:${file.path}`;
-    this.resourceUri = vscode.Uri.parse(`ssh://${connection.id}${file.path}`);
+    this.resourceUri = remoteItemUri(connection.id, file.path);
     // Same as a regular file for the menus
     this.contextValue = connection.capabilities.type === 'ftp' ? 'file.ftp' : isArchive(file, connection) ? 'file.archive' : 'file';
 
