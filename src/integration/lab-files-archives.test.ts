@@ -148,6 +148,36 @@ describe.each(DISTRIBUTIONS)('%s', (name) => {
     await expect(compress([row(connection, '/etc/passwd')])).rejects.toThrow('nothing can be created in /etc: Permission denied');
   });
 
+  it('.zip: a folder that cannot be looked into is named, and there is no archive', async () => {
+    if (!(await sh('command -v zip || true'))) { return; }
+    choose('.zip');
+    for (const mode of ['000', '444', '311']) {
+      await sh(`chmod -R u+rwx .; rm -rf d; mkdir -p d/ok "d/it's shut"; echo 1 > d/ok/f; echo 1 > "d/it's shut/f"; chmod ${mode} "d/it's shut"`);
+      await expect(compress([row(connection, `${base}/d`, true)])).rejects.toThrow(/d\/it's shut.*Permission denied/);
+      expect([mode, await sh('ls -A')]).toEqual([mode, 'd\n']);
+    }
+  });
+
+  it('.zip: pipes and sockets are named, everything else is in it', async () => {
+    if (!(await sh('command -v zip || true'))) { return; }
+    choose('.zip');
+    await sh('mkdir -p "d d/(x)" "!"; mkfifo "d d/(x)/a pipe" ./-p; echo 1 > "d d/f"; ln -s "(x)/a pipe" "d d/link"; echo 1 > "!/f"');
+    await compress([row(connection, `${base}/d d`, true), row(connection, `${base}/-p`), row(connection, `${base}/!`, true)]);
+    expect(warnings).toEqual(['"files-archives.zip" was made. The server reported: left out "d d/(x)/a pipe": it is a device, pipe or socket; left out "-p": it is a device, pipe or socket']);
+    expect((await sh('unzip -Z1 files-archives.zip')).trimEnd().split('\n').sort()).toEqual(['!/', '!/f', 'd d/', 'd d/(x)/', 'd d/f', 'd d/link']);
+  });
+
+  it('.zip: 1,500 items at once', async () => {
+    if (!(await sh('command -v zip || true'))) { return; }
+    choose('.zip');
+    await sh('i=0; while [ $i -lt 1500 ]; do echo $i > "a rather long name of a file, number $i"; i=$((i+1)); done');
+    const start = Date.now();
+    await compress(Array.from({ length: 1500 }, (_, i) => row(connection, `${base}/a rather long name of a file, number ${i}`)));
+    console.warn(`${name}: 1,500 items in ${Date.now() - start} ms`);
+    expect(warnings).toEqual([]);
+    expect((await sh('unzip -Z1 files-archives.zip | wc -l')).trim()).toBe('1500');
+  });
+
   it('Cancel ends the programs and leaves nothing', async () => {
     await sh('head -c 150000000 /dev/urandom > big');
     choose('.tar.gz');
@@ -179,6 +209,34 @@ it.each(['ubuntu', 'debian', 'alpineBare'] as const)('%s: jobs end when the serv
     expect(ends.trim()).toBe('400 0');
   } finally { await connection.disconnect(); }
 }, 90_000);
+
+describe('Alpine with the program zip', () => {
+  const base = '/home/testuser/zipped';
+  let container: string;
+  let connection: any;
+  beforeAll(async () => {
+    container = await throwAway('zip-alpine', 'alpine-bare', 23156);
+    asRoot(container, 'apk add -q zip');
+    connection = await connectLab(23156);
+  }, 120_000);
+  afterAll(async () => {
+    await connection?.disconnect();
+    removeThrowAway('zip-alpine');
+  });
+
+  it('.zip: folders that cannot be read stop it, pipes and sockets are named', async () => {
+    choose('.zip');
+    for (const mode of ['000', '444', '311']) {
+      await connection.exec(`mkdir -p ${base} && cd ${base} && chmod -R u+rwx . && rm -rf d && mkdir -p "d/it's shut" && echo 1 > "d/it's shut/f" && chmod ${mode} "d/it's shut"`);
+      await expect(compress([row(connection, `${base}/d`, true)])).rejects.toThrow(/d\/it's shut.*Permission denied/);
+      expect([mode, await connection.exec(`ls -A ${base}`)]).toEqual([mode, 'd\n']);
+    }
+    await connection.exec(`cd ${base}; chmod -R u+rwx d; mkfifo "d/a pipe" ./-p; mkdir "!"; echo 1 > "!/f"`);
+    await compress([row(connection, `${base}/d`, true), row(connection, `${base}/-p`), row(connection, `${base}/!`, true)]);
+    expect(warnings).toEqual(['"zipped.zip" was made. The server reported: left out "d/a pipe": it is a device, pipe or socket; left out "-p": it is a device, pipe or socket']);
+    expect((await connection.exec(`cd ${base}; zip -sf zipped.zip | grep '^  ' | sort`))).toBe("  !/\n  !/f\n  d/\n  d/it's shut/\n  d/it's shut/f\n");
+  });
+});
 
 describe('a server of its own', () => {
   let container: string;

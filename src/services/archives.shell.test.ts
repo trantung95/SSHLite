@@ -54,6 +54,13 @@ afterEach(() => { if (hasShell) { fs.rmSync(dir, { recursive: true, force: true 
 const row = (name: string) => ({ connection: server, file: createMockRemoteFile(name, { path: `${shellDir}/work/${name}` }) });
 const work = (): string[] => fs.readdirSync(path.join(dir, 'work')).sort();
 const root = (uid = 0): void => program('id', `echo ${uid}`);
+/** Compress to .zip with a program that writes an archive and reports nothing, as zip does for a folder that it cannot read. */
+const zipping = async (...names: string[]): Promise<void> => {
+  root(1000);
+  program('zip', 'while [ "$1" != -lf ]; do shift; done; echo x > "$3"; : > "$2.log"');
+  server.exec = async () => 'has-zip\n';
+  await compress(names.map(row));
+};
 /** A tar that makes these things in the folder it is given: -xof ARCHIVE -C FOLDER. */
 const tarMaking = (script: string): void => program('tar', `[ "$1" = --version ] && exit 0\ncd "$4" || exit 1\n${script}`);
 
@@ -99,6 +106,34 @@ const tarMaking = (script: string): void => program('tar', `[ "$1" = --version ]
     await extractHere(row('a.tar'));
     expect(inShell('[ -p work/a/pipe ] && echo yes')).toBe('yes\n');
     expect(window.showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  it('.zip: pipes and devices are left out, and that is said', async () => {
+    inShell('cd work; mkdir "a folder"; mkfifo "a folder/a pipe" ./-p; echo 1 > "("; echo 1 > "!"');
+    await zipping('a folder', '-p', '(', '!');
+    expect(work()).toContain('work.zip');
+    expect(window.showWarningMessage).toHaveBeenCalledWith('"work.zip" was made. The server reported: left out "a folder/a pipe": it is a device, pipe or socket; left out "-p": it is a device, pipe or socket');
+  });
+
+  it('.zip: nothing is reported for files, folders and links, also dead ones', async () => {
+    inShell('cd work; mkdir -p "it\'s/deep"; echo 1 > "it\'s/deep/f"; ln -s /nowhere "it\'s/dead" || true');
+    await zipping("it's");
+    expect(window.showWarningMessage).not.toHaveBeenCalled();
+    expect(work()).toEqual(["it's", "it's.zip"]);
+  });
+
+  it('.zip: a file that is deleted while the folder is looked through is no error', async () => {
+    program('find', 'echo "find: ./a/gone: No such file or directory" >&2; exit 1');
+    inShell('mkdir work/a');
+    await zipping('a');
+    expect(work()).toEqual(['a', 'a.zip']);
+  });
+
+  it('.zip: a folder that cannot be read stops the job and is named', async () => {
+    program('find', 'echo "find: ./a/shut: Permission denied" >&2; exit 1');
+    inShell('mkdir work/a');
+    await expect(zipping('a')).rejects.toThrow('find: ./a/shut: Permission denied');
+    expect(work()).toEqual(['a']);
   });
 
   it.each([

@@ -4,7 +4,7 @@ import { FTPError } from '../types';
 import { ftpUpload } from './ftpUpload';
 import type { UploadOptions } from './sftpUpload';
 
-type Entry = { content: string; mode: string };
+type Entry = { content: string; mode: string; owner?: string; link?: boolean };
 const reply = (code: number, message: string): Error => Object.assign(new Error(`${code} ${message}`), { code });
 
 /** An FTP server with one folder, /d, that replaces a file on rename without a word, as many do. */
@@ -23,6 +23,8 @@ class FakeFtp {
   refusesNew?: Error;
   replacesOnRename = true;
   removeError?: Error;
+  /** "user group" of new files; undefined: the listing does not show it. */
+  newFileOwner?: string;
   stored = 0;
   /** The mode of the file at each moment that content arrived in it. */
   modesWhileStoring: string[] = [];
@@ -36,12 +38,15 @@ class FakeFtp {
     if (this.listError) { throw this.listError; }
     return [...this.files].filter(([p]) => path.posix.dirname(p) === folder).map(([p, f]) => ({
       name: path.posix.basename(p),
+      isSymbolicLink: !!f.link,
+      user: f.owner?.split(' ')[0],
+      group: f.owner?.split(' ')[1],
       permissions: { user: Number(f.mode[0]), group: Number(f.mode[1]), world: Number(f.mode[2]) },
     })).filter((f) => !this.hidesEverything && !(this.hidesDotFiles && f.name.startsWith('.')));
   };
   uploadFrom = async (stream: Readable, p: string) => {
     if (this.refusesNew && !this.files.has(p)) { throw this.refusesNew; }
-    const file = { content: '', mode: this.files.get(p)?.mode ?? this.newFileMode };
+    const file: Entry = { mode: this.newFileMode, ...(this.newFileOwner && { owner: this.newFileOwner }), ...this.files.get(p), content: '' };
     this.files.set(p, file);
     for await (const chunk of stream) {
       file.content += chunk;

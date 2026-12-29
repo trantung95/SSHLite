@@ -20,7 +20,8 @@ Right-click the archive and choose **Extract Here**. The files go into a new fol
 
 - **Extract Here** knows `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tar.xz`, `.zip` and `.gz`.
 - Nothing is overwritten, and **Cancel** leaves nothing behind.
-- If one file cannot be read, no archive is made, so that you do not trust an incomplete one.
+- If one file or folder cannot be read, no archive is made, so that you do not trust an incomplete one.
+- A `.zip` cannot hold pipes, sockets and devices. They are left out, and the message names them.
 - It needs SSH and a server that is not Windows.
 
 ## If something goes wrong
