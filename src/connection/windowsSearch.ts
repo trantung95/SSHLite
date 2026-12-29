@@ -495,7 +495,7 @@ export async function searchWindowsServer(
     find = options.searchContent
       ? toDotNetRegex(options.pattern, options.regex, options.wholeWord)
       : options.pattern.split(/([*?])/).map((p) => (p === '*' ? '.*' : p === '?' ? oneCharacter('\\n') : escapeRegex(p))).join('');
-    if (!options.searchContent && options.wholeName) find = `^(?:${find})$`;
+    if (!options.searchContent && options.wholeName) find = `^/(?:${find})$`; // the script puts a / before the name
   } catch (err) {
     throw new Error(`This regular expression cannot be used: ${(err as Error).message}`);
   }

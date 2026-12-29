@@ -2249,10 +2249,13 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
 
       try {
         // Execute find command on remote server (fd when available)
-        const wholeName = this.wholeNamePattern(pattern);
-        const results = await connection.searchFiles(currentPath, wholeName ?? pattern, {
+        // The search takes "~" for a name
+        const folder = /^~(\/|$)/.test(currentPath)
+          ? path.posix.join(await connection.resolveHomePath(), currentPath.slice(1))
+          : currentPath;
+        const results = await connection.searchFiles(folder, pattern, {
           searchContent: false, // Filename search
-          wholeName: wholeName !== undefined,
+          wholeName: this.isWholeName(pattern),
           caseSensitive: false,
           maxResults,
           nativeTools: vscode.workspace.getConfiguration('sshLite').get<'auto' | 'off'>('searchNativeTools', 'auto'),
@@ -2684,10 +2687,9 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       const maxResults = filterConfig.get<number>('filterMaxResults', 500);
 
       // Search for files/folders matching the pattern (fd when available)
-      const wholeName = this.wholeNamePattern(pattern);
-      const found = await connection.searchFiles(basePath, wholeName ?? pattern, {
+      const found = await connection.searchFiles(basePath, pattern, {
         searchContent: false,
-        wholeName: wholeName !== undefined,
+        wholeName: this.isWholeName(pattern),
         caseSensitive: false,
         maxResults,
         findType,
@@ -2781,13 +2783,9 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
     return false;
   }
 
-  /**
-   * A filter with a wildcard asks the server for whole names, so that only these count for the limit. Some
-   * servers match other letters than English ones badly: "*" stands in for those, and withMatchingName() decides.
-   */
-  private wholeNamePattern(pattern: string): string | undefined {
-    if (!/[*?]/.test(pattern) || pattern.includes('/')) { return undefined; }
-    return pattern.replace(/[^ -~]+/g, '*').replace(/\*+/g, '*');
+  /** A filter with a wildcard asks the server for whole names, so that only these count for the limit. */
+  private isWholeName(pattern: string): boolean {
+    return /[*?]/.test(pattern) && !pattern.includes('/');
   }
 
   /** The server search finds "*text*" in a name, also when the text has a wildcard: "*.js" finds "package.json". */

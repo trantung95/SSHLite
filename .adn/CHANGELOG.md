@@ -43,6 +43,8 @@ Not published yet. The version number is set at the release.
 - Files found by the filter on an FTP server showed menu entries that need SSH.
 - **Delete with Backup** of a pipe or device never ended. It asks now.
 - A file name or an error text of a server such as `[text](command:...)` could become a link in a notification that runs a command of VS Code.
+- Two files with the same name in different folders, saved at the same moment, got only one backup.
+- The server search of the tree filter found nothing while the tree showed the home folder of a new connection.
 - A search closed a connection that it had opened itself while files were being dropped on or uploaded to that server.
 - The number of **Workers** of a server is kept when its port or route changes.
 - The marks of a filter were missing for names with capital letters, spaces, `#` or `%`.

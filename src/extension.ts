@@ -493,6 +493,8 @@ export function activate(context: vscode.ExtensionContext): void {
     setProxyCommandApprovals(context.globalState);
   });
   safeStep('connection-mgr',   () => connectionManager.initialize(context));
+  // Before Search is opened: a server whose port or route changes keeps its number of workers
+  safeStep('search-panel',     () => SearchPanel.getInstance().loadSortOrder(context));
   safeStep('port-forward-svc', () => portForwardService.initialize(context));
 
   const folderHistoryService = FolderHistoryService.getInstance();

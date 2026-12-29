@@ -143,10 +143,18 @@ describe('the file name filter', () => {
     for (const text of ['*.js', 'a?-1*', 'js', '*,x', '*[1]*', '{a}* ', 'été-*', '*/a']) {
       await provider.setFilenameFilter(text, '/home/joe', conn);
     }
-    provider.setFilter('*.js');
+    provider.setFilter('*é*');
     await provider.searchServerForFilter();
-    // Letters that some servers match badly are asked for loosely, and filtered here
-    expect(asked).toEqual(['*.js', 'a?-1*', undefined, '*,x', '*[1]*', '{a}* ', '*t*-*', undefined, '*.js']);
+    expect(asked).toEqual(['*.js', 'a?-1*', undefined, '*,x', '*[1]*', '{a}* ', 'été-*', undefined, '*é*']);
+  });
+
+  it.each([['~', '/home/joe'], ['~/www', '/home/joe/www'], ['/srv', '/srv']])('the filter for all servers searches %s as %s', async (shown, folder) => {
+    conn.resolveHomePath = jest.fn(async () => '/home/joe');
+    conn.searchFiles = jest.fn(async () => []);
+    provider.setCurrentPath(conn.id, shown);
+    provider.setFilter('js');
+    await provider.searchServerForFilter();
+    expect(conn.searchFiles.mock.calls.map(([asked]: string[]) => asked)).toEqual([folder]);
   });
 
   it('the filter for all servers says that the limit was reached, also when no name is left', async () => {

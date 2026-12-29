@@ -313,6 +313,8 @@ describeWindowsServer('Windows server: search', () => {
       expect(await names('?.TS')).toEqual(local((r) => /.\.ts[^/]*$/i.test(r)));
       expect(await names('i*x')).toEqual(local((r) => /i[^/]*x[^/]*$/.test(r)));
       expect(await names('A.TS', { caseSensitive: true })).toEqual([]);
+      expect(await names('a*', { wholeName: true })).toEqual(local((r) => /(^|\/)a[^/]*$/i.test(r)));
+      expect(await names('?.TS', { wholeName: true })).toEqual(local((r) => /(^|\/)[^/]\.ts$/iu.test(r)));
       const libs = ['lib', 'src/lib'].map((f) => remote(path.join(dir, f))).sort();
       expect(await names('lib', { findType: 'd' })).toEqual(libs);
       expect(await names('lib', { findType: 'both' })).toEqual(libs);

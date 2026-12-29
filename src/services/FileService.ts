@@ -1756,6 +1756,14 @@ export class FileService {
     return undefined;
   }
 
+  private lastBackupTime = 0;
+
+  /** The time in the name of a backup. Save All can back up two files of one name in the same millisecond. */
+  private backupTime(): string {
+    this.lastBackupTime = Math.max(Date.now(), this.lastBackupTime + 1);
+    return new Date(this.lastBackupTime).toISOString().replace(/[:.]/g, '-');
+  }
+
   /**
    * Create a backup of the original file on the remote server
    * Called when a file is first opened for editing
@@ -1768,7 +1776,7 @@ export class FileService {
       return undefined;
     }
     try {
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const timestamp = this.backupTime();
       const ext = path.posix.extname(remotePath);
       const baseName = path.posix.basename(remotePath, ext);
       const backupName = `${baseName}_${timestamp}${ext}`;
@@ -5062,7 +5070,7 @@ export class FileService {
       return undefined;
     }
     try {
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const timestamp = this.backupTime();
       if (isWindowsServer(connection)) {
         return await this.backUpOnWindows(connection, remotePath, `${path.posix.basename(remotePath)}_${timestamp}`);
       }

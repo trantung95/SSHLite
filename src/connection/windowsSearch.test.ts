@@ -106,6 +106,14 @@ describe('searchWindowsServer', () => {
     expect(Buffer.from(command.split(' ').pop()!, 'base64').toString('utf16le')).not.toContain('[Console]::In.');
   });
 
+  it.each([['config*', '/config.json', '/my-config.json'], ['?.ts', '/a.ts', '/ab.ts'], ['*.js', '/a.js', '/a.json']])('%s as a whole name', async (pattern, fits, other) => {
+    const { run, stream } = server(`${START}E\n`);
+    await run({ pattern, searchContent: false, wholeName: true });
+    const script = Buffer.from(stream.end.mock.calls[0][0], 'base64').toString('utf8');
+    const find = new RegExp(/\$find='(.*?)'/.exec(script)![1], 'i'); // the script compares it with "/" and the name
+    expect([find.test(fits), find.test(other)]).toEqual([true, false]);
+  });
+
   it('reads the rows, also when the output comes in pieces', async () => {
     const all = Buffer.from(`profile text ${START}S/C:/x\nP/C:/x/é.txt\nM3: a: é needle\r\nM12:needle\nE\n`);
     const { run } = server([...all].map((b) => Buffer.from([b])));

@@ -49,6 +49,17 @@ describe.each(DISTRIBUTIONS)('%s', (name) => {
     provider.clearFilter();
   });
 
+  it('the home view of a new connection is searched too', async () => {
+    const fresh = new FileTreeProvider();
+    for (const filter of ['app.js', 'app.j*']) {
+      fresh.setFilter(filter);
+      await fresh.searchServerForFilter();
+      expect(fresh.getDeepFilterResults(connection.id).map((f) => f.path)).toContain(`/home/testuser/${folder}/app.js`);
+      fresh.clearFilter();
+    }
+    fresh.dispose();
+  });
+
   it('nor do the files below a folder whose name fits', async () => {
     const path = `/home/testuser/${folder}/below`;
     await connection.exec(`mkdir -p ${path}/tests ${path}/z && cd ${path}/tests && seq 1 1100 | sed 's,^,my_test,' | xargs touch && touch ../z/test-real.txt`);
@@ -68,7 +79,7 @@ describe.each(DISTRIBUTIONS)('%s', (name) => {
       '*é*.txt': 'Été-été.txt', 'Tệp*': 'tệp mới', '*[1]*': 'copy[1].txt', '{a}?b*': '{A}-b', '*,c.txt': 'b,C.txt', 'app.js ': 'app.js ',
     };
     const path = `/home/testuser/${folder}/letters`;
-    await connection.exec(`mkdir -p ${path}/z && cd ${path} && seq 1 1100 | sed 's,$,.json,' | xargs touch`);
+    await connection.exec(`mkdir -p ${path}/z && cd ${path} && seq 1 1100 | sed 's,$,.json,' | xargs touch; seq 1 1100 | sed 's,$,.txt,' | xargs touch`);
     for (const file of Object.values(wanted)) { await connection.writeFile(`${path}/z/${file}`, Buffer.from('')); }
     expect(await provider.setFilenameFilter(filter, path, connection)).toMatchObject({ count: 1, hitLimit: false });
     provider.clearFilenameFilter();

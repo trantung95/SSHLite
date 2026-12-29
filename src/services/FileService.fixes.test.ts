@@ -419,6 +419,19 @@ describe('FileService fixes', () => {
       expect(mockExec.mock.calls[0][0]).toContain('[ -f "$1" ] && cp -- "$1" "$b" && chmod');
     });
 
+    it('files and folders of one name that are backed up in the same millisecond get backups with different names', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+      mockExec.mockResolvedValue('');
+      await Promise.all([
+        ...['/a', '/b', '/c'].map((folder) => service.createServerBackup(mockConnection as any, `${folder}/index`)),
+        ...['/a', '/b'].map((folder) => (service as any).createDirectoryBackup(mockConnection as any, `${folder}/index`)),
+      ]);
+      jest.spyOn(Date, 'now').mockRestore();
+      const names = mockExec.mock.calls.map(([command]) => /index_[\dTZ-]+/.exec(command as string)![0]);
+      expect(names).toHaveLength(5);
+      expect(new Set(names).size).toBe(5);
+    });
+
     it('createDirectoryBackup tars ./<dirname> so a dir named -x is not an option', async () => {
       mockExec.mockResolvedValue('ok');
       await (service as any).createDirectoryBackup(mockConnection as any, "/p/-x'y");

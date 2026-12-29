@@ -489,7 +489,7 @@ describe('FileTreeProvider - multi-filter state management', () => {
     await provider.searchServerForFilter();
 
     expect(mockConn.searchFiles).toHaveBeenCalledWith(
-      '~',
+      '/home/testuser',
       '*.log',
       expect.objectContaining({ searchContent: false })
     );

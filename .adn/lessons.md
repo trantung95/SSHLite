@@ -1101,3 +1101,6 @@ The Marketplace query API returns the `Manifest` and `Details` (README) asset of
 1. Review the combination, not only the conflicts. Git merged these without a conflict: a filter pattern that now also matched everything below a folder of that name, and a "is the server alive" check that read `bytesRead`, which the stream of a jump host does not have.
 2. An `expect` inside a mock can be swallowed by the error handling of the code under test. Record the value in the mock and check it at the end. Then run the test without the fix: it has to fail.
 3. Tests that run on a copy with other ports and container names need every spelling replaced, also `srv2201` and names built from a template string. A name that was missed can reach the container of somebody else.
+4. A repair needs its own review: the one for the filter pattern found nothing on Windows, because the script there puts a `/` before the name. Every test of it used `*.js`, which hid that.
+5. `FileTreeProvider.getCurrentPath()` can return `~`. `searchFiles()` takes that for a name, so resolve it first.
+6. Run the Windows server suite with nothing else on the computer. Its limits of time and processor use fail under load.
