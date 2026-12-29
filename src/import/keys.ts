@@ -51,7 +51,10 @@ export async function checkKeys(findings: Findings): Promise<void> {
     if (state === 'missing') {
       findings.warn(`Key file not found on this computer: ${keyPath} (used by ${names}).`);
     } else if (state === 'share') {
-      findings.warn(`Key file on a network share, not checked: ${keyPath} (used by ${names}).`);
+      findings.warn(
+        `Key file on a network share, not checked: ${keyPath} (used by ${names}). ` +
+          'Connecting opens it and sends your Windows login to that computer: import it only if you know the server.'
+      );
     } else if (state !== 'usable') {
       connections.forEach((c) => delete c.privateKeyPath);
       findings.warn(

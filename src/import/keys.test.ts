@@ -57,7 +57,8 @@ describe('key files of imported connections', () => {
     expect(found.connections.map((c) => c.privateKeyPath)).toEqual([gone, share]);
     expect(found.warnings).toEqual([
       `Key file not found on this computer: ${gone} (used by "s0").`,
-      `Key file on a network share, not checked: ${share} (used by "s1").`,
+      `Key file on a network share, not checked: ${share} (used by "s1"). ` +
+        'Connecting opens it and sends your Windows login to that computer: import it only if you know the server.',
     ]);
   });
 });
