@@ -299,9 +299,9 @@ export async function changePermissions(targets: readonly PermissionTarget[]): P
 
   if (problems.length > 0) { reportProblems(connection, problems, targets.length); }
   if (outcome.cancelled) {
-    void vscode.window.showWarningMessage(inside
+    void vscode.window.showWarningMessage(unlinked(inside
       ? 'Changing permissions was cancelled. Some files and folders may have the new permissions already.'
-      : `Changing permissions was cancelled. ${outcome.changed} of ${known.length} are changed.`);
+      : `Changing permissions was cancelled. ${outcome.changed} of ${known.length} are changed.`));
   } else if (problems.length === 0) {
     vscode.window.setStatusBarMessage(`$(check) Permissions of ${nameOf(known.map((k) => k.file))}: ${show(mode)}`, 5000);
   }

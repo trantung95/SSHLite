@@ -17,6 +17,7 @@ import { ensureCapability } from '../utils/capabilityGuard';
 import { registerTabLabel } from '../utils/connectionPrefix';
 import { isEndpointHost } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 
 /** Accounts with a connection that is open or being restored. */
 export function liveAccounts(hosts: readonly IHostConfig[]): IHostConfig[] {
@@ -221,13 +222,13 @@ export async function askSudoPassword(connection: SSHConnection): Promise<string
       const wrongPassword = /incorrect password/i.test(message);
       infoLog('host-accounts', 'sudo-check-failed', { hostId: connection.id, wrongPassword });
       if (wrongPassword && triesLeft > 0) {
-        void vscode.window.showWarningMessage(`Wrong sudo password for ${account}. Enter it again to turn on Sudo Mode.`);
+        void vscode.window.showWarningMessage(unlinked(`Wrong sudo password for ${account}. Enter it again to turn on Sudo Mode.`));
         continue;
       }
       void vscode.window.showErrorMessage(
-        wrongPassword
+        unlinked(wrongPassword
           ? `Sudo Mode is still off: the sudo password for ${account} was wrong again.`
-          : `Sudo Mode is still off for ${account}: ${message}`
+          : `Sudo Mode is still off for ${account}: ${message}`)
       );
       return undefined;
     }

@@ -42,6 +42,7 @@ Not published yet. The version number is set at the release.
 - A file name filter with a wildcard and a comma, bracket or accented letter could reach its limit on names that do not match.
 - Files found by the filter on an FTP server showed menu entries that need SSH.
 - **Delete with Backup** of a pipe or device never ended. It asks now.
+- A file name or an error text of a server such as `[text](command:...)` could become a link in a notification that runs a command of VS Code.
 - The marks of a filter were missing for names with capital letters, spaces, `#` or `%`.
 - The remote environment of two accounts that differ only in upper and lower case shared one tab.
 - **Uploading over a file on a Windows server** lost its access rights, hard links and hidden mark, and changed the case of its name.

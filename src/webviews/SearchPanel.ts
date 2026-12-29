@@ -13,6 +13,7 @@ import { TerminalService } from '../services/TerminalService';
 import { SearchMatchOptions } from '../utils/searchMatch';
 import { isWindowsServer, normalizeTypedPath } from '../utils/windowsServer';
 import { infoLog, diagLog, isDiagEnabled } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 
 /** Default exclude patterns matching VS Code's files.exclude + search.exclude defaults */
 // With "**/", because ".git" alone means "*.git", as in VS Code
@@ -1026,7 +1027,7 @@ export class SearchPanel {
     };
     const showFailures = () => {
       if (failures.length > 0) {
-        vscode.window.showWarningMessage(`Search failed for ${failures.length} scope(s): ${firstFew(failures, '; ')}`);
+        vscode.window.showWarningMessage(unlinked(`Search failed for ${failures.length} scope(s): ${firstFew(failures, '; ')}`));
       }
     };
 

@@ -8,6 +8,7 @@ import { infoLog } from '../utils/diagnosticLog';
 import { assertCapability } from '../utils/capabilityGuard';
 import { isWindowsServer, powerShellCommand, runPowerShell } from '../utils/windowsServer';
 import { WINDOWS_LIVE_MONITOR, WindowsStatus, readWindowsServices, readWindowsStatus, runWindowsServiceAction } from './windowsSystem';
+import { unlinked } from '../utils/notificationText';
 
 /**
  * Zombie process info
@@ -814,7 +815,7 @@ export class ServerMonitorService {
         5000
       );
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to open live monitor: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to open live monitor: ${(error as Error).message}`));
     }
   }
 

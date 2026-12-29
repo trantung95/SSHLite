@@ -11,6 +11,7 @@ import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { fillPath, type TokenValues } from '../utils/sshTokens';
 import { withGroups } from './hostGroups';
 import { hostNames, proxyCommandText, readSSHConfigTree, type SSHSettings } from './sshConfigFiles';
+import { unlinked } from '../utils/notificationText';
 
 /**
  * Resolve a saved host's effective port, defaulting by connection type:
@@ -263,8 +264,8 @@ export class HostService {
         onUnreadable: (file, error) => {
           infoLog('host-service', 'ssh-config-include-unreadable', { file, message: error.message });
           void vscode.window.showWarningMessage(
-            `SSH Lite could not read ${file}, which your SSH config includes: ${error.message}. ` +
-              'The hosts in that file are not listed. Correct this, then click Refresh Hosts.'
+            unlinked(`SSH Lite could not read ${file}, which your SSH config includes: ${error.message}. ` +
+              'The hosts in that file are not listed. Correct this, then click Refresh Hosts.')
           );
         },
       });
@@ -306,8 +307,8 @@ export class HostService {
       parsed = SSHConfig.parse(readable.join(''));
       infoLog('host-service', 'ssh-config-partly-unreadable', { blocks: unreadable.length });
       void vscode.window.showWarningMessage(
-        `SSH Lite could not read part of ${configPath}: ${unreadable.join(', ')}. ` +
-          'The hosts in that part are not listed. Look for a missing closing quote, save the file, then click Refresh Hosts.'
+        unlinked(`SSH Lite could not read part of ${configPath}: ${unreadable.join(', ')}. ` +
+          'The hosts in that part are not listed. Look for a missing closing quote, save the file, then click Refresh Hosts.')
       );
     }
 
@@ -1013,8 +1014,8 @@ export class HostService {
     );
     if (taken) {
       vscode.window.showErrorMessage(
-        `"${hostConfig.name}" was not changed: ${taken.to.username}@${host}:${port} is already in the Hosts panel. ` +
-          'Use another user, host or port, or remove that account first.'
+        unlinked(`"${hostConfig.name}" was not changed: ${taken.to.username}@${host}:${port} is already in the Hosts panel. ` +
+          'Use another user, host or port, or remove that account first.')
       );
       return undefined;
     }

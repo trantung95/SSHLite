@@ -723,7 +723,7 @@ export class FileService {
    */
   private async handleFileChangeEvent(event: { remotePath: string; event: 'modify' | 'delete' | 'create' }): Promise<void> {
     if (event.event === 'delete') {
-      vscode.window.showWarningMessage(`File "${path.basename(event.remotePath)}" was deleted on server`);
+      vscode.window.showWarningMessage(unlinked(`File "${path.basename(event.remotePath)}" was deleted on server`));
       return;
     }
 
@@ -1072,8 +1072,8 @@ export class FileService {
     if (kept.length > 0) {
       const names = kept.slice(0, 5).join(', ') + (kept.length > 5 ? ` and ${kept.length - 5} more` : '');
       vscode.window.showInformationMessage(
-        `Kept ${kept.length} temporary file(s) that are open or may have changes that are not on the server: ${names}. ` +
-        'Save and close open files, then clear again. To check or delete the others yourself, use "Open Temp Files Folder".'
+        unlinked(`Kept ${kept.length} temporary file(s) that are open or may have changes that are not on the server: ${names}. ` +
+        'Save and close open files, then clear again. To check or delete the others yourself, use "Open Temp Files Folder".')
       );
     }
   }
@@ -1148,8 +1148,8 @@ export class FileService {
     this.keptEditNotices.add(localPath);
     const load = 'Load Server Version (lose changes)';
     vscode.window.showWarningMessage(
-      `${path.posix.basename(mapping.remotePath)} shows your earlier text, which may not be on ${connection.host.name}. ` +
-      'Save the file to upload it, or load the version of the server.',
+      unlinked(`${path.posix.basename(mapping.remotePath)} shows your earlier text, which may not be on ${connection.host.name}. ` +
+      'Save the file to upload it, or load the version of the server.'),
       load
     ).then(async (action) => {
       if (action === load) {
@@ -1739,7 +1739,7 @@ export class FileService {
       );
       return true;
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to revert: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to revert: ${(error as Error).message}`));
       return false;
     }
   }
@@ -1994,7 +1994,7 @@ export class FileService {
       const document = await vscode.workspace.openTextDocument(tempPath);
       await vscode.window.showTextDocument(document, { preview: true });
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to view backup: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to view backup: ${(error as Error).message}`));
     }
   }
 
@@ -2086,7 +2086,7 @@ export class FileService {
 
       vscode.window.setStatusBarMessage(`$(check) Restored "${originalName}" to ${targetPath}`, 3000);
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to restore: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to restore: ${(error as Error).message}`));
     }
   }
 
@@ -2146,8 +2146,8 @@ export class FileService {
     }
     if (unsaved.length > 0) {
       vscode.window.showWarningMessage(
-        `Restored on ${connection.host.name}, but ${unsaved.join(', ')} still shows your unsaved changes. ` +
-        'Saving it overwrites the restored version; to see that version, revert the file and refresh it.'
+        unlinked(`Restored on ${connection.host.name}, but ${unsaved.join(', ')} still shows your unsaved changes. ` +
+        'Saving it overwrites the restored version; to see that version, revert the file and refresh it.')
       );
     }
   }
@@ -2176,7 +2176,7 @@ export class FileService {
       }
       vscode.window.setStatusBarMessage(`$(check) Deleted backup: ${backup.name}`, 3000);
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to delete backup: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to delete backup: ${(error as Error).message}`));
     }
   }
 
@@ -2231,7 +2231,7 @@ export class FileService {
         `${path.basename(remotePath)} (Backup ↔ Current)`
       );
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to show diff: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to show diff: ${(error as Error).message}`));
     }
   }
 
@@ -2280,7 +2280,7 @@ export class FileService {
       vscode.window.setStatusBarMessage(`$(check) Restored ${path.basename(remotePath)}`, 3000);
       return true;
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to restore: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to restore: ${(error as Error).message}`));
       return false;
     }
   }
@@ -2463,7 +2463,7 @@ export class FileService {
         `${path.basename(remotePath)} (Local Backup ↔ Current)`
       );
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to show diff: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to show diff: ${(error as Error).message}`));
     }
   }
 
@@ -2519,7 +2519,7 @@ export class FileService {
         }
       }
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to access server backup folder: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to access server backup folder: ${(error as Error).message}`));
     }
   }
 
@@ -2945,7 +2945,7 @@ export class FileService {
       const backups = this.getBackupHistory(connection.id, mapping.remotePath);
       if (backups.length > 0) {
         vscode.window.showInformationMessage(
-          `Saved ${fileName} to ${connection.host.name}`,
+          unlinked(`Saved ${fileName} to ${connection.host.name}`),
           'Revert'
         ).then((action) => {
           if (action === 'Revert') {
@@ -2994,7 +2994,7 @@ export class FileService {
       false,
       err.message
     );
-    vscode.window.showErrorMessage(`Failed to save ${fileName}: ${err.message}`);
+    vscode.window.showErrorMessage(unlinked(`Failed to save ${fileName}: ${err.message}`));
     vscode.window.setStatusBarMessage(`$(error) Save failed: ${fileName}`, 5000);
   }
 
@@ -3086,7 +3086,7 @@ export class FileService {
         `${path.basename(mapping.remotePath)} (Server ↔ Your Changes)`
       );
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to show diff: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to show diff: ${(error as Error).message}`));
     }
   }
 
@@ -3465,7 +3465,7 @@ export class FileService {
   /** Tell that the server has another text than the one the unsaved changes are based on. */
   private offerReload(localPath: string, mapping: FileMapping, connection: SSHConnection): void {
     vscode.window.showWarningMessage(
-      `Remote file "${path.basename(mapping.remotePath)}" changed. You have unsaved local changes.`,
+      unlinked(`Remote file "${path.basename(mapping.remotePath)}" changed. You have unsaved local changes.`),
       'Reload (lose changes)',
       'Keep local'
     ).then(async (action) => {
@@ -3539,14 +3539,14 @@ export class FileService {
 
       vscode.window.setStatusBarMessage(`$(check) Refreshed ${path.basename(remotePath)}`, 3000);
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to refresh file: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to refresh file: ${(error as Error).message}`));
     } finally {
       spinner?.dispose();
       releaseLock();
       // Asked without the lock, which would block opening the file, and "Reload" reads the file again
       if (hasLocalChanges) {
         const action = await vscode.window.showWarningMessage(
-          `File "${path.basename(remotePath)}" has unsaved local changes. Reload from server?`,
+          unlinked(`File "${path.basename(remotePath)}" has unsaved local changes. Reload from server?`),
           'Reload (lose changes)',
           'Cancel'
         );
@@ -3581,7 +3581,7 @@ export class FileService {
       const content = await this.readRemoteFile(connection, mapping.remotePath);
       if (shownText() !== droppedText || mapping.lastSyncTime !== lastSyncTime || this.isUploadUnderWay(localPath)) {
         vscode.window.showWarningMessage(
-          `${path.posix.basename(mapping.remotePath)} was not reloaded: it was changed here while the server version was read.`);
+          unlinked(`${path.posix.basename(mapping.remotePath)} was not reloaded: it was changed here while the server version was read.`));
         return;
       }
       const contentStr = content.toString('utf-8');
@@ -3608,7 +3608,7 @@ export class FileService {
 
       vscode.window.setStatusBarMessage(`$(sync) Reloaded ${path.basename(mapping.remotePath)}`, 3000);
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to reload file: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to reload file: ${(error as Error).message}`));
     } finally {
       releaseLock();
     }
@@ -3637,7 +3637,7 @@ export class FileService {
         `${path.basename(mapping.remotePath)} (Remote ↔ Local)`
       );
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to show diff: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to show diff: ${(error as Error).message}`));
     }
   }
 
@@ -3719,7 +3719,7 @@ export class FileService {
       await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: `Downloading ${remoteFile.name} (${formatFileSize(remoteFile.size)})...`,
+          title: unlinked(`Downloading ${remoteFile.name} (${formatFileSize(remoteFile.size)})...`),
         },
         download
       );
@@ -4119,7 +4119,7 @@ export class FileService {
         throw downloadError; // Re-throw to be caught by outer catch
       }
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to load file: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to load file: ${(error as Error).message}`));
 
       // Clean up any partial file
       if (fs.existsSync(localPath) && !this.keepsUnsavedEdit(localPath)) {
@@ -4157,7 +4157,7 @@ export class FileService {
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `Updating ${remoteFile.name}`,
+        title: unlinked(`Updating ${remoteFile.name}`),
         cancellable: false,
       },
       async (progress) => {
@@ -4237,7 +4237,7 @@ export class FileService {
 
           vscode.window.setStatusBarMessage(`$(check) Updated ${remoteFile.name}`, 3000);
         } catch (error) {
-          vscode.window.showErrorMessage(`Failed to update file: ${(error as Error).message}`);
+          vscode.window.showErrorMessage(unlinked(`Failed to update file: ${(error as Error).message}`));
         } finally {
           this.activeDownloads.delete(localPath);
         }
@@ -4312,7 +4312,7 @@ export class FileService {
 
     // Check if already downloading
     if (downloadManager.isDownloading(connection.id, remoteFile.path)) {
-      vscode.window.showWarningMessage(`Already downloading: ${remoteFile.name}`);
+      vscode.window.showWarningMessage(unlinked(`Already downloading: ${remoteFile.name}`));
       return;
     }
 
@@ -4435,7 +4435,7 @@ export class FileService {
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `Downloading ${remoteFile.name} (${fileSizeStr})`,
+        title: unlinked(`Downloading ${remoteFile.name} (${fileSizeStr})`),
         cancellable: true,
       },
       async (progress, token) => {
@@ -4512,7 +4512,7 @@ export class FileService {
           progress.report({ increment: 10, message: 'Complete!' });
         } catch (error) {
           if (!token.isCancellationRequested) {
-            vscode.window.showErrorMessage(`Failed to download: ${(error as Error).message}`);
+            vscode.window.showErrorMessage(unlinked(`Failed to download: ${(error as Error).message}`));
           }
         }
       }
@@ -4547,7 +4547,7 @@ export class FileService {
       const document = await vscode.workspace.openTextDocument(previewPath);
       await vscode.window.showTextDocument(document);
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to preview file: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to preview file: ${(error as Error).message}`));
     }
   }
 
@@ -4617,7 +4617,7 @@ export class FileService {
       const document = await vscode.workspace.openTextDocument(viewPath);
       await vscode.window.showTextDocument(document);
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to view file: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to view file: ${(error as Error).message}`));
     }
   }
 
@@ -4724,7 +4724,7 @@ export class FileService {
       await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: `Downloading ${remoteFile.name} (${fileSizeStr})`,
+          title: unlinked(`Downloading ${remoteFile.name} (${fileSizeStr})`),
           cancellable: false,
         },
         async (progress) => {
@@ -4769,7 +4769,7 @@ export class FileService {
       vscode.window.setStatusBarMessage(`$(check) Downloaded ${remoteFile.name}`, 3000);
     } catch (error) {
       activityService.failActivity(activityId, (error as Error).message);
-      vscode.window.showErrorMessage(`Failed to download file: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to download file: ${(error as Error).message}`));
     }
   }
 
@@ -4798,7 +4798,7 @@ export class FileService {
       await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: `Downloading folder: ${remoteFile.name}`,
+          title: unlinked(`Downloading folder: ${remoteFile.name}`),
           cancellable: false,
         },
         async (progress) => {
@@ -4822,7 +4822,7 @@ export class FileService {
         vscode.window.setStatusBarMessage(`$(check) Downloaded folder ${remoteFile.name}`, 3000);
       }
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to download folder: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to download folder: ${(error as Error).message}`));
     }
   }
 
@@ -4856,11 +4856,11 @@ export class FileService {
         diagLog('file-service', 'download-folder/skip-special', { connectionId: connection.id, path: file.path });
         skipped.push({ path: file.path, reason });
       } else if (file.isDirectory) {
-        progress.report({ increment: 1, message: `Folder: ${file.name}` });
+        progress.report({ increment: 1, message: unlinked(`Folder: ${file.name}`) });
         await this.downloadFolderRecursive(connection, file.path, childUri, progress, counter, skipped);
       } else {
         const fileSizeStr = formatFileSize(file.size);
-        progress.report({ increment: 1, message: `${file.name} (${fileSizeStr})` });
+        progress.report({ increment: 1, message: unlinked(`${file.name} (${fileSizeStr})`) });
         let content: Buffer;
         try {
           content = await connection.readFile(file.path);
@@ -4926,7 +4926,7 @@ export class FileService {
   ): Promise<boolean> {
     const typeLabel = remoteFile.isDirectory ? 'folder' : 'file';
     if (isWindowsServer(connection) && isWindowsDrive(remoteFile.path)) {
-      vscode.window.showErrorMessage(`${remoteFile.name} is a drive and cannot be deleted.`);
+      vscode.window.showErrorMessage(unlinked(`${remoteFile.name} is a drive and cannot be deleted.`));
       return false;
     }
 
@@ -5047,7 +5047,7 @@ export class FileService {
         success: false,
         error: err.message,
       });
-      vscode.window.showErrorMessage(`Failed to delete: ${err.message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to delete: ${err.message}`));
       return false;
     }
   }
@@ -5165,7 +5165,7 @@ export class FileService {
         if (sudoHandled) { return sudoResult; }
       }
 
-      vscode.window.showErrorMessage(`Failed to create folder: ${err.message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to create folder: ${err.message}`));
       return undefined;
     }
   }
@@ -5197,7 +5197,7 @@ export class FileService {
     const remotePath = `${parentPath}/${fileName}`;
 
     if (await connection.fileExists(remotePath)) {
-      vscode.window.showErrorMessage(`A file or folder already exists at ${remotePath}`);
+      vscode.window.showErrorMessage(unlinked(`A file or folder already exists at ${remotePath}`));
       return undefined;
     }
 
@@ -5228,7 +5228,7 @@ export class FileService {
             const p = this.shellPath(remotePath);
             const found = await connection.sudoExec(`if [ -e ${p} ] || [ -L ${p} ]; then echo SSHLITE_EXISTS; fi`, password);
             if (found.includes('SSHLITE_EXISTS')) {
-              vscode.window.showErrorMessage(`A file or folder already exists at ${remotePath}`);
+              vscode.window.showErrorMessage(unlinked(`A file or folder already exists at ${remotePath}`));
               return;
             }
             if (connection.sudoMode) {
@@ -5247,7 +5247,7 @@ export class FileService {
         if (sudoHandled) { return sudoResult; }
       }
 
-      vscode.window.showErrorMessage(`Failed to create file: ${err.message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to create file: ${err.message}`));
       return undefined;
     }
   }
@@ -5392,7 +5392,7 @@ export class FileService {
         success: false,
         error: err.message,
       });
-      vscode.window.showErrorMessage(`Failed to rename: ${err.message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to rename: ${err.message}`));
       return undefined;
     }
   }
@@ -5486,7 +5486,7 @@ export class FileService {
         success: false,
         error: err.message,
       });
-      vscode.window.showErrorMessage(`Failed to move: ${err.message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to move: ${err.message}`));
       return undefined;
     }
   }
@@ -6244,8 +6244,8 @@ export class FileService {
    */
   private async promptSudoAction(fileName: string, hostName: string): Promise<'once' | 'connection' | null> {
     const action = await vscode.window.showErrorMessage(
-      `Permission denied: ${fileName} on ${hostName}. ` +
-      `You can retry this operation with sudo, or enable sudo for all operations on this connection (until disconnect).`,
+      unlinked(`Permission denied: ${fileName} on ${hostName}. ` +
+      `You can retry this operation with sudo, or enable sudo for all operations on this connection (until disconnect).`),
       'Sudo Once', 'Sudo All', 'Cancel'
     );
     if (action === 'Sudo Once') { return 'once'; }
@@ -6359,7 +6359,7 @@ export class FileService {
         connection.disableSudoMode();
         vscode.commands.executeCommand('sshLite.refreshHosts');
         const retry = await vscode.window.showErrorMessage(
-          `Incorrect sudo password for ${connection.host.name}`,
+          unlinked(`Incorrect sudo password for ${connection.host.name}`),
           'Try Again', 'Cancel'
         );
         if (retry === 'Try Again') {
@@ -6370,14 +6370,14 @@ export class FileService {
         connection.disableSudoMode();
         vscode.commands.executeCommand('sshLite.refreshHosts');
         vscode.window.showErrorMessage(
-          `User "${connection.host.username}" is not allowed to use sudo on ${connection.host.name}.`
+          unlinked(`User "${connection.host.username}" is not allowed to use sudo on ${connection.host.name}.`)
         );
       } else if (msg.includes('command not found')) {
         // sudo not installed
         connection.disableSudoMode();
         vscode.commands.executeCommand('sshLite.refreshHosts');
         vscode.window.showErrorMessage(
-          `sudo is not installed on ${connection.host.name}. Cannot elevate permissions.`
+          unlinked(`sudo is not installed on ${connection.host.name}. Cannot elevate permissions.`)
         );
       } else {
         // Other failure (disk full, file locked, network error, etc.)
@@ -6387,7 +6387,7 @@ export class FileService {
           vscode.commands.executeCommand('sshLite.refreshHosts');
         }
         const retry = await vscode.window.showErrorMessage(
-          `Sudo operation failed on ${connection.host.name}: ${err.message}`,
+          unlinked(`Sudo operation failed on ${connection.host.name}: ${err.message}`),
           'Try Again', 'Cancel'
         );
         if (retry === 'Try Again') {
@@ -6427,7 +6427,7 @@ export class FileService {
     const now = localContent();
     if (now && !(before && now.equals(before)) && !isTextOf(now, newContent)) {
       vscode.window.showWarningMessage(
-        `${fileName} was not saved as ${userLabel}: it was saved again while the password was asked. Run the command again.`);
+        unlinked(`${fileName} was not saved as ${userLabel}: it was saved again while the password was asked. Run the command again.`));
       return;
     }
     if (!await this.confirmNotUtf8(mapping, password)) { return; }
@@ -6516,7 +6516,7 @@ export class FileService {
       if (message.toLowerCase().includes('incorrect password')) {
         CredentialService.getInstance().clearSudoPassword(connection.host.id);
       }
-      vscode.window.showErrorMessage(`Save as ${userLabel} failed: ${message}`);
+      vscode.window.showErrorMessage(unlinked(`Save as ${userLabel} failed: ${message}`));
     } finally {
       // Only after the last one: another one that still runs may bring a newer text
       if (--rootSave.running === 0) {
@@ -6560,7 +6560,7 @@ export class FileService {
       if (message.toLowerCase().includes('incorrect password')) {
         CredentialService.getInstance().clearSudoPassword(connection.host.id);
       }
-      vscode.window.showErrorMessage(`New file as root failed: ${message}`);
+      vscode.window.showErrorMessage(unlinked(`New file as root failed: ${message}`));
       return false;
     }
   }

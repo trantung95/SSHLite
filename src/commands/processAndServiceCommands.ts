@@ -3,6 +3,7 @@ import { SSHConnection } from '../connection/SSHConnection';
 import { SystemToolsService, ProcessEntry, ServiceEntry } from '../services/SystemToolsService';
 import { ToolsContext, pickConnection } from './sshToolsCommands';
 import { isWindowsServer } from '../utils/windowsServer';
+import { unlinked } from '../utils/notificationText';
 
 export function registerProcessAndServiceCommands(ctx: ToolsContext): vscode.Disposable[] {
   const { log, logResult, outputChannel } = ctx;
@@ -14,7 +15,7 @@ export function registerProcessAndServiceCommands(ctx: ToolsContext): vscode.Dis
     try {
       const procs = await SystemToolsService.getInstance().listProcesses(connection, 100);
       if (procs.length === 0) {
-        vscode.window.showInformationMessage(`No processes returned from ${connection.host.name}`);
+        vscode.window.showInformationMessage(unlinked(`No processes returned from ${connection.host.name}`));
         return;
       }
       const windows = isWindowsServer(connection);
@@ -52,7 +53,7 @@ export function registerProcessAndServiceCommands(ctx: ToolsContext): vscode.Dis
     } catch (err) {
       if ((err as Error).name === 'SudoCancelledError') { logResult('showRemoteProcesses', false, 'sudo cancelled'); return; }
       logResult('showRemoteProcesses', false, (err as Error).message);
-      vscode.window.showErrorMessage(`Process viewer failed: ${(err as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Process viewer failed: ${(err as Error).message}`));
     }
   });
 
@@ -63,7 +64,7 @@ export function registerProcessAndServiceCommands(ctx: ToolsContext): vscode.Dis
     try {
       const services = await SystemToolsService.getInstance().listServices(connection);
       if (services.length === 0) {
-        vscode.window.showInformationMessage(`No ${isWindowsServer(connection) ? '' : 'systemd '}services found on ${connection.host.name}`);
+        vscode.window.showInformationMessage(unlinked(`No ${isWindowsServer(connection) ? '' : 'systemd '}services found on ${connection.host.name}`));
         return;
       }
       const pickedService = await vscode.window.showQuickPick(
@@ -97,7 +98,7 @@ export function registerProcessAndServiceCommands(ctx: ToolsContext): vscode.Dis
     } catch (err) {
       if ((err as Error).name === 'SudoCancelledError') { logResult('manageRemoteService', false, 'sudo cancelled'); return; }
       logResult('manageRemoteService', false, (err as Error).message);
-      vscode.window.showErrorMessage(`Service manager failed: ${(err as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Service manager failed: ${(err as Error).message}`));
     }
   });
 

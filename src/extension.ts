@@ -138,7 +138,7 @@ async function promptPrivateKeyAuth(
 
   const expanded = expandPath(keyPathInput);
   if (!fs.existsSync(expanded)) {
-    vscode.window.showErrorMessage(`Private key not found: ${keyPathInput}`);
+    vscode.window.showErrorMessage(unlinked(`Private key not found: ${keyPathInput}`));
     return undefined;
   }
 
@@ -148,7 +148,7 @@ async function promptPrivateKeyAuth(
   try {
     keyData = fs.readFileSync(expanded);
   } catch (err) {
-    vscode.window.showErrorMessage(`Cannot read private key: ${(err as Error).message}`);
+    vscode.window.showErrorMessage(unlinked(`Cannot read private key: ${(err as Error).message}`));
     return undefined;
   }
 
@@ -267,7 +267,7 @@ function jumpToSearchResult(fileService: FileService, connectionId: string, remo
   editor.revealRange(new vscode.Range(start, end), vscode.TextEditorRevealType.InCenter);
   if (line !== jump.line - 1) {
     vscode.window.showInformationMessage(
-      `${path.basename(remotePath)} has changed since the search: line ${jump.line} no longer exists. Search again to find the text.`
+      unlinked(`${path.basename(remotePath)} has changed since the search: line ${jump.line} no longer exists. Search again to find the text.`)
     );
   }
 }
@@ -338,7 +338,7 @@ async function resolveFolderTreeTarget(
   } else if (item instanceof FileTreeItem && item.file.isDirectory) {
     return { connection: item.connection, basePath: item.file.path, displayName: item.file.name };
   }
-  vscode.window.showWarningMessage(warnMsg);
+  vscode.window.showWarningMessage(unlinked(warnMsg));
   return null;
 }
 
@@ -370,7 +370,7 @@ export async function handleClearActivities(
     const reason = error instanceof Error ? error.message : String(error);
     infoLog('activity-list', 'clear-failed', { reason });
     vscode.window.showErrorMessage(
-      formatErrorMessage('Clear activity list', reason, 'Try again')
+      unlinked(formatErrorMessage('Clear activity list', reason, 'Try again'))
     );
     return false;
   }
@@ -416,7 +416,7 @@ export async function handleDeleteSavedForward(
       reason,
     });
     vscode.window.showErrorMessage(
-      formatErrorMessage('Delete saved rule', reason, 'Check storage access and try again')
+      unlinked(formatErrorMessage('Delete saved rule', reason, 'Check storage access and try again'))
     );
     return false;
   }
@@ -1186,7 +1186,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
-            title: `Connecting to ${hostConfig.name}...`,
+            title: unlinked(`Connecting to ${hostConfig.name}...`),
             cancellable: false,
           },
           async () => {
@@ -1211,7 +1211,7 @@ export function activate(context: vscode.ExtensionContext): void {
         } else if (errMsg.includes('ENOTFOUND') || errMsg.includes('getaddrinfo')) {
           suggestion = ' Check the hostname - it may be misspelled or unreachable.';
         }
-        vscode.window.showErrorMessage(`Connection failed: ${errMsg}${suggestion}`);
+        vscode.window.showErrorMessage(unlinked(`Connection failed: ${errMsg}${suggestion}`));
       }
     }),
 
@@ -1440,7 +1440,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
       if (!matchingHost && allHosts.length === 0) {
         vscode.window.showWarningMessage(
-          `Cannot reconnect ${hostInfo.fileName}: its server is not known, and no server is saved. Add the server first; your text stays in the editor.`);
+          unlinked(`Cannot reconnect ${hostInfo.fileName}: its server is not known, and no server is saved. Add the server first; your text stays in the editor.`));
         return;
       }
 
@@ -1475,7 +1475,7 @@ export function activate(context: vscode.ExtensionContext): void {
           await vscode.window.withProgress(
             {
               location: vscode.ProgressLocation.Notification,
-              title: `Connecting to ${matchingHost.name}...`,
+              title: unlinked(`Connecting to ${matchingHost.name}...`),
               cancellable: false,
             },
             async () => {
@@ -1515,7 +1515,7 @@ export function activate(context: vscode.ExtensionContext): void {
         const exists = await connection.fileExists(remotePath);
         if (!exists) {
           const action = await vscode.window.showWarningMessage(
-            `File not found on server: ${remotePath}`,
+            unlinked(`File not found on server: ${remotePath}`),
             'Try Again',
             'Cancel'
           );
@@ -1549,13 +1549,13 @@ export function activate(context: vscode.ExtensionContext): void {
             const msg = err instanceof Error ? err.message : String(err);
             activityService.failActivity(revealActivityId1, msg);
             vscode.window.showWarningMessage(
-              `Could not reveal file in tree: ${msg}`
+              unlinked(`Could not reveal file in tree: ${msg}`)
             );
           }
         } else {
           activityService.failActivity(revealActivityId1, 'File not found in tree');
           vscode.window.showWarningMessage(
-            `Could not reveal ${remotePath} — file may have been removed or the directory is not accessible.`
+            unlinked(`Could not reveal ${remotePath} — file may have been removed or the directory is not accessible.`)
           );
         }
 
@@ -1566,7 +1566,7 @@ export function activate(context: vscode.ExtensionContext): void {
         );
       } catch (error) {
         logResult('reconnectOrphanedFile', false, (error as Error).message);
-        vscode.window.showErrorMessage(`Failed to reconnect: ${(error as Error).message}`);
+        vscode.window.showErrorMessage(unlinked(`Failed to reconnect: ${(error as Error).message}`));
       }
     }),
 
@@ -1622,7 +1622,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.setStatusBarMessage(`$(check) Updated host: ${edit.host.name}`, 3000);
       } catch (error) {
         logResult('editHost', false, (error as Error).message);
-        vscode.window.showErrorMessage(`Failed to change "${savedHost.name}": ${(error as Error).message}`);
+        vscode.window.showErrorMessage(unlinked(`Failed to change "${savedHost.name}": ${(error as Error).message}`));
       }
       hostTreeProvider.refresh();
     }),
@@ -1677,7 +1677,7 @@ export function activate(context: vscode.ExtensionContext): void {
           vscode.window.setStatusBarMessage(`$(check) Removed saved users for: ${item.primaryHost.name}`, 3000);
         } catch (error) {
           logResult('removeHost', false, (error as Error).message);
-          vscode.window.showErrorMessage(`Failed to remove "${item.primaryHost.name}": ${(error as Error).message}`);
+          vscode.window.showErrorMessage(unlinked(`Failed to remove "${item.primaryHost.name}": ${(error as Error).message}`));
         }
         hostTreeProvider.refresh();
       }
@@ -1815,7 +1815,7 @@ export function activate(context: vscode.ExtensionContext): void {
         logResult('goToPath', true, targetPath);
       } catch (error) {
         logResult('goToPath', false, (error as Error).message);
-        vscode.window.showErrorMessage(`Cannot access path: ${(error as Error).message}`);
+        vscode.window.showErrorMessage(unlinked(`Cannot access path: ${(error as Error).message}`));
       }
     }),
 
@@ -1852,7 +1852,7 @@ export function activate(context: vscode.ExtensionContext): void {
         // Switch current path to / and refresh
         fileTreeProvider.setCurrentPath(connection.id, '/');
       } catch (error) {
-        vscode.window.showErrorMessage(`Failed to load tree from root: ${(error as Error).message}`);
+        vscode.window.showErrorMessage(unlinked(`Failed to load tree from root: ${(error as Error).message}`));
       }
     }),
 
@@ -2054,7 +2054,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (!sourceConnections.has(entry.connectionId)) {
           const conn = connectionManager.getConnection(entry.connectionId);
           if (!conn) {
-            vscode.window.showErrorMessage(`Source connection no longer active for ${entry.name}`);
+            vscode.window.showErrorMessage(unlinked(`Source connection no longer active for ${entry.name}`));
             return;
           }
           sourceConnections.set(entry.connectionId, conn);
@@ -2066,7 +2066,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await withDestinationNames(destConnection, destFolder, (existingNames) => vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: `${clipboard.operation === 'cut' ? 'Moving' : 'Copying'} to ${destConnection.host.name}:${destFolder}`,
+          title: unlinked(`${clipboard.operation === 'cut' ? 'Moving' : 'Copying'} to ${destConnection.host.name}:${destFolder}`),
           cancellable: true,
         },
         async (progress, token) => {
@@ -2090,7 +2090,7 @@ export function activate(context: vscode.ExtensionContext): void {
             existingNames.add(destName);
             const destPath = destFolder.endsWith('/') ? `${destFolder}${destName}` : `${destFolder}/${destName}`;
 
-            progress.report({ message: `${doneCount + 1}/${items.length}: ${entry.name}` });
+            progress.report({ message: unlinked(`${doneCount + 1}/${items.length}: ${entry.name}`) });
 
             try {
               if (clipboard.operation === 'copy') {
@@ -2110,7 +2110,7 @@ export function activate(context: vscode.ExtensionContext): void {
                       return true;
                     } catch (delErr) {
                       vscode.window.showWarningMessage(
-                        `Copied ${entry.name} to destination, but failed to remove source: ${(delErr as Error).message}`
+                        unlinked(`Copied ${entry.name} to destination, but failed to remove source: ${(delErr as Error).message}`)
                       );
                       return false;
                     }
@@ -2122,7 +2122,7 @@ export function activate(context: vscode.ExtensionContext): void {
               logResult('pasteRemoteItem', true, `${entry.name} → ${destPath}`);
             } catch (err) {
               logResult('pasteRemoteItem', false, `${entry.name}: ${(err as Error).message}`);
-              vscode.window.showErrorMessage(`Failed to paste ${entry.name}: ${(err as Error).message}`);
+              vscode.window.showErrorMessage(unlinked(`Failed to paste ${entry.name}: ${(err as Error).message}`));
             }
           }
 
@@ -2382,7 +2382,7 @@ export function activate(context: vscode.ExtensionContext): void {
         logResult('showProperties', true, item.file.name);
       } catch (e) {
         const msg = (e as Error).message;
-        vscode.window.showErrorMessage(`Failed to read properties: ${msg}`);
+        vscode.window.showErrorMessage(unlinked(`Failed to read properties: ${msg}`));
         logResult('showProperties', false, msg);
       }
     }),
@@ -2653,7 +2653,7 @@ export function activate(context: vscode.ExtensionContext): void {
             stack: (err as Error).stack?.slice(0, 1000),
             totalMs: Date.now() - cbT0,
           });
-          vscode.window.showErrorMessage(`SSH Lite: failed to open ${remotePath} — ${(err as Error).message}`);
+          vscode.window.showErrorMessage(unlinked(`SSH Lite: failed to open ${remotePath} — ${(err as Error).message}`));
         }
       });
 
@@ -2763,7 +2763,7 @@ export function activate(context: vscode.ExtensionContext): void {
             stack: (err as Error).stack?.slice(0, 1000),
             totalMs: Date.now() - cbT0,
           });
-          vscode.window.showErrorMessage(`SSH Lite: failed to open ${remotePath} — ${(err as Error).message}`);
+          vscode.window.showErrorMessage(unlinked(`SSH Lite: failed to open ${remotePath} — ${(err as Error).message}`));
         }
       });
 
@@ -2880,7 +2880,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: `Indexing "${displayName}" for fast filename search…`, cancellable: true },
+        { location: vscode.ProgressLocation.Notification, title: unlinked(`Indexing "${displayName}" for fast filename search…`), cancellable: true },
         async (_progress, token) => {
           const ac = new AbortController();
           token.onCancellationRequested(() => ac.abort());
@@ -2891,7 +2891,7 @@ export function activate(context: vscode.ExtensionContext): void {
                 return; // user cancelled — no message
               } else if (result.refused === 'too-large') {
                 vscode.window.showWarningMessage(
-                  `"${displayName}" has more than ${result.limit.toLocaleString()} entries — not indexed (a partial index would silently miss files). Index a smaller folder, or raise sshLite.filenameIndexMaxEntries.`,
+                  unlinked(`"${displayName}" has more than ${result.limit.toLocaleString()} entries — not indexed (a partial index would silently miss files). Index a smaller folder, or raise sshLite.filenameIndexMaxEntries.`),
                 );
               } else {
                 vscode.window.showWarningMessage('Filename index storage is unavailable.');
@@ -2899,10 +2899,10 @@ export function activate(context: vscode.ExtensionContext): void {
               return;
             }
             vscode.window.showInformationMessage(
-              `Indexed ${result.count.toLocaleString()} entries in "${displayName}". To use it, turn on ⚡ in the filename search. It is a snapshot, so rebuild it after large changes.`,
+              unlinked(`Indexed ${result.count.toLocaleString()} entries in "${displayName}". To use it, turn on ⚡ in the filename search. It is a snapshot, so rebuild it after large changes.`),
             );
           } catch (err) {
-            vscode.window.showErrorMessage(`Indexing failed: ${(err as Error).message}`);
+            vscode.window.showErrorMessage(unlinked(`Indexing failed: ${(err as Error).message}`));
           }
         },
       );
@@ -2959,7 +2959,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
         if (result?.hitLimit) {
           const action = await vscode.window.showWarningMessage(
-            `Found ${result.count} ${modeLabel || 'files'} matching "${filterResult.pattern}" — limit of ${result.limit} reached. Results may be incomplete.`,
+            unlinked(`Found ${result.count} ${modeLabel || 'files'} matching "${filterResult.pattern}" — limit of ${result.limit} reached. Results may be incomplete.`),
             'Increase Limit',
             'OK'
           );
@@ -3030,13 +3030,13 @@ export function activate(context: vscode.ExtensionContext): void {
           const msg = err instanceof Error ? err.message : String(err);
           activityService.failActivity(revealActivityId2, msg);
           vscode.window.showWarningMessage(
-            `Could not reveal ${result.path} in tree: ${msg}`
+            unlinked(`Could not reveal ${result.path} in tree: ${msg}`)
           );
         }
       } else {
         activityService.failActivity(revealActivityId2, 'File not found in tree');
         vscode.window.showWarningMessage(
-          `Could not reveal ${result.path} — file may have been removed or the directory is not accessible.`
+          unlinked(`Could not reveal ${result.path} — file may have been removed or the directory is not accessible.`)
         );
       }
     }),
@@ -3140,13 +3140,13 @@ export function activate(context: vscode.ExtensionContext): void {
           const msg = err instanceof Error ? err.message : String(err);
           activityService.failActivity(revealActivityId3, msg);
           vscode.window.showWarningMessage(
-            `Could not reveal ${mapping.remotePath} in tree: ${msg}`
+            unlinked(`Could not reveal ${mapping.remotePath} in tree: ${msg}`)
           );
         }
       } else {
         activityService.failActivity(revealActivityId3, 'File not found in tree');
         vscode.window.showWarningMessage(
-          `Could not reveal ${mapping.remotePath} — file may have been removed or the directory is not accessible.`
+          unlinked(`Could not reveal ${mapping.remotePath} — file may have been removed or the directory is not accessible.`)
         );
       }
     }),
@@ -3344,10 +3344,10 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('sshLite.exportAuditLog', async () => {
       try {
         const exportPath = await auditService.exportLogs();
-        vscode.window.showInformationMessage(`Audit log exported to ${exportPath}`);
+        vscode.window.showInformationMessage(unlinked(`Audit log exported to ${exportPath}`));
       } catch (error) {
         if ((error as Error).message !== 'No export path selected') {
-          vscode.window.showErrorMessage(`Failed to export audit log: ${(error as Error).message}`);
+          vscode.window.showErrorMessage(unlinked(`Failed to export audit log: ${(error as Error).message}`));
         }
       }
     }),
@@ -3363,7 +3363,7 @@ export function activate(context: vscode.ExtensionContext): void {
         try {
           auditService.clearLogs();
         } catch (error) {
-          vscode.window.showErrorMessage(`Failed to clear the audit log: ${(error as Error).message}`);
+          vscode.window.showErrorMessage(unlinked(`Failed to clear the audit log: ${(error as Error).message}`));
           return;
         }
         vscode.window.setStatusBarMessage('$(check) Audit log cleared', 3000);
@@ -3461,7 +3461,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       const confirm = await vscode.window.showWarningMessage(
-        `Clear all saved passwords for ${item.primaryHost.name}? Users, key files and pinned folders stay.`,
+        unlinked(`Clear all saved passwords for ${item.primaryHost.name}? Users, key files and pinned folders stay.`),
         'Clear All'
       );
 
@@ -3501,7 +3501,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // Check if this username already exists for this server
       const existingHost = serverItem.hosts.find(h => h.username === username);
       if (existingHost) {
-        vscode.window.showWarningMessage(`User "${username}" already exists for this server`);
+        vscode.window.showWarningMessage(unlinked(`User "${username}" already exists for this server`));
         return;
       }
 
@@ -3572,7 +3572,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.setStatusBarMessage(`$(check) User "${username}" added`, 3000);
       } catch (error) {
         log(`addCredential: Error - ${(error as Error).message}`);
-        vscode.window.showErrorMessage(`Failed to add user: ${(error as Error).message}`);
+        vscode.window.showErrorMessage(unlinked(`Failed to add user: ${(error as Error).message}`));
       }
     }),
 
@@ -3611,7 +3611,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.setStatusBarMessage(`$(check) ${isKey ? 'Passphrase' : 'Password'} saved for ${hostConfig.username}`, 3000);
       } catch (error) {
         log(`savePassword: Error - ${(error as Error).message}`);
-        vscode.window.showErrorMessage(`Failed to save password: ${(error as Error).message}`);
+        vscode.window.showErrorMessage(unlinked(`Failed to save password: ${(error as Error).message}`));
       }
     }),
 
@@ -3633,7 +3633,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!hostConfig.host || !hostConfig.username) {
         const missing = [!hostConfig.host && 'hostname', !hostConfig.username && 'username'].filter(Boolean).join(', ');
         log(`connectWithCredential: Invalid host config - missing ${missing}`);
-        vscode.window.showErrorMessage(`Invalid host configuration: missing ${missing}. Please remove and re-add this host.`);
+        vscode.window.showErrorMessage(unlinked(`Invalid host configuration: missing ${missing}. Please remove and re-add this host.`));
         return;
       }
 
@@ -3647,7 +3647,7 @@ export function activate(context: vscode.ExtensionContext): void {
           const expanded = expandPath(hostConfig.privateKeyPath);
           if (!fs.existsSync(expanded)) {
             vscode.window.showErrorMessage(
-              `Private key not found: ${hostConfig.privateKeyPath}. Update the host's Identity File or remove it to use password auth.`
+              unlinked(`Private key not found: ${hostConfig.privateKeyPath}. Update the host's Identity File or remove it to use password auth.`)
             );
             return;
           }
@@ -3743,7 +3743,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
-            title: `Connecting to ${hostConfig.name}...`,
+            title: unlinked(`Connecting to ${hostConfig.name}...`),
             cancellable: false,
           },
           async () => {
@@ -3778,7 +3778,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (isAuthError && effectiveCredential?.type === 'password') {
           // Authentication failed - offer to retry with new password
           const action = await vscode.window.showErrorMessage(
-            `Connection failed: ${errMsg}`,
+            unlinked(`Connection failed: ${errMsg}`),
             'Enter New Password',
             'Cancel'
           );
@@ -3802,7 +3802,7 @@ export function activate(context: vscode.ExtensionContext): void {
                 await vscode.window.withProgress(
                   {
                     location: vscode.ProgressLocation.Notification,
-                    title: `Reconnecting to ${hostConfig.name}...`,
+                    title: unlinked(`Reconnecting to ${hostConfig.name}...`),
                     cancellable: false,
                   },
                   async () => {
@@ -3816,7 +3816,7 @@ export function activate(context: vscode.ExtensionContext): void {
                 hostTreeProvider.refresh();
               } catch (retryError) {
                 log(`Retry connection failed: ${(retryError as Error).message}`);
-                vscode.window.showErrorMessage(`Connection failed: ${(retryError as Error).message}. Verify your password.`);
+                vscode.window.showErrorMessage(unlinked(`Connection failed: ${(retryError as Error).message}. Verify your password.`));
               }
             }
           }
@@ -3830,7 +3830,7 @@ export function activate(context: vscode.ExtensionContext): void {
             ? `Incorrect passphrase for private key "${keyLabel}". The passphrase you entered could not decrypt the key.`
             : `Connection failed: ${errMsg}`;
           const action = await vscode.window.showErrorMessage(
-            headline,
+            unlinked(headline),
             'Re-enter Passphrase',
             'Cancel'
           );
@@ -3854,7 +3854,7 @@ export function activate(context: vscode.ExtensionContext): void {
                 await vscode.window.withProgress(
                   {
                     location: vscode.ProgressLocation.Notification,
-                    title: `Reconnecting to ${hostConfig.name}...`,
+                    title: unlinked(`Reconnecting to ${hostConfig.name}...`),
                     cancellable: false,
                   },
                   async () => {
@@ -3870,9 +3870,9 @@ export function activate(context: vscode.ExtensionContext): void {
                 const retryMsg = (retryError as Error).message;
                 log(`Retry connection failed: ${retryMsg}`);
                 vscode.window.showErrorMessage(
-                  isKeyPassphraseError(retryMsg)
+                  unlinked(isKeyPassphraseError(retryMsg)
                     ? `Still an incorrect passphrase for private key "${keyLabel}". Please check it and try connecting again.`
-                    : `Connection failed: ${retryMsg}. Verify the key passphrase.`
+                    : `Connection failed: ${retryMsg}. Verify the key passphrase.`)
                 );
               }
             }
@@ -3887,7 +3887,7 @@ export function activate(context: vscode.ExtensionContext): void {
           } else if (errMsg.includes('ENOTFOUND') || errMsg.includes('getaddrinfo')) {
             suggestion = ' Check the hostname - it may be misspelled or unreachable.';
           }
-          vscode.window.showErrorMessage(`Connection failed: ${errMsg}${suggestion}`);
+          vscode.window.showErrorMessage(unlinked(`Connection failed: ${errMsg}${suggestion}`));
         }
       }
     }),
@@ -3937,7 +3937,7 @@ export function activate(context: vscode.ExtensionContext): void {
         log('deleteCredential: Success');
       } catch (error) {
         log(`deleteCredential: Error - ${(error as Error).message}`);
-        vscode.window.showErrorMessage(`Failed to remove user: ${(error as Error).message}`);
+        vscode.window.showErrorMessage(unlinked(`Failed to remove user: ${(error as Error).message}`));
       }
     }),
 
@@ -4112,7 +4112,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
-            title: `Connecting to ${hostConfig.name}...`,
+            title: unlinked(`Connecting to ${hostConfig.name}...`),
             cancellable: false,
           },
           async () => {
@@ -4140,7 +4140,7 @@ export function activate(context: vscode.ExtensionContext): void {
         } else if (errMsg.includes('ENOTFOUND') || errMsg.includes('getaddrinfo')) {
           suggestion = ' Check the hostname - it may be misspelled or unreachable.';
         }
-        vscode.window.showErrorMessage(`Connection failed: ${errMsg}${suggestion}`);
+        vscode.window.showErrorMessage(unlinked(`Connection failed: ${errMsg}${suggestion}`));
       }
     }),
 
@@ -4151,7 +4151,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       const confirm = await vscode.window.showWarningMessage(
-        `Remove pinned folder "${item.pinnedFolder.name}"?`,
+        unlinked(`Remove pinned folder "${item.pinnedFolder.name}"?`),
         'Remove'
       );
 
@@ -4231,7 +4231,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       const confirm = await vscode.window.showWarningMessage(
-        `Clear all temporary files for ${targets[0].host.name} (${targets.map((c) => c.host.username).join(', ')})?`,
+        unlinked(`Clear all temporary files for ${targets[0].host.name} (${targets.map((c) => c.host.username).join(', ')})?`),
         'Clear'
       );
 
@@ -4267,7 +4267,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const backups = fileService.getBackupHistory(item.connection.id, item.file.path);
 
       if (backups.length === 0) {
-        vscode.window.showInformationMessage(`No backups available for ${item.file.name}. Backups are created when you edit and save files.`);
+        vscode.window.showInformationMessage(unlinked(`No backups available for ${item.file.name}. Backups are created when you edit and save files.`));
         return;
       }
 
@@ -4386,7 +4386,7 @@ export function activate(context: vscode.ExtensionContext): void {
           vscode.window.setStatusBarMessage(`$(check) Cleared ${count} server backup(s)`, 3000);
         } catch (error) {
           vscode.window.showErrorMessage(
-            `Failed to clear the server backups of ${connection.host.username} on ${connection.host.name}: ${(error as Error).message}`
+            unlinked(`Failed to clear the server backups of ${connection.host.username} on ${connection.host.name}: ${(error as Error).message}`)
           );
         }
       }
@@ -4506,8 +4506,8 @@ export function activate(context: vscode.ExtensionContext): void {
   // place to look for activation diagnostics — see SSH Lite Output channel.
   if (_activateFailures.length > 0) {
     vscode.window.showErrorMessage(
-      `SSH Lite: ${_activateFailures.length} init step(s) failed: ${_activateFailures.join(', ')}. ` +
-      `Some features may be unavailable. See Output → SSH Lite for details.`
+      unlinked(`SSH Lite: ${_activateFailures.length} init step(s) failed: ${_activateFailures.join(', ')}. ` +
+      `Some features may be unavailable. See Output → SSH Lite for details.`)
     );
   }
   infoLog('lifecycle', 'activate/complete', {
@@ -4675,7 +4675,7 @@ async function autoReconnectFromOpenFiles(
     : `Remote files from ${hostsToReconnect.length} servers are open (${hostNames}). Reconnect?`;
 
   const action = await vscode.window.showInformationMessage(
-    message,
+    unlinked(message),
     'Reconnect',
     'Reconnect All',
     'Dismiss'
@@ -4699,7 +4699,7 @@ async function autoReconnectFromOpenFiles(
         await vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
-            title: `Reconnecting to ${hostConfig.name}...`,
+            title: unlinked(`Reconnecting to ${hostConfig.name}...`),
             cancellable: false,
           },
           async () => {
@@ -4727,7 +4727,7 @@ async function autoReconnectFromOpenFiles(
           await vscode.window.withProgress(
             {
               location: vscode.ProgressLocation.Notification,
-              title: `Reconnecting to ${hostConfig.name}...`,
+              title: unlinked(`Reconnecting to ${hostConfig.name}...`),
               cancellable: false,
             },
             async () => {
@@ -4743,7 +4743,7 @@ async function autoReconnectFromOpenFiles(
         await vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,
-            title: `Reconnecting to ${hostConfig.name}...`,
+            title: unlinked(`Reconnecting to ${hostConfig.name}...`),
             cancellable: false,
           },
           async () => {
@@ -4755,7 +4755,7 @@ async function autoReconnectFromOpenFiles(
       }
     } catch (error) {
       log(`Auto-reconnect to ${hostConfig.name} failed: ${(error as Error).message}`);
-      vscode.window.showErrorMessage(`Failed to reconnect to ${hostConfig.name}: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to reconnect to ${hostConfig.name}: ${(error as Error).message}`));
     }
   }
 

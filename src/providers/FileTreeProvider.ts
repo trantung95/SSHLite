@@ -590,7 +590,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
    */
   private showSuccess(message: string): void {
     if (message.length > 60) {
-      vscode.window.showInformationMessage(message);
+      vscode.window.showInformationMessage(unlinked(message));
       this.hideLoading();
       return;
     }
@@ -652,7 +652,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
         this.failedLoads.set(loadingKey, (error as Error).message);
         this.loadingItems.delete(loadingKey);
         this._onDidChangeTreeData.fire(element);
-        vscode.window.showErrorMessage(`Failed to list directory: ${(error as Error).message}`);
+        vscode.window.showErrorMessage(unlinked(`Failed to list directory: ${(error as Error).message}`));
       });
   }
 
@@ -2043,7 +2043,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
         sameHost && entry.isDirectory &&
         (destFolder === entry.remotePath || destFolder.startsWith(entry.remotePath + '/'))
       ) {
-        vscode.window.showWarningMessage(`Cannot move "${entry.name}" into itself`);
+        vscode.window.showWarningMessage(unlinked(`Cannot move "${entry.name}" into itself`));
         continue;
       }
       moves.push(entry);
@@ -2060,7 +2060,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       if (!sourceConnections.has(entry.connectionId)) {
         const conn = this.connectionManager.getConnection(entry.connectionId);
         if (!conn) {
-          vscode.window.showErrorMessage(`Source connection no longer active for ${entry.name}`);
+          vscode.window.showErrorMessage(unlinked(`Source connection no longer active for ${entry.name}`));
           return;
         }
         sourceConnections.set(entry.connectionId, conn);
@@ -2078,7 +2078,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
     await withDestinationNames(destConnection, destFolder, (existingNames) => vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `Moving to ${destConnection.host.name}:${destFolder}`,
+        title: unlinked(`Moving to ${destConnection.host.name}:${destFolder}`),
         cancellable: true,
       },
       async (progress, token) => {
@@ -2095,7 +2095,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
           existingNames.add(destName);
           const destPath = destFolder.endsWith('/') ? `${destFolder}${destName}` : `${destFolder}/${destName}`;
 
-          progress.report({ message: `${done + 1}/${moves.length}: ${entry.name}` });
+          progress.report({ message: unlinked(`${done + 1}/${moves.length}: ${entry.name}`) });
 
           try {
             if (sameHost) {
@@ -2110,7 +2110,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
                   return true;
                 } catch (delErr) {
                   vscode.window.showWarningMessage(
-                    `Moved ${entry.name} to destination, but failed to remove the source copy: ${(delErr as Error).message}`
+                    unlinked(`Moved ${entry.name} to destination, but failed to remove the source copy: ${(delErr as Error).message}`)
                   );
                   return false;
                 }
@@ -2121,7 +2121,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
             infoLog('file-tree-dnd', 'drop-move-ok', { name: entry.name, destPath, sameHost });
           } catch (err) {
             infoLog('file-tree-dnd', 'drop-move-fail', { name: entry.name, error: (err as Error).message });
-            vscode.window.showErrorMessage(`Failed to move ${entry.name}: ${(err as Error).message}`);
+            vscode.window.showErrorMessage(unlinked(`Failed to move ${entry.name}: ${(err as Error).message}`));
           }
         }
 
@@ -2732,7 +2732,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       return { hitLimit, count: results.length, limit: maxResults };
     } catch (error) {
       activityService.failActivity(activityId, (error as Error).message);
-      vscode.window.showErrorMessage(`Failed to search: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to search: ${(error as Error).message}`));
       this.hideLoading();
       return undefined;
     }

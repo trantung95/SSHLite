@@ -1,8 +1,5 @@
 # SSH Lite -- Planned / TODO
 
-## Noticed, not fixed yet (found 2026-12-29 while building the roadmap features)
-1. Older notifications (about 50 calls in `src/services/FileService.ts` and `src/extension.ts`, all from before the roadmap features) show names and errors from the server without `unlinked()`. A file named `[text](command:...)` can become a link there that runs a VS Code command when it is clicked.
-
 ## Ideas, only when users ask
 Docker containers (list, logs, shell), access for AI agents through MCP (Model Context Protocol), a translated interface. Decided against: folder synchronisation in both directions (lost data), dashboards that refresh by themselves, anything installed on the server.
 

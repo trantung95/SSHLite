@@ -183,7 +183,7 @@ async function exportConnections(ctx: ConnectionSyncContext): Promise<void> {
 
   infoLog('connection-sync', 'export-done', { hosts: payload.hosts.length, uri: target.toString() });
   vscode.window.showInformationMessage(
-    `SSH Lite: exported ${payload.hosts.length} connection(s) to ${target.fsPath}.${proxyCommandNote(payload.hosts)}`
+    unlinked(`SSH Lite: exported ${payload.hosts.length} connection(s) to ${target.fsPath}.${proxyCommandNote(payload.hosts)}`)
   );
 }
 
@@ -334,7 +334,7 @@ async function applyImportFlow(
     reviewed: needsReview,
   });
   vscode.window.showInformationMessage(
-    `SSH Lite: imported connections (${result.hosts.added} added, ${result.hosts.updated} updated).`
+    unlinked(`SSH Lite: imported connections (${result.hosts.added} added, ${result.hosts.updated} updated).`)
   );
   return true;
 }
@@ -423,7 +423,7 @@ async function syncPushToDrive(ctx: ConnectionSyncContext): Promise<void> {
   );
   infoLog('connection-sync', 'push-drive-done', { hosts: payload.hosts.length });
   vscode.window.showInformationMessage(
-    `SSH Lite: pushed ${payload.hosts.length} connection(s) to Google Drive.${proxyCommandNote(payload.hosts)}`
+    unlinked(`SSH Lite: pushed ${payload.hosts.length} connection(s) to Google Drive.${proxyCommandNote(payload.hosts)}`)
   );
 }
 
@@ -452,7 +452,7 @@ async function syncPullFromDrive(): Promise<void> {
     payload = portability.parseAndValidate(json);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    vscode.window.showErrorMessage(`SSH Lite Drive sync failed: ${message}`);
+    vscode.window.showErrorMessage(unlinked(`SSH Lite Drive sync failed: ${message}`));
     return;
   }
   const driveFile = vscode.workspace
@@ -473,7 +473,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'export-error', { message });
-        vscode.window.showErrorMessage(`SSH Lite export failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`SSH Lite export failed: ${message}`));
       }
     }),
     vscode.commands.registerCommand('sshLite.importConnections', async () => {
@@ -491,7 +491,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'connect-drive-error', { message });
-        vscode.window.showErrorMessage(`Google Drive connect failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`Google Drive connect failed: ${message}`));
       }
     }),
     vscode.commands.registerCommand('sshLite.disconnectGoogleDrive', async () => {
@@ -500,7 +500,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'disconnect-drive-error', { message });
-        vscode.window.showErrorMessage(`Google Drive disconnect failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`Google Drive disconnect failed: ${message}`));
       }
     }),
     vscode.commands.registerCommand('sshLite.syncPushToDrive', async () => {
@@ -509,7 +509,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'push-drive-error', { message });
-        vscode.window.showErrorMessage(`Google Drive sync (push) failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`Google Drive sync (push) failed: ${message}`));
       }
     }),
     vscode.commands.registerCommand('sshLite.syncPullFromDrive', async () => {
@@ -518,7 +518,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'pull-drive-error', { message });
-        vscode.window.showErrorMessage(`Google Drive sync (pull) failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`Google Drive sync (pull) failed: ${message}`));
       }
     }),
   ];

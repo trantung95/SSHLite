@@ -7,6 +7,7 @@ import { directionOf, ForwardRule, forwardLabel, listenPort, ruleKey } from '../
 import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { assertCapability, hasCapability } from '../utils/capabilityGuard';
 import { formatErrorMessage, portForwardStepTitle, validatePort } from '../ui/nativeFeedback';
+import { unlinked } from '../utils/notificationText';
 
 /**
  * Saved port forward rules indexed by hostId
@@ -555,8 +556,8 @@ export class PortForwardService {
           recovery
         );
         const action = retrySafe
-          ? await vscode.window.showErrorMessage(message, 'Retry')
-          : await vscode.window.showErrorMessage(message);
+          ? await vscode.window.showErrorMessage(unlinked(message), 'Retry')
+          : await vscode.window.showErrorMessage(unlinked(message));
         infoLog('port-forward', 'create-retry-decision', {
           connectionId: connection.id,
           offered: retrySafe,
@@ -566,7 +567,7 @@ export class PortForwardService {
           await this.promptForwardPort();
         }
       } else {
-        vscode.window.showErrorMessage(`Failed to create port forward: ${e.message}`);
+        vscode.window.showErrorMessage(unlinked(`Failed to create port forward: ${e.message}`));
       }
     }
   }
@@ -604,7 +605,7 @@ export class PortForwardService {
     } catch (error) {
       const e = error as Error;
       infoLog('port-forward', 'stop/failed', { connectionId: forward.connectionId, localPort: forward.localPort, errorName: e.name, errorMessage: e.message });
-      vscode.window.showErrorMessage(`Failed to stop port forward: ${e.message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to stop port forward: ${e.message}`));
     }
   }
 

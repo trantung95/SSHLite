@@ -12,6 +12,7 @@ import { registerSnippetCommands } from './snippetCommands';
 import { registerBatchAndScriptCommands } from './batchAndScriptCommands';
 import { registerKeyCommands } from './keyCommands';
 import { registerDiffCommand } from './diffCommand';
+import { unlinked } from '../utils/notificationText';
 
 export type Logger = (event: string, detail?: string) => void;
 
@@ -93,7 +94,7 @@ async function askForConnection(prompt: string, preselect?: unknown): Promise<SS
     // Never fall back to another server: the user clicked this one.
     const name = rowName(preselect);
     infoLog('ssh-tools', 'row-not-connected', { name });
-    vscode.window.showInformationMessage(`There is no active SSH connection to ${name}. Connect to it first, then try again.`);
+    vscode.window.showInformationMessage(unlinked(`There is no active SSH connection to ${name}. Connect to it first, then try again.`));
     return undefined;
   }
   const conns = resolved ?? getConnectedConnections();

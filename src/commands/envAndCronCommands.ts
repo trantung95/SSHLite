@@ -3,6 +3,7 @@ import { SSHConnection } from '../connection/SSHConnection';
 import { ENV_SCHEME, CRON_SCHEME, NO_CRONTAB_ON_WINDOWS, buildUri } from '../providers/VirtualDocProviders';
 import { ToolsContext, pickConnection } from './sshToolsCommands';
 import { isWindowsServer } from '../utils/windowsServer';
+import { unlinked } from '../utils/notificationText';
 
 /** Save the tab like Ctrl+S does; the crontab provider installs it and VS Code shows a failure. */
 async function saveCrontabDocument(document: vscode.TextDocument): Promise<void> {
@@ -50,7 +51,7 @@ export function registerEnvAndCronCommands(ctx: ToolsContext): vscode.Disposable
         current = await cronProvider.load(uri);
       } catch (err) {
         logResult('editRemoteCron', false, (err as Error).message);
-        vscode.window.showErrorMessage((err as Error).message);
+        vscode.window.showErrorMessage(unlinked((err as Error).message));
         return;
       }
     }
@@ -58,7 +59,7 @@ export function registerEnvAndCronCommands(ctx: ToolsContext): vscode.Disposable
     await vscode.window.showTextDocument(doc, { preview: false });
     const opened = unsaved ? 'This crontab has unsaved changes.' : current ? 'Crontab opened.' : 'This account has no crontab yet.';
     const choice = await vscode.window.showInformationMessage(
-      opened + ' Edit it and save it like any file, or use "Save Remote Crontab", to apply it on ' + connection.host.name + '.',
+      unlinked(opened + ' Edit it and save it like any file, or use "Save Remote Crontab", to apply it on ' + connection.host.name + '.'),
       'Save Remote Crontab'
     );
     if (choice === 'Save Remote Crontab') {

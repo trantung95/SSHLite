@@ -313,8 +313,8 @@ async function review(program: string, source: string, findings: Findings): Prom
   await vscode.commands.executeCommand('sshLite.refreshHosts');
   infoLog('program-import', 'done', { program, added: result.hosts.added, updated: result.hosts.updated });
   vscode.window.showInformationMessage(
-    `SSH Lite: imported ${count(hosts.length, 'connection')} from ${program} ` +
-      `(${result.hosts.added} added, ${result.hosts.updated} updated). Passwords were not imported.`
+    unlinked(`SSH Lite: imported ${count(hosts.length, 'connection')} from ${program} ` +
+      `(${result.hosts.added} added, ${result.hosts.updated} updated). Passwords were not imported.`)
   );
 }
 

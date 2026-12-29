@@ -407,9 +407,9 @@ export class UploadService {
         }
       });
     } else if (lost) {
-      void vscode.window.showErrorMessage(summary);
+      void vscode.window.showErrorMessage(unlinked(summary));
     } else if (result.cancelled || result.skipped > 0 || result.uploaded > 1) {
-      void vscode.window.showInformationMessage(summary);
+      void vscode.window.showInformationMessage(unlinked(summary));
     } else {
       vscode.window.setStatusBarMessage(`$(check) ${summary}`, 5000);
     }

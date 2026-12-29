@@ -6,6 +6,7 @@ import { ClientChannel } from 'ssh2';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { quoteForAnyShell } from '../utils/remoteShell';
 import { quoteForPowerShell, toWindowsPath } from '../utils/windowsServer';
+import { unlinked } from '../utils/notificationText';
 
 /**
  * The same for a Windows server, where the shell can be cmd.exe, PowerShell or a bash. pushd in
@@ -206,7 +207,7 @@ export class TerminalService {
         errorName: e.name,
         errorMessage: e.message,
       });
-      vscode.window.showErrorMessage(`Failed to create terminal: ${e.message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to create terminal: ${e.message}`));
       throw error;
     }
   }

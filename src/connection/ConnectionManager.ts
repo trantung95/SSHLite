@@ -8,6 +8,7 @@ import { SavedCredential, CredentialService } from '../services/CredentialServic
 import { ActivityService } from '../services/ActivityService';
 import { infoLog, diagLog } from '../utils/diagnosticLog';
 import { buildHostId } from '../utils/hostId';
+import { unlinked } from '../utils/notificationText';
 
 /**
  * Bridge for the public ConnectionManager API.
@@ -393,7 +394,7 @@ export class ConnectionManager {
       this._activeReconnectAttempts.delete(connectionId);
       this.stopReconnect(connectionId);
       vscode.window.showWarningMessage(
-        `Failed to reconnect to ${info.host.name} after ${this.MAX_RECONNECT_ATTEMPTS} attempts.`
+        unlinked(`Failed to reconnect to ${info.host.name} after ${this.MAX_RECONNECT_ATTEMPTS} attempts.`)
       );
       return;
     }
@@ -462,7 +463,7 @@ export class ConnectionManager {
         this._activeReconnectAttempts.delete(connectionId);
         this.stopReconnect(connectionId);
         void vscode.window.showWarningMessage(
-          `Stopped reconnecting to ${info.host.name}: the login question was closed without an answer.`
+          unlinked(`Stopped reconnecting to ${info.host.name}: the login question was closed without an answer.`)
         );
         return;
       }
@@ -513,7 +514,7 @@ export class ConnectionManager {
           : isAuthError
           ? 'Authentication failed. Please reconnect manually with correct credentials.'
           : `Host not found (${info.host.host}). Please check the hostname and try again.`;
-        vscode.window.showErrorMessage(`Cannot reconnect to ${info.host.name}: ${reason}`);
+        vscode.window.showErrorMessage(unlinked(`Cannot reconnect to ${info.host.name}: ${reason}`));
         return;
       }
 

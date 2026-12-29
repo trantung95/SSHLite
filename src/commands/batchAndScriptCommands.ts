@@ -6,6 +6,7 @@ import { ToolsContext, pickConnection, pickMultiConnection } from './sshToolsCom
 import { infoLog, diagLog } from '../utils/diagnosticLog';
 import { outputAfterMarker, quoteForAnyShell, runWithPrivateFile } from '../utils/remoteShell';
 import { fromWindowsPath, isWindowsServer, powerShellCommand, runPowerShell, withoutProgress } from '../utils/windowsServer';
+import { unlinked } from '../utils/notificationText';
 
 const NO_INTERPRETER = 'SSHLITE_NO_INTERPRETER';
 
@@ -163,7 +164,7 @@ const hostCount = (count: number): string => count + (count === 1 ? ' host' : ' 
 /** Wait for the hosts, with a Cancel button that stops the waiting. */
 function untilCancelled(command: string, done: Promise<unknown>): Thenable<unknown> {
   return vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: 'Running "' + command + '"', cancellable: true },
+    { location: vscode.ProgressLocation.Notification, title: unlinked('Running "' + command + '"'), cancellable: true },
     (_progress, token) =>
       Promise.race([done, new Promise<void>((stop) => token.onCancellationRequested(() => stop()))])
   );
@@ -254,7 +255,7 @@ export function registerBatchAndScriptCommands(ctx: ToolsContext): vscode.Dispos
     if (!picks || picks.length === 0) { return; }
     const localPath = picks[0].fsPath;
     if (!fs.existsSync(localPath)) {
-      vscode.window.showErrorMessage('File not found: ' + localPath);
+      vscode.window.showErrorMessage(unlinked('File not found: ' + localPath));
       return;
     }
     const ext = path.extname(localPath) || '.sh';
@@ -289,13 +290,13 @@ export function registerBatchAndScriptCommands(ctx: ToolsContext): vscode.Dispos
         const detail = res.stderr.trim().split('\n')[0];
         outputChannel.appendLine('[exit code ' + res.code + ']');
         logResult('runLocalScriptRemote', false, 'exit code ' + res.code);
-        vscode.window.showErrorMessage('Script run failed (exit code ' + res.code + ')' + (detail ? ': ' + detail : ''));
+        vscode.window.showErrorMessage(unlinked('Script run failed (exit code ' + res.code + ')' + (detail ? ': ' + detail : '')));
       } else {
         logResult('runLocalScriptRemote', true, path.basename(localPath));
       }
     } catch (err) {
       logResult('runLocalScriptRemote', false, (err as Error).message);
-      vscode.window.showErrorMessage('Script run failed: ' + (err as Error).message);
+      vscode.window.showErrorMessage(unlinked('Script run failed: ' + (err as Error).message));
     }
   }));
 
