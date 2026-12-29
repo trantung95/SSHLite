@@ -87,3 +87,14 @@ it('leaves out messages that say nothing about the files', () => {
     'tar: a: Cannot open: Permission denied', 'tar: a: Cannot open: Permission denied', '',
   ].join('\n'))).toEqual(['tar: a: Cannot open: Permission denied']);
 });
+
+it('names and messages of the server make no links', async () => {
+  const name = '[Fix](command:x)';
+  result = { code: 0, stdout: 'SSHLITE_JOB_DONE\n', stderr: `tar: ${name}\n` };
+  await extractHere(row(`/srv/${name}.tar`));
+  await extractHere(row(`/srv/${name}`));
+  await compress([row(`/srv/${name}`)]);
+  const shown = [...window.showWarningMessage.mock.calls.map(([text]: [string]) => text), ...window.withProgress.mock.calls.map(([o]: any[]) => o.title)];
+  expect(shown.filter((text) => text.includes('[Fix] (command:x)'))).toHaveLength(5);
+  expect(shown.join('\n')).not.toContain('](');
+});

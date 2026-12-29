@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import type { Client, ClientChannel, TcpConnectionDetails } from 'ssh2';
 import { ConnectionError, SFTPError } from '../types';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 import { pipeTunnel } from './tunnelPipe';
 
 /** Asked for, so that only the server's own programs reach the port; `GatewayPorts yes` overrides it. */
@@ -104,9 +105,9 @@ export class ReverseForwards {
     infoLog('port-forward', 'reverse/stopped', { connectionId: this.connectionId, serverPort, confirmed });
     // A lost connection closes the port as well, so there is nothing to report then
     if (!confirmed && !this.closed) {
-      void Promise.resolve(vscode.window.showWarningMessage(
+      void Promise.resolve(vscode.window.showWarningMessage(unlinked(
         `${this.hostName} did not confirm that port ${serverPort} is closed. It may stay open there until you disconnect.`
-      )).catch(() => undefined);
+      ))).catch(() => undefined);
     }
   }
 
@@ -159,11 +160,11 @@ export class ReverseForwards {
     });
     if (entry.warned) return; // once per forward, not once per connection
     entry.warned = true;
-    void Promise.resolve(vscode.window.showWarningMessage(
+    void Promise.resolve(vscode.window.showWarningMessage(unlinked(
       `Reverse port forward ${this.hostName}:${serverPort}: nothing answers at ${entry.targetHost}:${entry.targetPort} ` +
         // several addresses that all fail come as one error without a message
         `on this computer (${error.message || (error as NodeJS.ErrnoException).code}).`
-    )).catch(() => undefined);
+    ))).catch(() => undefined);
   }
 }
 

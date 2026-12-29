@@ -95,3 +95,8 @@ it('says where to drop when the target is empty space', async () => {
   expect(uploaded).toEqual({});
   expect(window.showInformationMessage).toHaveBeenCalledWith('Drop onto a folder or a server to upload.');
 });
+
+it('a dropped name makes no link in the message', async () => {
+  await provider.handleDrop(row('www', true), transfer('https://example.com/[Fix](command:x)'), {} as any);
+  expect(window.showWarningMessage).toHaveBeenCalledWith('Only files and folders on this computer can be uploaded. Left out: [Fix] (command:x)');
+});

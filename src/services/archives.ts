@@ -7,6 +7,7 @@ import type { IRemoteFile } from '../types';
 import { archiveOf } from '../utils/archiveName';
 import { ensureCapability } from '../utils/capabilityGuard';
 import { infoLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 import { shCommand } from '../utils/remoteShell';
 import { isWindowsServer } from '../utils/windowsServer';
 import { runServerJob, type JobResult } from './serverJob';
@@ -113,7 +114,7 @@ function isPossible(connection: SSHConnection, what: string): boolean {
 }
 
 const withCancel = <T>(title: string, run: (token: vscode.CancellationToken) => Promise<T>): Thenable<T> =>
-  vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_progress, token) => run(token));
+  vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: unlinked(title), cancellable: true }, (_progress, token) => run(token));
 
 async function askFormat(connection: SSHConnection): Promise<{ format: Format; hint: string } | undefined> {
   const found = await connection.exec(shCommand('for p in tar zip; do command -v "$p" >/dev/null 2>&1 && echo "has-$p"; done; true'));
@@ -176,7 +177,7 @@ export async function compress(targets: readonly ArchiveTarget[]): Promise<strin
   if (!result.done) { throw new Error(reasonOf(connection, result, folder)); }
   const notes = notesOf(result.stderr);
   if (notes.length > 0) {
-    void vscode.window.showWarningMessage(`"${name}" was made. The server reported: ${notes.slice(0, 3).join('; ')}${notes.length > 3 ? ` and ${notes.length - 3} more messages` : ''}`);
+    void vscode.window.showWarningMessage(unlinked(`"${name}" was made. The server reported: ${notes.slice(0, 3).join('; ')}${notes.length > 3 ? ` and ${notes.length - 3} more messages` : ''}`));
   } else {
     vscode.window.setStatusBarMessage(`$(check) Compressed to "${name}"`, 5000);
   }
@@ -188,7 +189,7 @@ export async function extractHere({ connection, file }: ArchiveTarget): Promise<
   if (!isPossible(connection, 'Extracting')) { return undefined; }
   const archive = file.isDirectory ? undefined : archiveOf(file.name);
   if (!archive) {
-    void vscode.window.showWarningMessage(`"${file.name}" is not an archive that can be extracted. Known are .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .zip and .gz.`);
+    void vscode.window.showWarningMessage(unlinked(`"${file.name}" is not an archive that can be extracted. Known are .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .zip and .gz.`));
     return undefined;
   }
   const folder = path.posix.dirname(file.path);
@@ -204,7 +205,7 @@ export async function extractHere({ connection, file }: ArchiveTarget): Promise<
   const name = number > 1 ? `${archive.base} (${number})` : archive.base;
   const notes = notesOf(result.stderr);
   if (notes.length > 0) {
-    void vscode.window.showWarningMessage(`Extracted to "${name}". The server reported: ${notes.slice(0, 3).join('; ')}${notes.length > 3 ? ` and ${notes.length - 3} more messages` : ''}`);
+    void vscode.window.showWarningMessage(unlinked(`Extracted to "${name}". The server reported: ${notes.slice(0, 3).join('; ')}${notes.length > 3 ? ` and ${notes.length - 3} more messages` : ''}`));
   } else {
     vscode.window.setStatusBarMessage(`$(check) Extracted to "${name}"`, 5000);
   }

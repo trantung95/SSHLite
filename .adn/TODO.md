@@ -6,6 +6,7 @@
 3. `~/.ssh-lite/audit.json` is rewritten as a whole at every entry. It was 60 MB on one computer.
 4. `src/extension.ts`: the two-minute timer around `stopAutoReconnect` is not cleared when the extension is deactivated.
 5. An upload that is cut by a jump host that dies without a word fails only after about 60 seconds.
+6. Older notifications (about 50 calls in `src/services/FileService.ts` and `src/extension.ts`, all from before the roadmap features) show names and errors from the server without `unlinked()`. A file named `[text](command:...)` can become a link there that runs a VS Code command when it is clicked.
 
 ## Ideas, only when users ask
 Docker containers (list, logs, shell), access for AI agents through MCP (Model Context Protocol), a translated interface. Decided against: folder synchronisation in both directions (lost data), dashboards that refresh by themselves, anything installed on the server.

@@ -53,3 +53,9 @@ it('a failure is shown, and the next archive is still extracted', async () => {
   expect(window.showErrorMessage).toHaveBeenCalledWith('Could not extract: a.tar: tar: broken');
   expect(refreshed).toEqual(['/etc']);
 });
+
+it('text of the server makes no link in the message', async () => {
+  server.execWithExitCode = async () => ({ code: 1, stdout: '', stderr: 'tar: [Fix](command:x)' });
+  await commands.get('sshLite.extractHere')!(row('/srv/a.tar'));
+  expect(window.showErrorMessage).toHaveBeenCalledWith('Could not extract: a.tar: tar: [Fix] (command:x)');
+});

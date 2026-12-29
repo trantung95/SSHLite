@@ -7,6 +7,7 @@ import { changePermissions } from '../services/changePermissions';
 import { followLog } from '../services/followLog';
 import type { IRemoteFile } from '../types';
 import { infoLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 import { resolveTreeSelection } from '../utils/treeSelection';
 
 export interface FileActionDeps {
@@ -29,7 +30,7 @@ async function attempt(what: string, run: () => Promise<void>): Promise<void> {
   } catch (error) {
     const message = (error as Error).message;
     infoLog('file-actions', 'failed', { what, error: message });
-    void vscode.window.showErrorMessage(`Could not ${what}: ${message}`);
+    void vscode.window.showErrorMessage(unlinked(`Could not ${what}: ${message}`));
   }
 }
 

@@ -12,6 +12,7 @@ import { readDroppedItems, UPLOAD_MIME_TYPES } from '../services/droppedItems';
 import { PriorityQueueService, PreloadPriority } from '../services/PriorityQueueService';
 import { ActivityService } from '../services/ActivityService';
 import { infoLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 import { archiveOf } from '../utils/archiveName';
 import { withDestinationNames, withoutNested } from '../utils/destinationNames';
 
@@ -1953,9 +1954,9 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       const { items, refused } = await readDroppedItems(dataTransfer);
       infoLog('file-tree-dnd', 'drop-upload', { items: items.length, refused: refused.length });
       if (refused.length > 0) {
-        void vscode.window.showWarningMessage(
+        void vscode.window.showWarningMessage(unlinked(
           `Only files and folders on this computer can be uploaded. Left out: ${refused.slice(0, 5).join(', ')}${refused.length > 5 ? ` and ${refused.length - 5} more` : ''}`
-        );
+        ));
       }
       if (items.length === 0) {
         return;
@@ -1969,7 +1970,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       changed.forEach((folder) => this.refreshFolder(dest.connection.id, folder));
     } catch (error) {
       infoLog('file-tree-dnd', 'drop-upload-failed', { error: (error as Error).message });
-      vscode.window.showErrorMessage(`Upload failed: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Upload failed: ${(error as Error).message}`));
     }
   }
 

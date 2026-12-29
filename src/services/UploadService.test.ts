@@ -221,6 +221,21 @@ describe('when something exists already', () => {
 });
 
 describe('failures', () => {
+  it('names and reasons make no links, neither at the end nor on the way', async () => {
+    const local = make({ '[Fix](command) 1.txt': '' });
+    server.refused.set('/data/[Fix](command) 1.txt', '[Why](command:y)');
+    const messages: string[] = [];
+    const progress = async (options: any, task: any) => {
+      messages.push(options.title);
+      return task({ report: ({ message }: any) => messages.push(message ?? '') }, { isCancellationRequested: false, onCancellationRequested: () => undefined });
+    };
+    window.withProgress.mockImplementationOnce(progress).mockImplementationOnce(progress);
+    await upload(uri(local, '[Fix](command) 1.txt'));
+    expect(ending()).toBe('0 files uploaded, 1 failed. Not uploaded: [Fix] (command) 1.txt ([Why] (command:y))');
+    expect(messages).toEqual(expect.arrayContaining(['Uploading [Fix] (command) 1.txt to Box', '1 of 1: [Fix] (command) 1.txt']));
+    expect(messages.join('\n')).not.toContain('](');
+  });
+
   it('one failed file does not stop the rest, and the list names each with its reason', async () => {
     const local = make({ 'd/1': '', 'd/2': '', 'd/3': '', 'd/4': '' });
     server.refused.set('/data/d/2', 'Permission denied').set('/data/d/3', 'Disk full');

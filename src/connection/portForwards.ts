@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import type { Client, ClientChannel } from 'ssh2';
 import { ConnectionError, PortForwardDirection, SFTPError } from '../types';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 import { ReverseForwards } from './reverseForwards';
 import { serveSocksClient, SocksConnect } from './socksServer';
 import { pipeTunnel } from './tunnelPipe';
@@ -197,6 +198,6 @@ export class PortForwards {
   }
 
   private warn(message: string): void {
-    void Promise.resolve(vscode.window.showWarningMessage(message)).catch(() => undefined);
+    void Promise.resolve(vscode.window.showWarningMessage(unlinked(message))).catch(() => undefined);
   }
 }

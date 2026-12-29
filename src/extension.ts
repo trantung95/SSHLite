@@ -2131,7 +2131,7 @@ export function activate(context: vscode.ExtensionContext): void {
         changed.forEach((folder) => fileTreeProvider.refreshFolder(connection.id, folder));
       } catch (error) {
         logResult(command, false, (error as Error).message);
-        vscode.window.showErrorMessage(`Upload failed: ${(error as Error).message}`);
+        vscode.window.showErrorMessage(unlinked(`Upload failed: ${(error as Error).message}`));
       }
     })),
 

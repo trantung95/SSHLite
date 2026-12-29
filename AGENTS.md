@@ -115,6 +115,7 @@ src/
 - Remove unused code; use `log()` for output channel; don't log in loops
 - `normalizeLocalPath()` for all local file path Map lookups
 - `CommandGuard` for significant SSH operations
+- Wrap the text of every non-modal notification and progress message that holds a name or an error from a server, an imported file or a dropped address in `unlinked()` (`src/utils/notificationText.ts`): VS Code turns `[text](command:...)` in it into a link that runs the command.
 - Stable tree item `id` (never include dynamic state)
 - Build composite runtime keys and tree identifiers with nested maps or structured encoding. Never concatenate backward-compatible identifiers with a delimiter; Internet Protocol version 6 hosts and legacy identifiers may already contain that delimiter.
 - A cached tree snapshot that depends on another service must subscribe to that service's authoritative change event, invalidate once per change, and dispose the subscription with the provider.

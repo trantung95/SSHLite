@@ -88,6 +88,16 @@ describe('reverse forwards', () => {
     expect(String((window.showWarningMessage as jest.Mock).mock.calls[0][0])).toContain(`127.0.0.1:${free.port}`);
   });
 
+  it('the name of a server makes no link in its warnings', async () => {
+    client = new FakeClient();
+    reverse = new ReverseForwards(client as never, 'conn', '[Fix](command:x)');
+    const free = await echoNamed('x');
+    await new Promise((r) => free.server.close(r));
+    await reverse.start(9000, '127.0.0.1', free.port);
+    await client.dial(9000).rejected;
+    expect(String((window.showWarningMessage as jest.Mock).mock.calls[0][0])).toContain('[Fix] (command:x):9000');
+  });
+
   it('names the reason when localhost does not answer on any of its addresses', async () => {
     const free = await echoNamed('x');
     await new Promise((r) => free.server.close(r));

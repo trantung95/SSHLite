@@ -150,3 +150,13 @@ it('reads the names from the messages of chmod and find, once each', () => {
   ]);
   expect(problemsOf('')).toEqual([]);
 });
+
+it('names and reasons of the server make no links', async () => {
+  const file = target('/srv/[Fix](command:x)', 0o600);
+  server.setMode = async () => { throw new Error('[Why](command:y)'); };
+  answer((ticked) => [...ticked, 'Group: read']);
+  await changePermissions([file]);
+  expect(window.showErrorMessage).toHaveBeenCalledWith('Could not change the permissions of [Fix] (command:x): [Why] (command:y)');
+  expect(window.withProgress.mock.calls.map(([o]: any[]) => o.title).join()).toContain('[Fix] (command:x)');
+  expect(window.withProgress.mock.calls.map(([o]: any[]) => o.title).join()).not.toContain('](');
+});

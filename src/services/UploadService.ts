@@ -7,6 +7,7 @@ import { ConnectionState, type IRemoteFile } from '../types';
 import { infoLog } from '../utils/diagnosticLog';
 import { hasCapability } from '../utils/capabilityGuard';
 import { formatFileSize } from '../utils/helpers';
+import { unlinked } from '../utils/notificationText';
 import { isWindowsServer, windowsNameProblem } from '../utils/windowsServer';
 import { ActivityService } from './ActivityService';
 import { AuditService } from './AuditService';
@@ -227,13 +228,13 @@ export class UploadService {
     const connected = (): boolean => connection.state === ConnectionState.Connected;
 
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Uploading ${what} to ${connection.host.name}`, cancellable: true },
+      { location: vscode.ProgressLocation.Notification, title: unlinked(`Uploading ${what} to ${connection.host.name}`), cancellable: true },
       async (progress, token) => {
         token.onCancellationRequested(() => stop.cancel());
         let sent = 0;
         const advance = (bytes: number, message?: string): void => {
           sent += bytes;
-          progress.report({ message, increment: (bytes / total) * 100 });
+          progress.report({ message: message && unlinked(message), increment: (bytes / total) * 100 });
         };
         const replaced = toSend.filter((file) => plan.existing.has(file.relativePath)).map((file) => joinRemote(folder, file.relativePath));
         const inPlace = replaced.length > 0 && hasCapability(connection, 'supportsExec') && !isWindowsServer(connection)
@@ -390,16 +391,16 @@ export class UploadService {
 
     if (result.opened.length > 0) {
       void vscode.window.showWarningMessage(
-        `${connection.host.name} could not keep the permissions of replaced files. More people may now be able to read or change: ${someNames(result.opened)}`);
+        unlinked(`${connection.host.name} could not keep the permissions of replaced files. More people may now be able to read or change: ${someNames(result.opened)}`));
     }
     if (result.oldFiles.length > 0) {
       const one = result.oldFiles.length === 1;
       void vscode.window.showWarningMessage(
-        `The old version of ${one ? 'a replaced file' : 'some replaced files'} could not be deleted from ${connection.host.name}. You can delete ${one ? 'it' : 'them'}: ${someNames(result.oldFiles)}`);
+        unlinked(`The old version of ${one ? 'a replaced file' : 'some replaced files'} could not be deleted from ${connection.host.name}. You can delete ${one ? 'it' : 'them'}: ${someNames(result.oldFiles)}`));
     }
     if (problems.length > 0) {
       const text = `${summary} Not uploaded: ${someNames(problems.map((p) => (problems.length === 1 ? `${p.name} (${p.reason})` : p.name)))}`;
-      void Promise.resolve(vscode.window.showErrorMessage(text, ...(problems.length > 1 ? [SHOW_LIST] : []))).then(async (choice) => {
+      void Promise.resolve(vscode.window.showErrorMessage(unlinked(text), ...(problems.length > 1 ? [SHOW_LIST] : []))).then(async (choice) => {
         if (choice === SHOW_LIST) {
           const content = `Not uploaded to ${connection.host.name}:${folder}\n\n${problems.map((p) => `${p.name}\n    ${p.reason}`).join('\n')}\n`;
           await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content }));

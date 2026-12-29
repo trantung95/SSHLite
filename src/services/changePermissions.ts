@@ -7,6 +7,7 @@ import type { IRemoteFile } from '../types';
 import { hasCapability } from '../utils/capabilityGuard';
 import { infoLog } from '../utils/diagnosticLog';
 import { SPECIAL_BITS, chmodInside, modeInside, modeText, octalText, type FolderChange } from '../utils/fileMode';
+import { unlinked } from '../utils/notificationText';
 import { isWindowsServer } from '../utils/windowsServer';
 import { runServerJob } from './serverJob';
 
@@ -216,7 +217,7 @@ function reportProblems(connection: SSHConnection, problems: Problem[], total: n
   const text = problems.length === 1
     ? `Could not change the permissions of ${problems[0].name}: ${problems[0].reason}`
     : `Could not change the permissions of ${count(problems.length, total > 1 ? 'item' : 'file')}: ${names}`;
-  void Promise.resolve(vscode.window.showErrorMessage(text, ...(problems.length > 1 ? [SHOW_LIST] : []))).then(async (choice) => {
+  void Promise.resolve(vscode.window.showErrorMessage(unlinked(text), ...(problems.length > 1 ? [SHOW_LIST] : []))).then(async (choice) => {
     if (choice === SHOW_LIST) {
       const content = `Permissions not changed on ${connection.host.name}\n\n${problems.map((p) => `${p.name}\n    ${p.reason}`).join('\n')}\n`;
       await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content }));
@@ -270,7 +271,7 @@ export async function changePermissions(targets: readonly PermissionTarget[]): P
   if (inside === undefined || !await agreesToLoss(known, mode)) { return nothing; }
 
   const outcome = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: `Changing the permissions of ${nameOf(known.map((k) => k.file))}...`, cancellable: true },
+    { location: vscode.ProgressLocation.Notification, title: unlinked(`Changing the permissions of ${nameOf(known.map((k) => k.file))}...`), cancellable: true },
     async (_progress, token) => {
       let changed = 0;
       await inParallel(connection, known, async ({ file, mode: from }) => {
