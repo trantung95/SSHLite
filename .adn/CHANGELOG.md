@@ -12,6 +12,7 @@ Not published yet. The version number is set at the release.
 - **`~/.ssh/known_hosts`** is read, so a server that you trust already is not asked about again. The file is never changed.
 - **Server groups**: move servers into groups, run a command or search on a whole group.
 - **Import from PuTTY, WinSCP and FileZilla**. Passwords are not imported.
+- An exported list that contains a jump host or proxy cannot be read by 1.0.12 and older; they say that the file needs a newer version.
 - A server from `~/.ssh/config` that has a jump host or proxy command asks for its password once more, and its pinned folders and forward rules must be made again.
 
 ### Port forwarding

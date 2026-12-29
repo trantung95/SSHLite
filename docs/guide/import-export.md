@@ -16,6 +16,7 @@ Write your server list to a file, and load it on another computer.
 
 - Passwords are never written to the file. You enter them when you first connect.
 - When all servers in the file are new, they are added at once and no page opens.
+- A list with a jump host or proxy in it needs this version of SSH Lite or a newer one on the other computer.
 - Google Drive sync is in the menu as "coming soon" and cannot be used yet.
 
 ## See also

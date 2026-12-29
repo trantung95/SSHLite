@@ -93,7 +93,7 @@ X
   w $P/ecosystem.config.js <<'X'
 module.exports = {
   apps: [
-    { name: 'storefront', script: 'server.js', instances: 2, exec_mode: 'cluster' },
+    { name: 'storefront', script: 'server.js', instances: 2, exec_mode: 'cluster', merge_logs: true, out_file: '/home/deploy/logs/storefront.log' },
     { name: 'order-emails', script: 'src/worker.js' },
   ],
 };

@@ -16,7 +16,11 @@ LESSONS:
 6. vsftpd as the first process of a container ends when a session process dies in an unlucky moment. Give it an init process (`init: true`).
 7. A suite that stops a shared container (jump host) must not run next to a suite that uses it.
 8. A container image is not the file in the repository: a lab check failed because four images were built from an older start script. Rebuild before believing a failure or a success.
-9. A nested git worktree inside the repository ends up in the `.vsix` (89 MB instead of 5 MB). Look at the size that `vsce package` prints.
+9. **A job on a server that ends its own helper process must use `kill -KILL`.** dash and BusyBox `sh` lost a `TERM` that reached a process they had only just started; the `wait` after it never ended. It showed only on a busy server: 27 to 75 of 400 to 1200 jobs. Test such scripts with 100 at once.
+10. Two suites that run side by side must not start containers on the same port. `docker run` with `stdio: 'ignore'` hid that reason; keep its error output.
+11. A file drop from the operating system can be tested in a real VS Code: `Input.dispatchDragEvent` of the Chrome DevTools Protocol with `files` and `dragOperationsMask: 19`. With mask 1 (copy only) VS Code ignores the drop.
+12. Docker layers are found again only with the same build arguments. Leaving out the mirror argument turned a build of 10 seconds into hours.
+13. A nested git worktree inside the repository ends up in the `.vsix` (89 MB instead of 5 MB). Look at the size that `vsce package` prints.
 
 ---
 

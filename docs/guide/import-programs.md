@@ -24,7 +24,7 @@ Take over the servers that you saved in another program, instead of typing them 
 - Passwords are not imported. You enter them when you first connect.
 - Folders become [server groups](server-groups.md). Jump hosts, tunnels and proxies are taken over as the [route](jump-host.md) of the server.
 - The page says what was left out and why, for example Telnet sessions or FTPS on its own port, which SSH Lite does not support.
-- A server that you already have keeps your version unless you choose the other one.
+- A server that you already have keeps your version and its group unless you choose the other one.
 - If a session runs a program to connect, the page shows the command. Import it only if you know it.
 
 ## See also

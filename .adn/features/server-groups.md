@@ -9,7 +9,7 @@ Groups in the Hosts panel, and commands that work on a whole group.
 - A server with all its accounts is in one group at most. A route (jump host or proxy) is not part of the key, so two servers with the same address behind different jump hosts share their group.
 - `readHostGroups()` reads the global value only: a workspace must not decide which servers a group command runs on.
 - Changes go through one queue, so two quick changes cannot overwrite each other.
-- `followHostGroups()` moves the entry when a host is edited, `forgetHostGroups()` drops it when the last account of a server is removed, `importHostGroups()` takes groups from an import.
+- `followHostGroups()` moves the entry when a host is edited, `forgetHostGroups()` drops it when the last account of a server is removed, `importHostGroups()` takes groups from an import: a new server gets the group of the file, a saved server keeps its own (or none) unless the version of the file is chosen for one of its accounts.
 
 ## Commands
 
@@ -29,6 +29,7 @@ Groups in the Hosts panel, and commands that work on a whole group.
 - Passwords are never imported.
 - Folders become groups. Jump hosts, tunnels and proxies become the route of the server.
 - FileZilla "use Transport Layer Security (TLS) if available" becomes required TLS, with a warning. FTP with implicit TLS and Telnet are left out and named.
+- FileZilla folders deeper than 50 levels are cut off in the group name, with a warning.
 - PuTTY keys (`.ppk`): unencrypted RSA keys of version 2 work. Version 3 is refused with advice to export the key.
 - A program that a session runs to connect becomes `proxyCommand`, shown on the page and asked about again before its first run.
 

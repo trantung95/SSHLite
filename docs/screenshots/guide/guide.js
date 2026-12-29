@@ -15,7 +15,7 @@ const files = async (g, ...path) => { await g.stage(R); await fold(g, R, 'shop-w
 
 module.exports = {
   'add-host': { before: hosts,
-    during: async (g) => { await g.tool(H, 'Add SSH Host'); await g.pick('SSH / SFTP'); await g.write('Test server'); await g.enter(); await g.write('test.example.com'); await g.enter(); await g.pause(0.6); await g.enter(1500);
+    during: async (g) => { await g.tool(H, 'Add SSH Host'); await g.pick('SSH / SFTP'); await g.write('Test server'); await g.enter(); await g.write('test.example.com'); await g.enter(); await g.pause(0.6); await g.enter(); await g.pick('Directly', 1500);
       await g.row('Test server', H); await g.row('Add User...', H); await g.write('deploy'); await g.enter(); await g.pick('Password'); await g.write('demo'); await g.enter(1500);
       await g.row('deploy', H); await g.button('Yes, Connect', 3500); await g.move(560, 300); } },
   'organize-hosts': { before: hosts,
@@ -30,7 +30,7 @@ module.exports = {
     during: async (g) => { await g.right('config', R); await g.item('New File', 1000); await g.write('notes.txt'); await g.enter(2500); await g.row('notes.txt', R); await g.m.key('F2'); await g.pause(0.8); await g.m.key('ctrl+a'); await g.write('release-notes.txt'); await g.enter(2000);
       await g.right('release-notes.txt', R); await g.item('Delete', 1200); await g.button('Delete Permanently', 2000); } },
   'upload-download': { before: async (g) => { await files(g, 'apps', 'storefront', 'public'); await g.right('public', R); await g.item('Refresh', 2500); await g.move(760, 420, 100); },
-    during: async (g) => { await g.right('public', R); await g.item('Upload File', 1200); await g.m.key('ctrl+a'); await g.write(HOME + 'holiday-banner.txt'); await g.enter(2500);
+    during: async (g) => { await g.right('public', R); await g.item('Upload Files', 1200); await g.m.key('ctrl+a'); await g.write(HOME + 'holiday-banner.txt'); await g.enter(2500);
       await g.right('holiday-banner.txt', R); await g.item('Download File', 1200); await g.m.key('ctrl+a'); await g.write(HOME + 'banner-copy.txt'); await g.enter(2500); } },
   'import-export': { before: async (g) => { const fs = require('fs'); await g.stage(H); await fold(g, H); if (fs.existsSync(HOME + 'connections.json')) fs.unlinkSync(HOME + 'connections.json'); },
     during: async (g) => { const fs = require('fs'); await g.tool(H, 'Import / Export'); await g.item('Export Connections', 1500); await g.m.key('ctrl+a'); await g.write(HOME + 'connections.json'); await g.enter(2500);
@@ -75,9 +75,33 @@ module.exports = {
   'local-script': { before: async (g) => { await g.stage(H); await fold(g, H); },
     during: async (g) => { await g.right('shop-web-01', H); await g.item('Run Local Script', 1500); await g.m.key('ctrl+a'); await g.write(HOME + 'check-disk.sh'); await g.enter(4000); } },
   'port-forward': { before: async (g) => { await g.stage(P); },
-    during: async (g) => { await g.tool(P, 'Create Port Forward'); await g.pick('shop-web-01'); await g.m.key('ctrl+a'); await g.write('3000'); await g.enter(); await g.pause(0.5); await g.enter(); await g.m.key('ctrl+a'); await g.write('8080'); await g.enter(2500);
+    during: async (g) => { await g.tool(P, 'Create Port Forward'); await g.pick('Open a server port'); await g.pick('shop-web-01'); await g.m.key('ctrl+a'); await g.write('3000'); await g.enter(); await g.pause(0.5); await g.enter(); await g.m.key('ctrl+a'); await g.write('8080'); await g.enter(2500);
       await g.command('Simple Browser: Show'); await g.m.typeSlow('http://localhost:8080', 40); await g.enter(3500);
       const row = 'localhost:8080 → shop-web-01:3000'; const name = (await g.at(row, P)).asElement() ? row : 'localhost:8080'; await g.icon(name, P, 'Stop Port Forward', 2000); } },
+  'reverse-forward': { before: async (g) => { require('http').createServer((_q, r) => r.end('Hello from my computer\n')).listen(5173, '127.0.0.1').unref(); await files(g); await g.pane(P, true); },
+    during: async (g) => { await g.tool(P, 'Create Port Forward'); await g.pick('Let the server reach'); await g.pick('shop-web-01'); await g.write('5173'); await g.enter(); await g.pause(0.5); await g.enter(); await g.m.key('ctrl+a'); await g.write('9000'); await g.enter(2500);
+      await g.icon('shop-web-01', R, 'Open Terminal', 3000); await g.m.typeSlow('curl localhost:9000', 70); await g.m.key('Return'); await g.pause(3); } },
+  'socks-proxy': { before: async (g) => { await g.stage(P); },
+    during: async (g) => { await g.tool(P, 'Create Port Forward'); await g.pick('Browse through this server'); await g.pick('shop-web-01'); await g.pause(0.8); await g.enter(2500);
+      await g.palette('Terminal: Create New Terminal', 2500); await g.m.typeSlow('curl --proxy socks5h://localhost:1080 http://shop-web-01/ | head -6', 40); await g.m.key('Return'); await g.pause(3); } },
+  'jump-host': { before: hosts,
+    during: async (g) => { await g.right('shop-db-01', H); await g.item('Set Connection Route', 1200); await g.pick('Through a jump host', 1200); await g.pick('shop-web-01', 2500); await g.button('Disconnect and Change', 2500);
+      await expand(g, H, 'shop-db-01'); await g.over('shop-db-01', H); await g.pause(2); await g.row('deploy', H); await g.button('Yes, Connect', 3500); await g.over('shop-db-01', H); await g.pause(2); } },
+  'proxy': { before: hosts,
+    during: async (g) => { await g.right('shop-api-01', H); await g.item('Set Connection Route', 1200); await g.pick('Through a proxy', 1200); await g.write('http://proxy.example.com:3128'); await g.enter(2500); await g.button('Disconnect and Change', 2500);
+      await expand(g, H, 'shop-api-01'); await g.row('deploy', H); await g.button('Yes, Connect', 3500); await g.over('shop-api-01', H); await g.pause(2); } },
+  'server-groups': { before: hosts,
+    during: async (g) => { await g.right('shop-web-01', H); await g.item('Move to Group', 1000); await g.pick('New group'); await g.write('Production'); await g.enter(1800); await g.right('shop-db-01', H); await g.item('Move to Group', 1000); await g.pick('Production', 1800);
+      await g.right('Production', H); await g.item('Run Command on Group', 1500); await g.write('uptime -p; df -h / | tail -1'); await g.enter(1500); await g.button('Run', 4000); } },
+  'import-programs': { before: async (g) => { const fs = require('fs'); const d = '/home/node/.config/filezilla/'; fs.mkdirSync(d, { recursive: true }); const site = (n, h, port, protocol, user) => `<Server><Host>${h}</Host><Port>${port}</Port><Protocol>${protocol}</Protocol><User>${user}</User><Logontype>2</Logontype><Name>${n}</Name></Server>`;
+      fs.writeFileSync(d + 'sitemanager.xml', `<?xml version="1.0"?><FileZilla3><Servers><Folder>Partners${site('Print shop', 'print.example.com', 22, 1, 'orders')}${site('Warehouse', 'warehouse.example.com', 2222, 1, 'shop')}</Folder></Servers></FileZilla3>`); await hosts(g); },
+    during: async (g) => { await g.tool(H, 'Import / Export'); await g.item('Import from PuTTY', 1200); await g.pick('FileZilla', 1200); await g.pick('sitemanager.xml', 3500); await g.webClick('Import selected', 'button', 3000); await g.move(200, 200); await g.pause(1.5); } },
+  'permissions': { before: (g) => files(g, 'apps', 'storefront', 'config'),
+    during: async (g) => { await g.right('app.json', R); await g.item('Change Permissions', 1800); await g.pick('Others: read', 1500); await g.button('OK', 2500).catch(() => g.enter(2500)); await g.right('app.json', R); await g.item('Properties', 3500); await g.button('OK', 600).catch(() => {}); } },
+  'follow-log': { before: (g) => files(g, 'logs'),
+    during: async (g) => { await g.right('storefront.log', R); await g.item('Follow Log', 13000); } },
+  'archives': { before: async (g) => { await files(g, 'apps', 'storefront'); },
+    during: async (g) => { await g.right('public', R); await g.item('Compress', 1800); await g.enter(3500); await g.right('public.tar.gz', R); await g.item('Extract Here', 3500); await g.over('public.tar.gz', R); await g.pause(1.5); } },
   'activity': { before: async (g) => { await files(g, 'apps', 'storefront'); await g.pane(A, true); },
     during: async (g) => { await g.show('README.md', R); await g.row('README.md', R); await g.pause(2); await g.tool(A, 'Toggle Grouping', 2000); await g.palette('SSH Lite: Show Audit Log', 3000); } },
   'backups': { before: (g) => files(g, 'apps', 'storefront', 'config'),

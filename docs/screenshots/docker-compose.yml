@@ -32,12 +32,16 @@ services:
     hostname: shop-media-01
     environment: { USERS: "media|demo|/home/media|1000", MIN_PORT: 21000, MAX_PORT: 21010 }
     networks: { demo: { aliases: [files.example.com] } }
+  proxy: # the HTTP proxy that the guide uses
+    build: { context: ../../test-docker/roadmap, dockerfile: Dockerfile.proxy }
+    command: [tinyproxy, -d, -c, /etc/open.conf]
+    networks: { demo: { aliases: [proxy.example.com] } }
   vscode:
     build: { context: ./vscode }
     hostname: laptop
     networks: [demo]
     shm_size: 1g
-    depends_on: [shop-web-01, shop-api-01, shop-db-01, shop-media-01]
+    depends_on: [shop-web-01, shop-api-01, shop-db-01, shop-media-01, proxy]
 
 networks:
   demo:

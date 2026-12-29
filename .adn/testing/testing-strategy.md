@@ -98,8 +98,9 @@ npx jest --config jest.lab.config.js --runInBand lab-routes
 | `lab-files-*` | Upload, permissions, follow log, archives, tree |
 | `lab-groups`, `lab-import` | Group commands and imported connections |
 | `lab-together` | Features combined, through the commands of the extension |
+| `lab-mixed` | Transfers, searches, commands and forwards at the same time on five routes, and `GatewayPorts` |
 
-`lab-routes` stops and starts jump hosts, so do not run it at the same time as a suite that uses them.
+`lab-routes` stops and starts jump hosts, so do not run it at the same time as a suite that uses them. Containers of a single test (`throwAway()`) need a port of their own, because suites can run side by side.
 
 ### Isolation from the developer's computer
 
