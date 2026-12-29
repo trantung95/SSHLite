@@ -222,19 +222,22 @@ describe('a server of its own', () => {
 });
 
 describe('FTP', () => {
+  let container: string;
   let connection: any;
   let base: string;
   beforeAll(async () => {
     jest.spyOn(CredentialService.getInstance(), 'getCredentialSecret').mockResolvedValue('ftppass');
-    connection = await connectLabFtp();
+    container = await throwAway('upload-ftp', 'ftp', 23170);
+    connection = await connectLabFtp(23170);
     base = `${(await connection.resolveHomePath()).replace(/\/$/, '')}/files-upload`;
-    asRoot('ftp', 'rm -rf /home/ftpuser/files-upload; mkdir /home/ftpuser/files-upload; chown ftpuser /home/ftpuser/files-upload');
+    asRoot(container, 'mkdir /home/ftpuser/files-upload; chown ftpuser /home/ftpuser/files-upload');
   });
   afterAll(async () => {
     await connection?.disconnect();
-    asRoot('ftp', 'rm -rf /home/ftpuser/files-upload');
+    if (process.env.KEEP_FTP) { return; }
+    removeThrowAway('upload-ftp');
   });
-  const onServer = (script: string) => asRoot('ftp', `cd /home/ftpuser/files-upload; ${script}`);
+  const onServer = (script: string) => asRoot(container, `cd /home/ftpuser/files-upload; ${script}`);
 
   it('odd names; a line break is refused by name', async () => {
     await upload(connection, base, ...ODD_NAMES.map((n) => memory(n)));

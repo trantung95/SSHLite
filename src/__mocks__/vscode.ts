@@ -571,6 +571,8 @@ export function createMockWebviewView(): {
   };
 }
 
+export const QuickPickItemKind = { Separator: -1, Default: 0 } as const;
+
 // QuickPick mock factory (for window.createQuickPick — multi-select pickers).
 // Drive interactions in tests via _accept(), _hide(), _triggerButton(btn).
 export function createMockQuickPick<T = any>(): any {

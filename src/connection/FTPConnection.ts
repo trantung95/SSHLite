@@ -19,6 +19,7 @@ import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { askInTurn, askLoginInput } from '../utils/loginQuestions';
 import { buildHostId } from '../utils/hostId';
 import { parseFtpModifiedTime } from './ftpDate';
+import { getFtpMode, listFtpModes, setFtpMode, type FtpEntry } from './ftpModes';
 import { ftpUpload } from './ftpUpload';
 import type { UploadOptions, UploadSource } from './sftpUpload';
 
@@ -309,6 +310,18 @@ export class FTPConnection implements IConnection {
   /** Upload one file: complete under its name or not at all. */
   async uploadFile(remotePath: string, source: UploadSource, options: UploadOptions): Promise<void> {
     await ftpUpload((label, run) => this.enqueue(label, run), this.resolvePath(remotePath), source, options);
+  }
+
+  async getMode(remotePath: string): Promise<number> {
+    return this.enqueue('permissions', (client) => getFtpMode(client, this.resolvePath(remotePath)));
+  }
+
+  async setMode(remotePath: string, mode: number): Promise<void> {
+    await this.enqueue('chmod', (client) => setFtpMode(client, this.resolvePath(remotePath), mode));
+  }
+
+  async listModes(remotePath: string): Promise<FtpEntry[]> {
+    return this.enqueue('list', (client) => listFtpModes(client, this.resolvePath(remotePath)));
   }
 
   async deleteFile(remotePath: string): Promise<void> {

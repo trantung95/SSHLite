@@ -211,6 +211,9 @@ export interface IConnection {
   writeFile(remotePath: string, content: Buffer): Promise<void>;
   /** Upload one file: complete under its name or not at all */
   uploadFile(remotePath: string, source: UploadSource, options: UploadOptions): Promise<void>;
+  /** The permission bits of a file or folder, with set user, set group and sticky */
+  getMode(remotePath: string): Promise<number>;
+  setMode(remotePath: string, mode: number): Promise<void>;
   /** Delete a remote file or directory */
   deleteFile(remotePath: string): Promise<void>;
   /** Create a remote directory */
