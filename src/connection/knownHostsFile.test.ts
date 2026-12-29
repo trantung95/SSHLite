@@ -69,6 +69,26 @@ describe('which lines are about a server', () => {
     expect(checkKnownHosts(host as string, port as number, blob(ed)).kind).toBe(kind);
   });
 
+  it.each([
+    ['in any case, without the port', 'gate', 'GATE', 'match'],
+    ['hashed', hashed('gate'), 'Gate', 'match'],
+    ['wildcards', 'g*', 'gate', 'match'],
+    ['listed with a port', '[gate]:2222', 'gate', 'unknown'],
+    ['only the address is listed', '[web]:2222,web', 'gate', 'unknown'],
+  ])('HostKeyAlias takes the place of address and port: %s', (_name, hosts, alias, kind) => {
+    given(`${hosts} ${text(ed)}`);
+    expect(checkKnownHosts('web', 2222, blob(ed), { alias }).kind).toBe(kind);
+    expect(!!preferListedKeys('web', 2222, { alias })).toBe(kind === 'match');
+  });
+
+  it('with HostKeyAlias, another key of the address says nothing, another one or a revoked one of the alias does', () => {
+    given(`web ${text(otherEd)}`, `gate ${text(ed)}`);
+    expect(checkKnownHosts('web', 22, blob(ed), { alias: 'gate' }).kind).toBe('match');
+    expect(checkKnownHosts('web', 22, blob(otherEd), { alias: 'gate' })).toEqual({ kind: 'changed', listed: blob(ed) });
+    given(`gate ${text(ed)}`, `@revoked gate ${text(ed)}`);
+    expect(checkKnownHosts('web', 22, blob(ed), { alias: 'gate' }).kind).toBe('revoked');
+  });
+
   it('tells a changed key from a key of another type', () => {
     given(`web ${text(otherEd)}`);
     expect(checkKnownHosts('web', 22, blob(ed))).toEqual({ kind: 'changed', listed: blob(otherEd) });
@@ -205,6 +225,28 @@ describe('connecting', () => {
     expect(questions()).toBe(0);
     expect(stored(port)).toBe(fingerprint(ed));
     expect(fs.readFileSync(knownHostsPath(), 'utf-8')).toBe(before);
+  });
+
+  it('finds the key by HostKeyAlias, and stores it for the address as always', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private, ecdsa.private] });
+    given(`gate ${text(ecdsa)}`, `[127.0.0.1]:${port} ${text(otherEd)}`);
+    await connect(port, { alias: 'gate' });
+    expect(questions()).toBe(0);
+    expect(memory.state.get('sshLite.knownHosts')).toEqual({ [`127.0.0.1:${port}`]: fingerprint(ecdsa) });
+  });
+
+  it('a key stored for the address still counts when HostKeyAlias finds another one; without it, that one warns', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private] });
+    const before = { [`127.0.0.1:${port}`]: fingerprint(ed) };
+    memory.state.set('sshLite.knownHosts', before);
+    given(`gate ${text(otherEd)}`, `[127.0.0.1]:${port} ${text(ed)}`);
+    await connect(port, { alias: 'gate' });
+    expect(questions()).toBe(0);
+    expect(memory.state.get('sshLite.knownHosts')).toEqual(before);
+    memory.state.delete('sshLite.knownHosts');
+    window.showWarningMessage.mockResolvedValue('Reject');
+    await expect(connect(port, { alias: 'gate' })).rejects.toThrow('Host denied');
+    expect(window.showWarningMessage.mock.calls[0][0]).toContain('HOST KEY CHANGED');
   });
 
   it('asks the server for the key type that is listed', async () => {

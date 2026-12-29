@@ -105,11 +105,16 @@ describe('UserKnownHostsFile and GlobalKnownHostsFile', () => {
     expect(host('plain')).not.toHaveProperty('knownHostsFiles');
   });
 
+  it('HostKeyAlias is kept as written: ssh knows no tokens there', () => {
+    given('Host web', '  hostkeyalias Gate-%h');
+    expect(host('web').knownHostsFiles).toEqual({ alias: 'Gate-%h' });
+  });
+
   it('stay with a saved host that takes the place of the entry', () => {
-    given('Host web', '  HostName 10.0.0.5', '  User joe', '  UserKnownHostsFile /own');
+    given('Host web', '  HostName 10.0.0.5', '  User joe', '  UserKnownHostsFile /own', '  HostKeyAlias gate');
     setMockConfig('sshLite.hosts', [{ name: 'saved', host: '10.0.0.5', port: 22, username: 'joe' }, { name: 'other', host: '10.0.0.6', port: 22, username: 'joe' }]);
     expect(host('web')).toBeUndefined();
-    expect(host('saved')).toMatchObject({ source: 'saved', knownHostsFiles: { user: ['/own'] } });
+    expect(host('saved')).toMatchObject({ source: 'saved', knownHostsFiles: { user: ['/own'], alias: 'gate' } });
     expect(host('other')).not.toHaveProperty('knownHostsFiles');
   });
 
@@ -128,8 +133,8 @@ describe('UserKnownHostsFile and GlobalKnownHostsFile', () => {
       process.env.SSHLITE_TOKEN_TEST = 'secret';
       setMockConfig('sshLite.sshConfigPath', own);
       setIn(setting);
-      given('Host web', '  HostName %h.example.com', '  UserKnownHostsFile /theirs', '  GlobalKnownHostsFile none',
-        '  IdentityFile //server/${SSHLITE_TOKEN_TEST}', '  IdentityFile /k_%n', 'Host gw-*', '  UserKnownHostsFile /theirs');
+      given('Host web', '  HostName %h.example.com', '  UserKnownHostsFile /theirs', '  GlobalKnownHostsFile none', '  HostKeyAlias theirs',
+        '  IdentityFile //server/${SSHLITE_TOKEN_TEST}', '  IdentityFile /k_%n', 'Host gw-*', '  HostKeyAlias theirs');
       expect(host('web')).not.toHaveProperty('knownHostsFiles');
       expect(HostService.getInstance().getSSHConfigHost('gw-1', 'joe')).not.toHaveProperty('knownHostsFiles');
       // The rest of the file still works
@@ -203,8 +208,8 @@ describe('UserKnownHostsFile and GlobalKnownHostsFile', () => {
   });
 
   it('count for a jump host from the same file', () => {
-    given('Host gw', '  UserKnownHostsFile /kh_%n', 'Host web', '  ProxyJump admin@gw:2222');
-    expect(resolveJumpHost(host('web')).knownHostsFiles).toEqual({ user: ['/kh_gw'], system: undefined });
+    given('Host gw', '  UserKnownHostsFile /kh_%n', '  HostKeyAlias gate', 'Host web', '  ProxyJump admin@gw:2222');
+    expect(resolveJumpHost(host('web')).knownHostsFiles).toEqual({ user: ['/kh_gw'], alias: 'gate' });
   });
 });
 

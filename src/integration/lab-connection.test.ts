@@ -205,6 +205,44 @@ describe('known hosts files of OpenSSH', () => {
     expect([...questions(), ...warnings()]).toEqual([]);
   });
 
+  describe('HostKeyAlias', () => {
+    const every = `rocky,[rocky]:22,[127.0.0.1]:${LAB.rocky}`;
+    it.each([
+      ['the alias is listed', () => keysOf(lab('rocky'), 'gate'), 'accepted'],
+      ['in capitals, with a wildcard', () => keysOf(lab('rocky'), 'GA*'), 'accepted'],
+      ['the address has other keys', () => keysOf(lab('debian'), every) + keysOf(lab('rocky'), 'gate'), 'accepted'],
+      ['only the address is listed', () => keysOf(lab('rocky'), every), 'unknown'],
+      ['the alias is listed with a port', () => keysOf(lab('rocky'), `[gate]:22,[gate]:${LAB.rocky}`), 'unknown'],
+      ['the alias has other keys', () => keysOf(lab('rocky'), every) + keysOf(lab('debian'), 'gate'), 'changed'],
+      ['the alias has a revoked key', () => keysOf(lab('rocky'), 'gate') + keysOf(lab('rocky'), 'gate', '@revoked '), 'revoked'],
+    ])('means the same as for the real ssh: %s', async (_name, lines, answer) => {
+      const file = `/tmp/sshlite-conn-alias-${process.pid}`;
+      execFileSync('docker', ['exec', '-i', lab('debian'), 'sh', '-c', `cat > ${file}`], { input: lines() });
+      const real = inside(lab('debian'), `ssh -o HostKeyAlias=Gate -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=${file} -o StrictHostKeyChecking=yes `
+        + `-o BatchMode=yes testuser@rocky true 2>&1 || true; rm -f ${file}`);
+      const says = (text: string): string => (/revoked/.test(text) ? 'revoked' : /CHANGED/.test(text) ? 'changed'
+        : /host key is known for|can't be established/.test(text) ? 'unknown' : 'accepted');
+      expect(says(real)).toBe(answer);
+      if (answer === 'accepted') { expect(real).toContain('Permission denied'); } // only the login fails
+
+      fs.writeFileSync(systemFile, lines());
+      window.showInformationMessage.mockResolvedValue('No');
+      window.showWarningMessage.mockResolvedValue('Reject');
+      const host = given(`Host rocky\n  HostName 127.0.0.1\n  Port ${LAB.rocky}\n  User testuser\n  HostKeyAlias Gate\n${globalLine}\n`)('rocky');
+      const error = await login(host).then(() => '', (e: Error) => e.message);
+      expect(error === '').toBe(answer === 'accepted');
+      expect(says([error, ...questions(), ...warnings()].join('\n'))).toBe(answer);
+    });
+
+    it('counts for a jump host and for the server behind it, each with its own', async () => {
+      fs.writeFileSync(systemFile, keysOf(lab('bastion-a'), 'gate') + keysOf(lab('inner-a'), 'one') + keysOf(lab('rocky'), `inner,[127.0.0.1]:${LAB.bastionA}`));
+      const host = given(`Host gw\n  HostName 127.0.0.1\n  Port ${LAB.bastionA}\n  HostKeyAlias gate\nHost inn\n  HostName inner\n  ProxyJump gw\n`
+        + `  HostKeyAlias one\nHost *\n  User testuser\n${globalLine}\n`)('inn');
+      expect((await (await login(host)).exec('cat ~/whoami.txt')).trim()).toBe('inner-a');
+      expect([...questions(), ...warnings()]).toEqual([]);
+    });
+  });
+
   it('an unreadable file does not stop a login', async () => {
     fs.mkdirSync(systemFile, { recursive: true });
     await login(debian());

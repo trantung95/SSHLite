@@ -120,7 +120,7 @@ function keysIn(file: string, name: string): { keys: KnownKey[]; unreadable?: st
 /** The lines about a server in all files that count for it. As in OpenSSH, they are one list. */
 function keysFor(host: string, port: number, files: IKnownHostsFiles = {}): { keys: KnownKey[]; unreadable: { file: string; message: string }[] } {
   const { user = [knownHostsPath()], system = [systemKnownHostsPath()] } = files;
-  const name = (port === 22 ? host : `[${host}]:${port}`).toLowerCase();
+  const name = (files.alias ?? (port === 22 ? host : `[${host}]:${port}`)).toLowerCase();
   const keys: KnownKey[] = [];
   const unreadable: { file: string; message: string }[] = [];
   for (const file of new Set([...user, ...system])) {

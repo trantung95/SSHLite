@@ -201,9 +201,10 @@ export class HostService {
     const username = first(settings.User) || defaultUsername;
     // As in OpenSSH, the first of the two in the file wins, also when it says "none"
     const via = Object.keys(settings).find((key) => key === 'ProxyJump' || key === 'ProxyCommand');
+    const alias = first(settings.HostKeyAlias);
     const inPaths: TokenValues = {
       name, host, port, username,
-      hostKeyAlias: first(settings.HostKeyAlias),
+      hostKeyAlias: alias,
       proxyJump: via === 'ProxyJump' ? first(settings.ProxyJump) : undefined,
     };
     const files = (value: string | string[] | undefined): string[] => [...new Set([value ?? []].flat()
@@ -224,7 +225,9 @@ export class HostService {
       privateKeyPath: keys[0],
       ...(keys.length > 1 ? { privateKeyPaths: keys } : {}),
       source: 'ssh-config',
-      ...(!fromWorkspace && (user || system) ? { knownHostsFiles: { user: user ? files(user) : undefined, system: system ? files(system) : undefined } } : {}),
+      ...(!fromWorkspace && (user || system || alias)
+        ? { knownHostsFiles: { user: user ? files(user) : undefined, system: system ? files(system) : undefined, alias } }
+        : {}),
       ...route,
     };
   }
