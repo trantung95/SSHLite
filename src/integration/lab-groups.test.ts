@@ -123,7 +123,7 @@ it('runs a command on the whole group: connects the rest, names what failed, lea
     await run('connectWithCredential', byName(name), CredentialService.getInstance().listCredentials(byName(name).id)[0]);
   }
   expect(connectedNames()).toEqual(['debian', 'ubuntu']);
-  answer('Connect Them First', 'echo "on $(cat whoami.txt)"');
+  answer('Connect Them First', 'echo "on $(cat /etc/hostname)"'); // not every image has `hostname`
   output.length = 0;
 
   await run('runCommandOnGroup', groupRow('Lab'));
@@ -132,7 +132,7 @@ it('runs a command on the whole group: connects the rest, names what failed, lea
   expect(connectedNames()).toEqual([...DISTRIBUTIONS].sort());
   const text = output.join('\n');
   for (const name of DISTRIBUTIONS) {
-    expect(text).toMatch(new RegExp(`── \\[${name}\\] ──\\non [a-z-]+`));
+    expect(text).toContain(`── [${name}] ──\non ${name === 'alpineBare' ? 'alpine-bare' : name}`);
   }
   const notRun = output.find((line) => line.startsWith('Not run on: ')) as string;
   expect(notRun).toContain('ftp-files (FTP servers cannot run commands or search)');
@@ -248,7 +248,7 @@ describe('when things go wrong', () => {
 
   it('a session that dies during the command does not look like success', async () => {
     await moveTo('Three', ['ubuntu', 'arch', 'fedora']);
-    answer('Connect Them First', 'grep -q arch whoami.txt && kill -9 $PPID; sleep 1; echo all-done');
+    answer('Connect Them First', 'grep -qx arch /etc/hostname && kill -9 $PPID; sleep 1; echo all-done');
 
     await run('runCommandOnGroup', groupRow('Three'));
 
@@ -262,7 +262,7 @@ describe('when things go wrong', () => {
 
   it('cancel during a long command stops the waiting and says so for each server', async () => {
     await moveTo('Three', ['ubuntu', 'arch', 'fedora']);
-    answer('Connect Them First', 'grep -q arch whoami.txt && echo quick && exit 0; sleep 40');
+    answer('Connect Them First', 'grep -qx arch /etc/hostname && echo quick && exit 0; sleep 40');
     const source = new vscode.CancellationTokenSource();
     (vscode.window.withProgress as jest.Mock)
       .mockImplementationOnce((_options, task) => task({ report: jest.fn() }, new vscode.CancellationTokenSource().token))
