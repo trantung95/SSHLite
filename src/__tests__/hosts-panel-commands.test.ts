@@ -292,6 +292,26 @@ describe('Rename Host and Set Tab Label', () => {
       expect(saved().map((h) => h.name)).toEqual(['One', 'Two']);
     });
 
+    it('a change to FTP is asked about: nobody can jump through such a server', async () => {
+      setup();
+      const before = JSON.stringify(panel.user.hosts);
+      const toFtp = (...answers: Array<string | undefined>) =>
+        run('editHost', gate(), 'FTP / FTPS', '<enter>', '<enter>', '21', 'Plain', 'Username', 'root', ...answers);
+      await toFtp(undefined);
+      expect(panel.asked.at(-1)).toBe('"One", "Two" go through "Gate" by that name. If you change it to FTP, their route must be set again. Change it?');
+      expect(JSON.stringify(panel.user.hosts)).toBe(before);
+    });
+
+    it('the question of Remove User says what happens to them, only for the last record of the server', async () => {
+      const user = () => accounts().find((a) => a.hostConfig.name === 'Gate');
+      setup();
+      await run('deleteCredential', user(), undefined);
+      expect(panel.asked.at(-1)).not.toContain('through');
+      setupPanel({ hosts: [root({ name: 'Gate', host: 'gate' }), root({ name: 'One', host: 'one', proxyJump: 'Gate' })] });
+      await run('deleteCredential', user(), undefined);
+      expect(panel.asked.at(-1)).toContain('"One" goes through "Gate" by that name. If you remove it, they cannot connect');
+    });
+
     it('Remove Host says nothing about it when nobody goes through the server, or the SSH config file still has the name', async () => {
       setup();
       await run('removeHost', servers().find((s) => s.primaryHost.name === 'One'), undefined);

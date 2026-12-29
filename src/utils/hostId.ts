@@ -134,6 +134,13 @@ export function describeIdRoute(id: string): string {
   return describeRoute(kind === 'jump' ? { proxyJump: value } : kind === 'proxy' ? { proxyUrl: value } : { proxyCommand: value });
 }
 
+/** An id as the user reads it: "user@host:port via jump". */
+export function describeHostId(id: string): string {
+  const { host, port, username } = parseHostId(id);
+  const address = Number.isNaN(port) ? id : `${host.includes(':') ? `[${host}]` : host}:${port}`;
+  return [username && !Number.isNaN(port) ? `${username}@${address}` : address, describeIdRoute(id)].filter(Boolean).join(' ');
+}
+
 /** True when a host config represents an endpoint (a server with no account yet). */
 export function isEndpointHost(h: { isEndpoint?: boolean; username?: string }): boolean {
   return h.isEndpoint === true;

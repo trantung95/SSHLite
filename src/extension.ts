@@ -41,7 +41,7 @@ import {
   removalConsequences,
   saveNewCredential,
 } from './commands/hostAccounts';
-import { askRoute, lostRoutes, mayRename, setConnectionRoute } from './commands/connectionRoute';
+import { askRoute, lostRoutes, mayChange, setConnectionRoute } from './commands/connectionRoute';
 import { ProgressiveDownloadManager } from './services/ProgressiveDownloadManager';
 import { BeaconService } from './services/BeaconService';
 import { AiActivityWatchService } from './services/AiActivityWatchService';
@@ -67,7 +67,7 @@ import { formatFileSize, formatRelativeTime, normalizeLocalPath, expandPath } fr
 import { parseHostInfoFromPath as parseHostInfo, isInSshTempDir, hasSshPrefix } from './utils/extensionHelpers';
 import { setDiagOutputChannel, refreshDiagEnabled, infoLog } from './utils/diagnosticLog';
 import { setTabPrefixMode, TabPrefixMode } from './utils/connectionPrefix';
-import { buildHostId, describeRoute, routeFields } from './utils/hostId';
+import { buildHostId, describeHostId, describeRoute, routeFields } from './utils/hostId';
 import { bulkDeleteQuestion } from './utils/deleteQuestion';
 import { resolveTreeSelection } from './utils/treeSelection';
 import { normalizeTypedPath, withServerCase } from './utils/windowsServer';
@@ -1034,7 +1034,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const connection = connectionManager.getConnection(mapping.connectionId);
     if (!connection) {
       vscode.window.showErrorMessage(
-        `Connection to ${mapping.connectionId} is not active — reconnect first`,
+        unlinked(`Connection to ${describeHostId(mapping.connectionId)} is not active — reconnect first`),
       );
       return;
     }
@@ -1524,7 +1524,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
       infoLog('host-edit', 'editHost/editing', { hostName: savedHost.name, hostId: savedHost.id });
       const edit = await hostService.promptEditHost(savedHost, savedHosts);
-      if (!edit || !(await mayRename(savedHosts, edit.host.name))) {
+      if (!edit || !(await mayChange(savedHosts, edit.host))) {
         return;
       }
 
@@ -1648,7 +1648,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
 
-      if (!(await mayRename(savedHosts, newName.trim()))) {
+      if (!(await mayChange(savedHosts, { name: newName.trim(), connectionType: savedHost.connectionType }))) {
         return;
       }
 
@@ -3874,7 +3874,7 @@ export function activate(context: vscode.ExtensionContext): void {
       );
       const leaving = staysListed ? [] : [hostConfig];
       const confirm = await vscode.window.showWarningMessage(
-        confirmMsg + removalConsequences(leaving),
+        confirmMsg + removalConsequences(leaving) + lostRoutes([hostConfig]),
         { modal: true },
         'Remove'
       );

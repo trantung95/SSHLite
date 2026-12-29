@@ -58,6 +58,15 @@ describe('showRemoteEnv', () => {
   beforeEach(() => { jest.clearAllMocks(); disposables = registerEnvAndCronCommands(makeCtx()); });
   afterEach(() => disposables.forEach((d) => d.dispose()));
 
+  it('gives accounts that differ only in upper and lower case a tab each: VS Code compares the rest without case', async () => {
+    const run = (vscode.commands.registerCommand as jest.Mock).mock.calls.find((c) => c[0] === 'sshLite.showRemoteEnv')![1];
+    for (const username of ['bob', 'Bob']) {
+      const conn = makeConn(`box:22:${username}`, 'a/b#1');
+      await run({ ...conn, host: { ...conn.host, username } });
+    }
+    expect(mockBuildUri.mock.calls.map((c) => c[2])).toEqual(['env-bob@a_b_1.txt', 'env-Bob@a_b_1.txt']);
+  });
+
   it('returns early when no connections', async () => {
     mockGetAllConnections.mockReturnValue([]);
     await vscode.commands.executeCommand('sshLite.showRemoteEnv');

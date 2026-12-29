@@ -9,7 +9,7 @@ Not published yet. The version number is set at the release.
 - **Jump hosts**: choose a route for a server with **Set Connection Route...**, or use `ProxyJump` of `~/.ssh/config`. Chains work. Two servers with the same address behind different jump hosts keep separate passwords, backups and files.
 - **Proxies**: SOCKS5, HTTP and `ProxyCommand`. A new proxy command is shown and asked about before it runs.
 - **`~/.ssh/config`**: hosts in `Include` files are listed, every `IdentityFile` line is tried, and `%h` and the other tokens in `HostName` and `IdentityFile` are filled in.
-- **`~/.ssh/known_hosts`** is read, so a server that you trust already is not asked about again. The system-wide file, `UserKnownHostsFile` and `GlobalKnownHostsFile` count too. The files are never changed. A config file that an opened folder chooses cannot say which keys are trusted.
+- **`~/.ssh/known_hosts`** is read, so a server that you trust already is not asked about again. The system-wide file, `UserKnownHostsFile`, `GlobalKnownHostsFile` and `HostKeyAlias` count too. The files are never changed. A config file that an opened folder chooses cannot say which keys are trusted.
 - **Server groups**: move servers into groups, run a command or search on a whole group.
 - **Import from PuTTY, WinSCP and FileZilla**. Passwords are not imported. Settings that are not taken over are named.
 - **PuTTY key files** (`.ppk`) of version 2 and 3 can be used to log in, with or without a passphrase: RSA, DSA, ECDSA and Ed25519.
@@ -41,6 +41,8 @@ Not published yet. The version number is set at the release.
 - **Clear Saved Credentials** also removes the password of the proxy, unless another server uses that proxy.
 - A file name filter with a wildcard and a comma, bracket or accented letter could reach its limit on names that do not match.
 - Files found by the filter on an FTP server showed menu entries that need SSH.
+- The marks of a filter were missing for names with capital letters, spaces, `#` or `%`.
+- The remote environment of two accounts that differ only in upper and lower case shared one tab.
 - **Uploading over a file on a Windows server** lost its access rights, hard links and hidden mark, and changed the case of its name.
 - **Port forwards through a Windows server** to `localhost` did not reach programs that listen on 127.0.0.1 only, and a refused connection looked open.
 

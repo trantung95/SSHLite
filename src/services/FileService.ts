@@ -19,6 +19,7 @@ import { formatFileSize, normalizeLocalPath } from '../utils/helpers';
 import { isLikelyBinary, isImageFile, DEFAULT_PROGRESSIVE_CONFIG } from '../types/progressive';
 import { registerTabLabel, buildLocalTempPath, buildAuxTempFileName } from '../utils/connectionPrefix';
 import { infoLog, diagLog } from '../utils/diagnosticLog';
+import { describeHostId } from '../utils/hostId';
 import { unlinked } from '../utils/notificationText';
 import { assertCapability, hasCapability } from '../utils/capabilityGuard';
 import { quoteForAnyShell } from '../utils/remoteShell';
@@ -2803,7 +2804,7 @@ export class FileService {
       const fileName = path.basename(mapping.remotePath);
       console.log(`[SSH Lite Save] FAILED: no connection for ${mapping.connectionId}`);
       vscode.window.showWarningMessage(
-        `Cannot save ${fileName}: connection to ${mapping.connectionId} is no longer active`
+        unlinked(`Cannot save ${fileName}: connection to ${describeHostId(mapping.connectionId)} is no longer active`)
       );
       this.uploadSpinners.get(mapping.localPath)?.dispose();
       this.uploadSpinners.delete(mapping.localPath);

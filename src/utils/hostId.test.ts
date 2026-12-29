@@ -1,4 +1,4 @@
-import { buildHostId, parseHostId, isEndpointHost, defaultPort, buildServerKey, describeIdRoute, describeRoute, routeFields } from './hostId';
+import { buildHostId, parseHostId, isEndpointHost, defaultPort, buildServerKey, describeIdRoute, describeHostId, describeRoute, routeFields } from './hostId';
 
 describe('hostId', () => {
   describe('buildHostId', () => {
@@ -116,5 +116,13 @@ describe('hosts behind a jump host or a proxy', () => {
     expect(describeRoute({ proxyUrl: 'socks5://me@p:1080' })).toBe('via socks5://me@p:1080');
     expect(describeRoute({ proxyCommand: 'nc x' })).toBe('via a proxy command');
     expect(describeRoute({})).toBe('');
+  });
+
+  it('describes an id for the user, without the encoding', () => {
+    expect(describeHostId(buildHostId(direct))).toBe('root@10.0.0.5:22');
+    expect(describeHostId(buildHostId({ ...direct, proxyJump: 'me@a:2200,b' }))).toBe('root@10.0.0.5:22 via me@a:2200, b');
+    expect(describeHostId(buildHostId({ host: 'fe80::1', port: 22, username: 'al' }))).toBe('al@[fe80::1]:22');
+    expect(describeHostId('10.0.0.5:22:')).toBe('10.0.0.5:22');
+    expect(describeHostId('old')).toBe('old');
   });
 });

@@ -26,7 +26,7 @@ To change it later, right-click the server and choose **Set Connection Route...*
 ## If something goes wrong
 
 - **The error names the jump host.** The login there failed, or it does not allow forwarding. Ask its administrator to set `AllowTcpForwarding` to `yes`.
-- **The jump host is not found any more.** It was renamed or removed. SSH Lite tells you before you rename or remove a server that others go through. Set the route of those servers again.
+- **The jump host is not found any more.** It was renamed or removed. SSH Lite tells you before you rename or remove a server that others go through, or change it to FTP. Set the route of those servers again.
 - **The server comes from your SSH config file.** Change its `ProxyJump` line there, then click **Refresh Hosts**.
 
 ## See also

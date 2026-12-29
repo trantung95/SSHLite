@@ -22,21 +22,28 @@ function throughByName(accounts: readonly IHostConfig[]): string {
   return `${names} ${through.length === 1 ? 'goes' : 'go'} through "${accounts[0].name}" by that name. `;
 }
 
-/** Asks before a server gets another name that others use to go through it. True when it may. */
-export async function mayRename(accounts: readonly IHostConfig[], newName: string): Promise<boolean> {
-  const through = accounts.every((h) => h.name === newName) ? '' : throughByName(accounts);
-  return !through || 'Rename' === await vscode.window.showWarningMessage(
-    `${through}If you rename it, their route must be set again. Rename it?`,
+/** Asks before a change after which others cannot go through a server by its name any more. True when it may be made. */
+export async function mayChange(accounts: readonly IHostConfig[], to: Pick<IHostConfig, 'name' | 'connectionType'>): Promise<boolean> {
+  const renamed = accounts.some((h) => h.name !== to.name);
+  const through = renamed || to.connectionType === 'ftp' ? throughByName(accounts) : '';
+  if (!through) {
+    return true;
+  }
+  const [change, button] = renamed ? ['rename it', 'Rename'] : ['change it to FTP', 'Change'];
+  return button === await vscode.window.showWarningMessage(
+    `${through}If you ${change}, their route must be set again. ${button} it?`,
     { modal: true },
-    'Rename'
+    button
   );
 }
 
-/** The part of the Remove Host question about servers that go through this one. */
+/** The part of the questions of Remove Host and Remove User about servers that go through this one. */
 export function lostRoutes(accounts: readonly IHostConfig[]): string {
   const service = HostService.getInstance();
-  // An entry of the SSH config file with the same name takes its place
-  const nameStays = accounts.some((h) => service.isInSSHConfig(h.id) && !service.isInSSHConfig(h.id, h.name));
+  const leaving = new Set(accounts.map((h) => h.id));
+  // Another account, or an entry of the SSH config file with the same name, takes its place
+  const nameStays = service.getAllHosts().some((h) => h.name === accounts[0]?.name && getConnectionType(h) === 'ssh' && !leaving.has(h.id))
+    || accounts.some((h) => h.source === 'saved' && service.isInSSHConfig(h.id) && !service.isInSSHConfig(h.id, h.name));
   const through = nameStays ? '' : throughByName(accounts);
   return through && ` ${through}If you remove it, they cannot connect until their route is set again.`;
 }
