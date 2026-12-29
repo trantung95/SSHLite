@@ -146,7 +146,8 @@ export class HostService {
     }
 
     for (const host of savedHosts) {
-      hostMap.set(host.id, host);
+      const knownHostsFiles = hostMap.get(host.id)?.knownHostsFiles;
+      hostMap.set(host.id, knownHostsFiles ? { ...host, knownHostsFiles } : host);
     }
 
     return withGroups(Array.from(hostMap.values()).sort((a, b) => a.name.localeCompare(b.name)));
@@ -164,6 +165,16 @@ export class HostService {
     return path.join(os.homedir(), '.ssh', 'config');
   }
 
+  /**
+   * True when an opened folder names the SSH config file. Such a file must not say which host
+   * keys are trusted, nor put environment variables into a path, which could be on a server.
+   */
+  private isSSHConfigFromWorkspace(): boolean {
+    const setting = vscode.workspace.getConfiguration('sshLite').inspect?.<string>('sshConfigPath');
+    const chosen = setting?.workspaceFolderValue ?? setting?.workspaceValue;
+    return !!chosen && chosen !== setting?.globalValue;
+  }
+
   private sshConfigHost(name: string, settings: SSHSettings, defaultUsername: string): IHostConfig {
     const first = (value: string | string[] | undefined): string | undefined => [value].flat()[0];
     const host = first(settings.HostName) || name;
@@ -176,8 +187,9 @@ export class HostService {
       hostKeyAlias: first(settings.HostKeyAlias),
       proxyJump: via === 'ProxyJump' ? first(settings.ProxyJump) : undefined,
     };
+    const fromWorkspace = this.isSSHConfigFromWorkspace();
     const files = (value: string | string[] | undefined): string[] => [...new Set([value ?? []].flat()
-      .filter((file) => file && file.toLowerCase() !== 'none').map((file) => expandPath(fillPath(file, inPaths))))];
+      .filter((file) => file && file.toLowerCase() !== 'none').map((file) => expandPath(fillPath(file, inPaths, fromWorkspace ? {} : process.env))))];
     const keys = files(settings.IdentityFile);
     const { UserKnownHostsFile: user, GlobalKnownHostsFile: system } = settings;
     const tokens: Record<string, string> = { h: host, p: String(port), r: username, n: name, '%': '%' };
@@ -194,7 +206,7 @@ export class HostService {
       privateKeyPath: keys[0],
       ...(keys.length > 1 ? { privateKeyPaths: keys } : {}),
       source: 'ssh-config',
-      ...(user || system ? { knownHostsFiles: { user: user ? files(user) : undefined, system: system ? files(system) : undefined } } : {}),
+      ...(!fromWorkspace && (user || system) ? { knownHostsFiles: { user: user ? files(user) : undefined, system: system ? files(system) : undefined } } : {}),
       ...route,
     };
   }

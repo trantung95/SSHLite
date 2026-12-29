@@ -49,11 +49,11 @@ function remove(container: string): void {
 }
 afterAll(() => started.forEach(remove));
 
-// The file for all users: only Windows lets a test put it elsewhere, so the SSH config names it for the others
+// The file for all users: only Windows lets a test put it elsewhere, so the SSH config names it
 const programData = fs.mkdtempSync(path.join(os.tmpdir(), 'program-data-'));
 const realProgramData = process.env.ProgramData;
 const systemFile = path.join(programData, 'ssh', 'ssh_known_hosts');
-const globalLine = process.platform === 'win32' ? '' : `  GlobalKnownHostsFile ${systemFile}`;
+const globalLine = `  GlobalKnownHostsFile ${systemFile}`;
 
 let memory: ReturnType<typeof useMemory>;
 const open: SSHConnection[] = [];
@@ -167,6 +167,15 @@ describe('known hosts files of OpenSSH', () => {
     expect((await c.exec('cat ~/whoami.txt')).trim()).toBe('debian');
     expect([...questions(), ...warnings()]).toEqual([]);
     expect(fs.readFileSync(systemFile, 'utf-8')).toBe(before);
+  });
+
+  (process.platform === 'win32' ? it : it.skip)('the default file of Windows is read, but asks once', async () => {
+    const host = given(`Host debian\n  HostName 127.0.0.1\n  Port ${LAB.debian}\n  User testuser\n`)('debian');
+    fs.writeFileSync(systemFile, keysOf(lab('debian'), address));
+    await login(host);
+    await login(host);
+    expect(questions()).toEqual([expect.stringContaining(`The file ${systemFile} lists this key for this server.`)]);
+    expect(warnings()).toEqual([]);
   });
 
   it('a revoked, another and an excepted key there have their usual answers', async () => {

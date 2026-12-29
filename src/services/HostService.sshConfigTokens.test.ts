@@ -7,7 +7,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { clearMockConfig } from '../__mocks__/vscode';
+import { clearMockConfig, setMockConfig, workspace } from '../__mocks__/vscode';
 import { expandProxyCommand } from '../connection/proxyCommand';
 import { resolveJumpHost } from '../connection/jumpHosts';
 import { HostService } from './HostService';
@@ -103,6 +103,48 @@ describe('UserKnownHostsFile and GlobalKnownHostsFile', () => {
     given('Host web', '  UserKnownHostsFile none', 'Host plain', '  User joe');
     expect(host('web').knownHostsFiles).toEqual({ user: [], system: undefined });
     expect(host('plain')).not.toHaveProperty('knownHostsFiles');
+  });
+
+  it('stay with a saved host that takes the place of the entry', () => {
+    given('Host web', '  HostName 10.0.0.5', '  User joe', '  UserKnownHostsFile /own');
+    setMockConfig('sshLite.hosts', [{ name: 'saved', host: '10.0.0.5', port: 22, username: 'joe' }, { name: 'other', host: '10.0.0.6', port: 22, username: 'joe' }]);
+    expect(host('web')).toBeUndefined();
+    expect(host('saved')).toMatchObject({ source: 'saved', knownHostsFiles: { user: ['/own'] } });
+    expect(host('other')).not.toHaveProperty('knownHostsFiles');
+  });
+
+  describe('when an opened folder names the SSH config file', () => {
+    const real = workspace.getConfiguration;
+    afterEach(() => { workspace.getConfiguration = real; });
+    const setIn = (setting: { globalValue?: string; workspaceValue?: string; workspaceFolderValue?: string }): void => {
+      workspace.getConfiguration = ((section?: string) => ({ ...real(section), inspect: () => setting })) as unknown as typeof real;
+    };
+    const own = path.join(sshFolder, 'config');
+
+    it.each([
+      ['the workspace', { workspaceValue: own }],
+      ['a folder of it', { workspaceFolderValue: own, globalValue: '/mine' }],
+    ])('they are ignored: set for %s', (_name, setting) => {
+      process.env.SSHLITE_TOKEN_TEST = 'secret';
+      setMockConfig('sshLite.sshConfigPath', own);
+      setIn(setting);
+      given('Host web', '  HostName %h.example.com', '  UserKnownHostsFile /theirs', '  GlobalKnownHostsFile none',
+        '  IdentityFile //server/${SSHLITE_TOKEN_TEST}', '  IdentityFile /k_%n', 'Host gw-*', '  UserKnownHostsFile /theirs');
+      expect(host('web')).not.toHaveProperty('knownHostsFiles');
+      expect(HostService.getInstance().getSSHConfigHost('gw-1', 'joe')).not.toHaveProperty('knownHostsFiles');
+      // The rest of the file still works
+      expect(host('web')).toMatchObject({ host: 'web.example.com', privateKeyPaths: ['//server/${SSHLITE_TOKEN_TEST}', '/k_web'] });
+    });
+
+    it.each([
+      ['the user settings', { globalValue: own }],
+      ['both, with the same file', { globalValue: own, workspaceValue: own }],
+    ])('they count: set in %s', (_name, setting) => {
+      setMockConfig('sshLite.sshConfigPath', own);
+      setIn(setting);
+      given('Host web', '  UserKnownHostsFile /mine');
+      expect(host('web').knownHostsFiles).toEqual({ user: ['/mine'], system: undefined });
+    });
   });
 
   it('count for a jump host from the same file', () => {

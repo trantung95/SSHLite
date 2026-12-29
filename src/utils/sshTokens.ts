@@ -35,7 +35,7 @@ export interface TokenValues {
 }
 
 /** The path without its tokens; as written when `ssh` would refuse it. */
-export function fillPath(path: string, o: TokenValues): string {
+export function fillPath(path: string, o: TokenValues, variables: NodeJS.ProcessEnv): string {
   if (!/%|\$\{/.test(path)) {
     return path;
   }
@@ -58,5 +58,5 @@ export function fillPath(path: string, o: TokenValues): string {
     p: port,
     r: o.username,
     u: localUser,
-  }, process.env) ?? path;
+  }, variables) ?? path;
 }

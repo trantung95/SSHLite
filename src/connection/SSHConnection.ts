@@ -181,6 +181,10 @@ async function verifyHostKey(
       const others = listed.others.filter((o) => o.file === file).map((o) => `${o.type} SHA256:${getHostKeyFingerprint(o.key)}`);
       notes.push(`${fileName(file)} knows this server by another key (${others.join(', ')}).`);
     }
+    if (listed.vouched) {
+      notes.push(`${fileName(listed.vouched)} lists this key for this server. `
+        + 'Another user of this computer may be able to change that file, so SSH Lite asks once.');
+    }
     if (listed.authority) {
       notes.push(`${fileName(listed.authority)} trusts this server through a certificate authority. `
         + 'SSH Lite cannot check host certificates, so compare the fingerprint yourself.');

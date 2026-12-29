@@ -24,13 +24,15 @@ export type KnownHostsResult =
   | { kind: 'changed'; listed: Buffer }
   /**
    * No key of this type is listed: `others` has the keys of other types, `unreadable` the files that
-   * could not be read, `authority` the file that trusts the server through a certificate authority.
+   * could not be read, `authority` the file that trusts the server through a certificate authority,
+   * `vouched` the file that lists this key but is not enough to trust it.
    */
   | {
     kind: 'unknown';
     others: { type: string; key: Buffer; file: string }[];
     unreadable: { file: string; message: string }[];
     authority?: string;
+    vouched?: string;
   };
 
 /** ssh2's default order. An RSA key signs with any of the last three. */
@@ -43,7 +45,11 @@ export function knownHostsPath(): string {
   return path.join(os.homedir(), '.ssh', 'known_hosts');
 }
 
-/** The file for all users of this computer, where OpenSSH has it. */
+/**
+ * The file for all users of this computer, where OpenSSH has it. On Windows any user can create the
+ * folder when OpenSSH Server is not installed, and Node.js cannot tell who owns it. There, a key
+ * in this file is only mentioned in the question; the other lines count as everywhere.
+ */
 export function systemKnownHostsPath(): string {
   return process.platform === 'win32'
     ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'ssh', 'ssh_known_hosts')
@@ -136,19 +142,22 @@ export function checkKnownHosts(host: string, port: number, key: Buffer, files?:
   }
   // The key of a certificate authority is not a key of the server: it signs host certificates, which ssh2 cannot check
   const listed = keys.filter((k) => !k.marker);
-  if (listed.some((k) => k.blob.equals(key))) {
+  const doubtful = process.platform === 'win32' && !files?.system ? systemKnownHostsPath() : undefined;
+  const same = listed.filter((k) => k.blob.equals(key));
+  if (same.some((k) => k.file !== doubtful)) {
     return { kind: 'match' };
   }
   const type = keyType(key);
-  const other = listed.find((k) => k.type === type);
+  const other = listed.find((k) => k.type === type && !same.includes(k) && !(same.length && k.file === doubtful));
   if (other) {
     return { kind: 'changed', listed: other.blob };
   }
   return {
     kind: 'unknown',
-    others: listed.map((k) => ({ type: k.type, key: k.blob, file: k.file })),
+    others: listed.filter((k) => !same.includes(k)).map((k) => ({ type: k.type, key: k.blob, file: k.file })),
     unreadable,
     authority: keys.find((k) => k.marker === '@cert-authority')?.file,
+    vouched: same[0]?.file,
   };
 }
 

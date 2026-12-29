@@ -34,11 +34,12 @@ const writeLines = (file: string, lines: string[]): void => {
 };
 const given = (...lines: string[]): void => writeLines(knownHostsPath(), lines);
 
-// The file for all users: only Windows lets a test put it elsewhere, the others name it as the SSH config does
+// The file for all users: only Windows lets a test put it elsewhere
 const programData = fs.mkdtempSync(path.join(os.tmpdir(), 'program-data-'));
 process.env.ProgramData = programData;
 const systemFile = path.join(programData, 'ssh', 'ssh_known_hosts');
-const files = process.platform === 'win32' ? undefined : { system: [systemFile] };
+/** As the SSH config names it; without this, it is the default file only on Windows. */
+const files = { system: [systemFile] };
 const givenSystem = (...lines: string[]): void => writeLines(systemFile, lines);
 
 afterEach(() => {
@@ -85,7 +86,7 @@ describe('which lines are about a server', () => {
     given(`@cert-authority *.lan ${text(ed)}`);
     // Not trusted when the server shows the same key, not "changed" when it shows another one of that type
     for (const shown of [ed, otherEd]) {
-      expect(checkKnownHosts('web.lan', 22, blob(shown))).toEqual({ kind: 'unknown', others: [], unreadable: [], authority: knownHostsPath() });
+      expect(checkKnownHosts('web.lan', 22, blob(shown))).toEqual({ kind: 'unknown', others: [], unreadable: [], authority: knownHostsPath(), vouched: undefined });
     }
     expect(checkKnownHosts('web', 22, blob(ed))).toMatchObject({ kind: 'unknown', authority: undefined });
     expect(preferListedKeys('web.lan', 22)).toBeUndefined();
@@ -135,6 +136,28 @@ describe('the file for all users of the computer', () => {
     given(`@revoked web ${text(ed)}`);
     givenSystem(`web ${text(ed)}`);
     expect(kind('web', 22, ed)).toBe('revoked');
+  });
+
+  it('on Windows, where any user may be able to create it, does not give trust by itself', () => {
+    const { platform } = process;
+    try {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      givenSystem(`web ${text(otherEd)}`, `web ${text(ed)}`, `web ${text(ecdsa)}`, `@revoked bad ${text(ed)}`, `moved ${text(otherEd)}`);
+      const ask = (host: string) => checkKnownHosts(host, 22, blob(ed));
+      expect(ask('web')).toMatchObject({ kind: 'unknown', vouched: systemFile, others: [{ type: 'ssh-ed25519' }, { type: 'ecdsa-sha2-nistp256' }] });
+      expect(ask('bad')).toMatchObject({ kind: 'revoked', file: systemFile });
+      expect(ask('moved').kind).toBe('changed');
+      // It cannot take back what the file of the user says
+      given(`web ${text(otherEd)}`);
+      expect(ask('web')).toEqual({ kind: 'changed', listed: blob(otherEd) });
+      given(`web ${text(ed)}`);
+      expect(ask('web').kind).toBe('match');
+      // The user named the file in the SSH config
+      given('');
+      expect(checkKnownHosts('web', 22, blob(ed), files).kind).toBe('match');
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
   });
 
   it('may be unreadable, or have a file where its folder should be', () => {
@@ -250,6 +273,16 @@ describe('connecting', () => {
     expect(questions()).toBe(0);
     expect(stored(port)).toBe(fingerprint(ecdsa));
     expect(fs.readFileSync(systemFile, 'utf-8')).toBe(before);
+  });
+
+  (process.platform === 'win32' ? it : it.skip)('asks once about a key that only the default file on Windows lists', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private] });
+    givenSystem(`[127.0.0.1]:${port} ${text(ed)}`);
+    await connect(port, {});
+    expect(window.showInformationMessage.mock.calls[0][0]).toContain(`The file ${systemFile} lists this key for this server. Another user`);
+    await connection!.disconnect();
+    await connect(port, {});
+    expect(questions()).toBe(1);
   });
 
   it('names the other files in the question and in the refusal', async () => {
