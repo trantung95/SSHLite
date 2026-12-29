@@ -1941,6 +1941,7 @@
     "test:coverage": "jest --coverage",
     "test:docker": "jest --config jest.docker.config.js --no-coverage",
     "test:docker:search-tools": "jest --config jest.docker.search-tools.config.js --no-coverage",
+    "test:lab": "jest --config jest.lab.config.js --no-coverage",
     "test:multios": "jest --config jest.multios.config.js --no-coverage",
     "test:windows-server": "jest --config jest.windows-server.config.js",
     "test:windows-client": "jest --config jest.windows-client.config.js --no-coverage",
