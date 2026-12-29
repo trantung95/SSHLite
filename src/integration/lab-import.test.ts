@@ -215,7 +215,7 @@ describe('a PuTTY .reg export', () => {
 
   it.each(DISTRIBUTIONS)('connects with the imported entry on %s, asking for the password', async (name) => {
     const connection = await connect(`${name} (PuTTY)`, 'testpass');
-    expect((await connection!.exec('cat whoami.txt')).trim()).toBe(hostnameOf(name));
+    expect((await connection!.exec('cat /etc/hostname')).trim()).toBe(hostnameOf(name));
     expect(prompts.at(-1)).toContain('testuser@127.0.0.1');
   });
 
@@ -262,7 +262,7 @@ describe('a WinSCP.ini found in the usual place', () => {
 
   it.each(DISTRIBUTIONS)('connects with the imported entry on %s', async (name) => {
     const connection = await connect(name, 'testpass');
-    expect((await connection!.exec('cat whoami.txt')).trim()).toBe(hostnameOf(name));
+    expect((await connection!.exec('cat /etc/hostname')).trim()).toBe(hostnameOf(name));
   });
 
   it('connects the imported FTP site and lists its folder', async () => {
@@ -295,7 +295,7 @@ describe('a FileZilla sitemanager.xml', () => {
 
   it.each(DISTRIBUTIONS)('connects with the imported entry on %s', async (name) => {
     const connection = await connect(name, 'testpass');
-    expect((await connection!.exec('cat whoami.txt')).trim()).toBe(hostnameOf(name));
+    expect((await connection!.exec('cat /etc/hostname')).trim()).toBe(hostnameOf(name));
   });
 
   it('reports a wrong password typed for an imported entry, then connects with the right one', async () => {
@@ -360,6 +360,6 @@ async function forgetSession(name: string): Promise<void> {
 
   it.each(DISTRIBUTIONS)('connects with the imported entry on %s', async (name) => {
     const connection = await connect(`reg ${name}`, 'testpass');
-    expect((await connection!.exec('cat whoami.txt')).trim()).toBe(hostnameOf(name));
+    expect((await connection!.exec('cat /etc/hostname')).trim()).toBe(hostnameOf(name));
   });
 });
