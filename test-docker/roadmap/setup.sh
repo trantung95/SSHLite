@@ -7,7 +7,12 @@ if command -v apk >/dev/null; then
   apk add --no-cache openssh-server busybox-extras
   [ "$FLAVOR" = bare ] || apk add --no-cache tar zip unzip xz bzip2
 elif command -v apt-get >/dev/null; then
-  apt-get update
+  # Some caches between here and the mirror serve broken files: ask for fresh ones, and try again
+  printf 'Acquire::http::No-Cache "true";\nAcquire::http::Pipeline-Depth "0";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99lab
+  for _ in 1 2 3 4 5; do
+    apt-get update -o APT::Update::Error-Mode=any && break
+    rm -rf /var/lib/apt/lists/*; sleep 3
+  done
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server zip unzip xz-utils bzip2 procps busybox
   rm -rf /var/lib/apt/lists/*
 elif command -v dnf >/dev/null; then

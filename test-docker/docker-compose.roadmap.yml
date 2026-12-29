@@ -23,7 +23,7 @@ services:
     networks: [front, inner-a]
   bastion-b:
     <<: *server
-    build: { <<: *build, args: { BASE: "debian:bookworm-slim" } }
+    build: { <<: *build, args: { BASE: "ubuntu:24.04" } }
     hostname: bastion-b
     ports: ["127.0.0.1:23002:22"]
     networks: [front, inner-b]
