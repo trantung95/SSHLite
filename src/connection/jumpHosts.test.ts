@@ -94,6 +94,12 @@ describe('finding a jump host by name', () => {
     expect(via('me@10.0.0.1:2222').privateKeyPath).toBe('/key');
   });
 
+  it('takes the key of a saved host that is reached through the same jump host', () => {
+    saved({ name: 'second', host: '10.0.0.2', port: 22, username: 'me', proxyJump: 'a@first', privateKeyPath: '/key' });
+    expect(via('a@first,me@10.0.0.2').privateKeyPath).toBe('/key');
+    expect(via('me@10.0.0.2').privateKeyPath).toBeUndefined();
+  });
+
   it('prefers the account with the user of the target, and does not use FTP servers', () => {
     saved(
       { name: 'files', host: 'f', port: 21, username: 'x', connectionType: 'ftp' },
