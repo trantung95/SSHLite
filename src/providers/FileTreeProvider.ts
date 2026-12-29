@@ -2244,6 +2244,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
         // Execute find command on remote server (fd / mdfind when available)
         const results = await connection.searchFiles(currentPath, pattern, {
           searchContent: false, // Filename search
+          filePattern: this.wholeNamePattern(pattern),
           caseSensitive: false,
           maxResults,
           nativeTools: vscode.workspace.getConfiguration('sshLite').get<'auto' | 'off'>('searchNativeTools', 'auto'),
@@ -2255,6 +2256,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
         }
 
         // Convert search results to IRemoteFile format
+        if (results.length >= maxResults) { hitLimit = true; }
         const files: IRemoteFile[] = this.withMatchingName(results, pattern).map((r) => ({
           name: path.posix.basename(r.path),
           path: r.path,
@@ -2280,10 +2282,6 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
         if (newFiles.length > 0) {
           this.deepFilterResults.set(connection.id, newFiles);
           totalCount += newFiles.length;
-          // Check if this connection hit the limit
-          if (results.length >= maxResults) {
-            hitLimit = true;
-          }
         }
 
         activityService.completeActivity(activityId, `${results.length} results`);
@@ -2645,6 +2643,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       // Search for files/folders matching the pattern (fd / mdfind when available)
       const found = await connection.searchFiles(basePath, pattern, {
         searchContent: false,
+        filePattern: this.wholeNamePattern(pattern),
         caseSensitive: false,
         maxResults,
         findType,
@@ -2736,6 +2735,15 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       }
     }
     return false;
+  }
+
+  /**
+   * A filter with a wildcard as an include pattern, so that the limit of the server search counts whole names
+   * only. Include patterns look at letter case and give more characters a meaning: undefined for those.
+   */
+  private wholeNamePattern(pattern: string): string | undefined {
+    if (!/[*?]/.test(pattern) || !/^[!-~]([ -~]*[!-~])?$/.test(pattern) || /[,{}[\]\\/]/.test(pattern)) { return undefined; }
+    return pattern.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
   }
 
   /** The server search finds "*text*" in a name, also when the text has a wildcard: "*.js" finds "package.json". */
