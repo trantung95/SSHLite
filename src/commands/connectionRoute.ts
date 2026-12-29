@@ -10,6 +10,7 @@ import { infoLog } from '../utils/diagnosticLog';
 import { buildHostId, buildServerKey, describeRoute, isEndpointHost, routeFields } from '../utils/hostId';
 import { parseProxyUrl, splitProxyPassword } from '../utils/proxyUrl';
 import { applyHostEdit, disconnectAccounts, liveAccounts } from './hostAccounts';
+import { unlinked } from '../utils/notificationText';
 
 /** The answer of {@link askRoute}. `keepPassword` saves a password that was typed in a proxy address. */
 export interface RouteAnswer {
@@ -113,7 +114,7 @@ async function askJumpHost(server: Server, current: string | undefined): Promise
     const text = jumpHostText(picked.host, all);
     const wrong = text ? check(text) : 'its name holds a comma, or another host has the same name. Rename it first.';
     if (!text || wrong) {
-      void vscode.window.showErrorMessage(`"${picked.host.name}" cannot be the jump host: ${wrong}`);
+      void vscode.window.showErrorMessage(unlinked(`"${picked.host.name}" cannot be the jump host: ${wrong}`));
       return undefined;
     }
     return { route: routeFields({ proxyJump: text }) };
@@ -165,13 +166,13 @@ export async function setConnectionRoute(item: ServerTreeItem): Promise<boolean>
   const hosts = HostService.getInstance();
   const { name } = item.primaryHost;
   if (getConnectionType(item.primaryHost) === 'ftp') {
-    void vscode.window.showInformationMessage(`"${name}" is an FTP server. SSH Lite always connects to those directly.`);
+    void vscode.window.showInformationMessage(unlinked(`"${name}" is an FTP server. SSH Lite always connects to those directly.`));
     return false;
   }
   const saved = item.hosts.filter((h) => h.source === 'saved');
   if (saved.length === 0) {
     const open = await vscode.window.showInformationMessage(
-      `"${name}" comes from your SSH config file. Change its ProxyJump or ProxyCommand line there, then click Refresh Hosts.`, 'Open File');
+      unlinked(`"${name}" comes from your SSH config file. Change its ProxyJump or ProxyCommand line there, then click Refresh Hosts.`), 'Open File');
     if (open) {
       await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(hosts.getSSHConfigFileOf(name)));
     }
@@ -195,8 +196,8 @@ export async function setConnectionRoute(item: ServerTreeItem): Promise<boolean>
   const others = hosts.getAllHosts().filter((h) => !isEndpointHost(h) && !saved.some((s) => s.id === h.id));
   const taken = changes.find(({ to }) => others.some((h) => h.id === to.id));
   if (taken) {
-    void vscode.window.showErrorMessage(
-      `"${name}" was not changed: ${taken.to.username}@${taken.to.host}:${taken.to.port} with this route is already in the Hosts panel.`);
+    void vscode.window.showErrorMessage(unlinked(
+      `"${name}" was not changed: ${taken.to.username}@${taken.to.host}:${taken.to.port} with this route is already in the Hosts panel.`));
     return false;
   }
   if (liveAccounts(moved).length > 0) {

@@ -228,3 +228,25 @@ it('refuses a file that is far too large without reading it', async () => {
   expect(vscode.workspace.fs.readFile).not.toHaveBeenCalled();
   expect(messages('showErrorMessage').at(-1)).toContain('too large');
 });
+
+it('leaves a saved server in its group when the file brings a new user for it', async () => {
+  stored = {
+    'sshLite.hosts': [{ name: 'web', host: 'web.example', port: 22, username: 'root' }],
+    'sshLite.hostGroups': { 'web.example:22': 'dev' },
+  };
+  openFile(write('g.xml', filezilla(
+    `<Folder>prod${site('deploy', 'web.example', '<User>deploy</User>')}${site('new', 'db.example')}</Folder>`)));
+  picks = ['FileZilla'];
+  await importFrom(all);
+  expect(saved()).toHaveLength(3);
+  expect(stored['sshLite.hostGroups']).toEqual({ 'web.example:22': 'dev', 'db.example:22': 'prod' });
+});
+
+it('does not turn a name of the file into a link in the message about left out entries', async () => {
+  openFile(write('l.xml', filezilla('<Server><Host>h</Host><Protocol>7</Protocol><Name>[Fix](command:x.y)</Name></Server>')));
+  picks = ['FileZilla'];
+  await importFrom(all);
+  const [message] = messages('showErrorMessage');
+  expect(message).toContain('[Fix] (command:x.y)');
+  expect(message).not.toContain('](');
+});

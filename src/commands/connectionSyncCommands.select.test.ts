@@ -191,3 +191,59 @@ describe('import: one row on the page is one connection of the file', () => {
     expect(savedHosts().map((h) => h.name)).toEqual(['Bravo']);
   });
 });
+
+describe('import: rows that cannot be read', () => {
+  let disposables: { dispose(): void }[];
+  let update: jest.Mock;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    clearMockConfig();
+    (commands as any)._clearRegistry();
+    (HostService as any)._instance = undefined;
+    (CredentialService as any)._instance = undefined;
+    (ConnectionPortabilityService as any)._instance = undefined;
+    update = jest.fn().mockResolvedValue(undefined);
+    const real = workspace.getConfiguration;
+    jest.spyOn(workspace, 'getConfiguration').mockImplementation((section?: string) => ({ ...real(section), update }));
+    disposables = registerConnectionSyncCommands({ extensionVersion: '0.10.0', now: () => 'T' });
+  });
+  afterEach(() => {
+    disposables.forEach((d) => d.dispose());
+    jest.restoreAllMocks();
+  });
+
+  const importFile = (hosts: object[]) => {
+    const json = JSON.stringify({ schema: 'sshlite-connections', version: 2, hosts, credentials: {} });
+    (window.showOpenDialog as jest.Mock).mockResolvedValueOnce([Uri.file('/x.json')]);
+    (workspace.fs.readFile as jest.Mock).mockReset().mockResolvedValueOnce(Buffer.from(json, 'utf8'));
+    return commands.executeCommand('sshLite.importConnections');
+  };
+  const savedHosts = () => (update.mock.calls.filter((c) => c[0] === 'hosts').at(-1)?.[1] ?? []) as Array<{ name: string }>;
+  const shown = (kind: 'showWarningMessage' | 'showErrorMessage') => String((window[kind] as jest.Mock).mock.calls[0]?.[0]);
+
+  it.each([
+    ['a number as jump host', { proxyJump: 5 }],
+    ['half a character in the jump host', { proxyJump: 'a\ud800' }],
+    ['a number as proxy address', { proxyUrl: 5 }],
+    ['a list as proxy command', { proxyCommand: ['x'] }],
+  ])('names a row with %s and imports the others', async (_what, route) => {
+    await importFile([{ ...A, ...route }, B]);
+    expect(shown('showWarningMessage')).toContain('connection 1 "Alpha"');
+    expect(savedHosts().map((h) => h.name)).toEqual(['Bravo']);
+  });
+
+  const link = '[Fix](command:workbench.action.reloadWindow)';
+
+  it('does not turn a name of the file into a link', async () => {
+    await importFile([{ ...A, name: link, host: 'two words' }, B]);
+    expect(shown('showWarningMessage')).toContain('[Fix] (command:');
+    expect(shown('showWarningMessage')).not.toContain('](');
+  });
+
+  it('does not either when nothing is left to import', async () => {
+    await importFile([{ ...A, name: link, host: 'two words' }]);
+    expect(shown('showErrorMessage')).toContain('[Fix] (command:');
+    expect(shown('showErrorMessage')).not.toContain('](');
+  });
+});

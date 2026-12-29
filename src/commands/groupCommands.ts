@@ -12,6 +12,7 @@ import { hasCapability } from '../utils/capabilityGuard';
 import { isEndpointHost } from '../utils/hostId';
 import { resolveTreeSelection } from '../utils/treeSelection';
 import { infoLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 
 export interface GroupCommandContext {
   /** Redraw the Hosts panel. */
@@ -194,7 +195,7 @@ async function connectGroup(group: string, capability: 'supportsExec' | 'support
   const ftpNote = ftp.length > 0 ? [`${ftp.join(', ')} (${FTP_LEFT_OUT})`] : [];
   const sshServers = servers.size - ftp.length;
   if (sshServers === 0) {
-    vscode.window.showErrorMessage(`The group "${group}" has no SSH server. ${FTP_LEFT_OUT}.`);
+    vscode.window.showErrorMessage(unlinked(`The group "${group}" has no SSH server. ${FTP_LEFT_OUT}.`));
     return undefined;
   }
 
@@ -213,7 +214,7 @@ async function connectGroup(group: string, capability: 'supportsExec' | 'support
       failed.push(...waiting.map((a) => `${a[0].name} (not connected)`));
     } else {
       const finished = await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: `Connecting the servers of "${group}"`, cancellable: true },
+        { location: vscode.ProgressLocation.Notification, title: unlinked(`Connecting the servers of "${group}"`), cancellable: true },
         async (progress, token) => {
           // One after the other: each login may ask for a password
           for (const [index, accounts] of waiting.entries()) {
@@ -225,7 +226,7 @@ async function connectGroup(group: string, capability: 'supportsExec' | 'support
               failed.push(`${accounts[0].name} (no user added)`);
               continue;
             }
-            progress.report({ message: `${index + 1} of ${waiting.length}: ${account.name}` });
+            progress.report({ message: unlinked(`${index + 1} of ${waiting.length}: ${account.name}`) });
             const cancel = token.onCancellationRequested(() => void manager.disconnect(account.id));
             try {
               const credential = CredentialService.getInstance().listCredentials(account.id)[0];
@@ -244,14 +245,14 @@ async function connectGroup(group: string, capability: 'supportsExec' | 'support
         return undefined;
       }
       if (failed.length > 0 && connections.length > 0) {
-        void vscode.window.showWarningMessage(`Could not connect: ${failed.join('; ')}. The other servers go on.`);
+        void vscode.window.showWarningMessage(unlinked(`Could not connect: ${failed.join('; ')}. The other servers go on.`));
       }
     }
   }
 
   const leftOut = [...ftpNote, ...unable, ...failed];
   if (connections.length === 0) {
-    vscode.window.showErrorMessage(`No server in "${group}" is connected: ${leftOut.join('; ')}`);
+    vscode.window.showErrorMessage(unlinked(`No server in "${group}" is connected: ${leftOut.join('; ')}`));
     return undefined;
   }
   return { connections, leftOut };
@@ -286,7 +287,7 @@ async function searchInGroup(context: GroupCommandContext, item: unknown): Promi
     panel.addScope(context.currentFolder(connection.id), connection);
   }
   if (found.leftOut.length > 0) {
-    void vscode.window.showInformationMessage(`Not searched: ${found.leftOut.join('; ')}`);
+    void vscode.window.showInformationMessage(unlinked(`Not searched: ${found.leftOut.join('; ')}`));
   }
 }
 
@@ -297,7 +298,7 @@ export function registerGroupCommands(context: GroupCommandContext): vscode.Disp
         await run(item, items);
       } catch (error) {
         infoLog('host-groups', 'command-failed', { command: id, error: (error as Error).message });
-        vscode.window.showErrorMessage(`SSH Lite: ${(error as Error).message}`);
+        vscode.window.showErrorMessage(unlinked(`SSH Lite: ${(error as Error).message}`));
       }
     });
   return [

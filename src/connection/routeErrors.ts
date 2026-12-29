@@ -1,4 +1,5 @@
 import { AuthenticationError, ConnectionError, SSHError } from '../types';
+import { unlinked } from '../utils/notificationText';
 
 /** What a failure on the way to a server says about the next try. */
 interface RouteFailure {
@@ -21,14 +22,15 @@ export function isPermanentRouteError(error: unknown): boolean {
 }
 
 export function routeError(message: string, o: { permanent?: boolean; login?: boolean; cause?: Error } = {}): SSHError {
-  const error = o.login ? new AuthenticationError(message, o.cause) : new ConnectionError(message, o.cause);
+  const text = unlinked(message); // holds names from settings, imported files and servers
+  const error = o.login ? new AuthenticationError(text, o.cause) : new ConnectionError(text, o.cause);
   failures.set(error, { permanent: !!(o.permanent || o.login) });
   return error;
 }
 
 /** The user said no, or disconnected. */
 export function cancelledError(message: string): SSHError {
-  return new SSHError(message, 'CANCELLED');
+  return new SSHError(unlinked(message), 'CANCELLED');
 }
 
 /** The error of a login to a jump host, with the name of that jump host in front. */

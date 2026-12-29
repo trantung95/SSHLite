@@ -207,6 +207,19 @@ describe('group commands', () => {
       expect(warn().mock.calls[1][0]).toMatch(/Could not connect.*c/);
     });
 
+    it('does not turn a server name or a server answer into a link', async () => {
+      const link = '[Fix](command:x.y)';
+      const bad = host(link);
+      listed.push(bad);
+      (stored.hostGroups as Record<string, string>)[`${link}:22`] = 'Web';
+      failures.set(bad.id, new Error(`refused, see ${link}`));
+      warn().mockResolvedValueOnce('Connect Them First');
+      await run('sshLite.runCommandOnGroup', webRow());
+      const message = warn().mock.calls[1][0] as string;
+      expect(message).toContain('[Fix] (command:x.y)');
+      expect(message).not.toContain('](');
+    });
+
     it('can run on the connected ones only', async () => {
       connected('b');
       warn().mockResolvedValueOnce('Only Connected Ones');

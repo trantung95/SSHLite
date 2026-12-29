@@ -75,6 +75,8 @@ import { ensureCapability, hasCapability, ConnectionCapabilityKey } from './util
 import { withDestinationNames, withoutNested } from './utils/destinationNames';
 import { collapseViews, expandAllInViews, expandFirstLevelInViews, ExpandableTreeView, SSH_LITE_TREE_VIEWS } from './utils/treeExpand';
 import { formatErrorMessage } from './ui/nativeFeedback';
+import { unlinked } from './utils/notificationText';
+import { serversJumpingThrough } from './connection/jumpHosts';
 
 let outputChannel: vscode.OutputChannel;
 
@@ -1561,7 +1563,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await setConnectionRoute(item);
       } catch (error) {
         logResult('setConnectionRoute', false, (error as Error).message);
-        vscode.window.showErrorMessage(`Failed to change the route of "${item.primaryHost.name}": ${(error as Error).message}`);
+        vscode.window.showErrorMessage(unlinked(`Failed to change the route of "${item.primaryHost.name}": ${(error as Error).message}`));
       }
       hostTreeProvider.refresh();
     }),
@@ -1645,6 +1647,20 @@ export function activate(context: vscode.ExtensionContext): void {
 
       if (!newName) {
         return;
+      }
+
+      const through = newName.trim() === savedHost.name ? [] : serversJumpingThrough(new Set(savedHosts.map(h => h.id)));
+      if (through.length > 0) {
+        const names = through.slice(0, 10).map(n => `"${n}"`).join(', ') + (through.length > 10 ? ` and ${through.length - 10} more` : '');
+        const choice = await vscode.window.showWarningMessage(
+          `${names} ${through.length === 1 ? 'goes' : 'go'} through "${savedHost.name}" by that name. ` +
+            `If you rename it, their route must be set again. Rename it?`,
+          { modal: true },
+          'Rename'
+        );
+        if (choice !== 'Rename') {
+          return;
+        }
       }
 
       await hostService.renameHost(savedHosts.map(h => h.id), newName.trim());
