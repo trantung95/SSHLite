@@ -316,6 +316,30 @@
         "icon": "$(info)"
       },
       {
+        "command": "sshLite.changePermissions",
+        "title": "Change Permissions...",
+        "category": "SSH Lite",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "sshLite.followLog",
+        "title": "Follow Log",
+        "category": "SSH Lite",
+        "icon": "$(output)"
+      },
+      {
+        "command": "sshLite.compress",
+        "title": "Compress...",
+        "category": "SSH Lite",
+        "icon": "$(file-zip)"
+      },
+      {
+        "command": "sshLite.extractHere",
+        "title": "Extract Here",
+        "category": "SSH Lite",
+        "icon": "$(file-zip)"
+      },
+      {
         "command": "sshLite.refreshFiles",
         "title": "Refresh Files",
         "category": "SSH Lite",
@@ -1458,6 +1482,26 @@
           "command": "sshLite.moveRemote",
           "when": "view == sshLite.fileExplorer && viewItem =~ /^(file|folder)/",
           "group": "3_modify@3"
+        },
+        {
+          "command": "sshLite.changePermissions",
+          "when": "view == sshLite.fileExplorer && viewItem =~ /^(file|folder)/",
+          "group": "3_modify@4"
+        },
+        {
+          "command": "sshLite.followLog",
+          "when": "view == sshLite.fileExplorer && viewItem =~ /^file(?!\\.ftp)/",
+          "group": "1_actions@3"
+        },
+        {
+          "command": "sshLite.compress",
+          "when": "view == sshLite.fileExplorer && viewItem =~ /^(file|folder)(?!\\.ftp)/",
+          "group": "6_archive@1"
+        },
+        {
+          "command": "sshLite.extractHere",
+          "when": "view == sshLite.fileExplorer && viewItem =~ /^file\\.archive$/",
+          "group": "6_archive@2"
         },
         {
           "command": "sshLite.diffWithLocal",

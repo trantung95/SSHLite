@@ -12,6 +12,7 @@ import { readDroppedItems, UPLOAD_MIME_TYPES } from '../services/droppedItems';
 import { PriorityQueueService, PreloadPriority } from '../services/PriorityQueueService';
 import { ActivityService } from '../services/ActivityService';
 import { infoLog } from '../utils/diagnosticLog';
+import { archiveOf } from '../utils/archiveName';
 import { withDestinationNames, withoutNested } from '../utils/destinationNames';
 
 // Retained for activation compatibility; Remote Files now uses native ThemeIcon
@@ -129,6 +130,11 @@ function getRefreshInterval(): number {
   return config.get<number>('treeRefreshIntervalSeconds', 0);
 }
 
+/** "Extract Here" is in the menu of these files. */
+function isArchive(file: IRemoteFile, connection: SSHConnection): boolean {
+  return connection.capabilities.supportsExec && !connection.isWindowsServer && archiveOf(file.name) !== undefined;
+}
+
 /**
  * Tree item representing a remote file or directory
  */
@@ -159,7 +165,7 @@ export class FileTreeItem extends vscode.TreeItem {
     const ftpSuffix = connection.capabilities.type === 'ftp' ? '.ftp' : '';
     this.contextValue = file.isDirectory
       ? (isFiltered ? `folder${ftpSuffix}.filtered` : `folder${ftpSuffix}`)
-      : `file${ftpSuffix}`;
+      : isArchive(file, connection) ? 'file.archive' : `file${ftpSuffix}`;
 
     // Set icon based on type, with special indicators for open/loading files
     if (file.isDirectory) {
@@ -314,7 +320,7 @@ export class FilteredFileItem extends vscode.TreeItem {
     // Unique ID for VS Code to preserve expand/collapse state
     this.id = `filtered:${connection.id}:${file.path}`;
     this.resourceUri = vscode.Uri.parse(`ssh://${connection.id}${file.path}`);
-    this.contextValue = 'file'; // Same context as regular file for menus
+    this.contextValue = isArchive(file, connection) ? 'file.archive' : 'file'; // Same context as regular file for menus
 
     // Show parent directory in description
     const parentDir = path.posix.dirname(file.path);
@@ -1226,6 +1232,15 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
 
     // Use targeted refresh to preserve other connections' tree state
     this.refreshConnection(connectionId);
+  }
+
+  /** Refresh a folder and every folder in it that was opened before. */
+  refreshBelow(connectionId: string, folderPath: string): void {
+    const top = this.getCacheKey(connectionId, folderPath);
+    for (const key of this.directoryCache.keys()) {
+      if (key.startsWith(`${top}/`)) { this.pendingDirectoryRefreshes.add(key); }
+    }
+    this.refreshFolder(connectionId, folderPath);
   }
 
   /**

@@ -1,0 +1,202 @@
+/** "Compress..." and "Extract Here", done by the programs of the server. */
+import { randomBytes } from 'crypto';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import type { SSHConnection } from '../connection/SSHConnection';
+import type { IRemoteFile } from '../types';
+import { archiveOf } from '../utils/archiveName';
+import { ensureCapability } from '../utils/capabilityGuard';
+import { infoLog } from '../utils/diagnosticLog';
+import { shCommand } from '../utils/remoteShell';
+import { isWindowsServer } from '../utils/windowsServer';
+import { runServerJob, type JobResult } from './serverJob';
+
+export interface ArchiveTarget {
+  connection: SSHConnection;
+  file: IRemoteFile;
+}
+
+type Format = '.tar.gz' | '.zip';
+
+/**
+ * Both scripts work in a folder of their own ($t, next to the result) that is deleted at every end, and
+ * move the finished result to its name. From there on they cannot be stopped any more.
+ */
+const COMMON = [
+  // Folders from an archive can be read-only
+  'cleanup() { cd /; find "$t" -type d -exec chmod u+rwx {} + 2>/dev/null; rm -rf "$t"; }',
+  'need() { command -v "$1" >/dev/null 2>&1 || { echo "SSHLITE_MISSING $1" >&2; finish 1; }; }',
+  // Only GNU tar needs another program to compress; BusyBox and bsdtar do it themselves
+  'needfortar() { need tar; case $(tar --version 2>&1) in *"GNU tar"*) need "$1";; esac; }',
+  'there() { [ -e "$1" ] || [ -L "$1" ]; }',
+].join('; ');
+
+// $1 folder, $2 format, $3 name of the archive, $4 name for $t, then the names to put in
+const COMPRESS = [
+  'd=$1; k=$2; n=$3; t=${1%/}/$4; shift 4', COMMON,
+  'taken() { there "$d/$n" && { echo SSHLITE_EXISTS >&2; finish 1; }; }',
+  'taken',
+  'if [ "$k" = .zip ]; then need zip; else needfortar gzip; fi',
+  'mkdir -m 700 "$t" && cd "$d" || finish 1',
+  'if [ "$k" = .zip ]; then run zip -r -q -y "$t/a.zip" "$@" >&2; code=$?; mv "$t/a.zip" "$t/a" 2>/dev/null; ' +
+  'else run tar -czf "$t/a" "$@" 2>"$t/err"; code=$?; cat "$t/err" >&2; ' +
+  // GNU tar: 1 with only these messages means that the archive is complete
+  '[ "$code" = 1 ] && grep -q "file changed as we read it" "$t/err" && ! grep -qv "file changed as we read it" "$t/err" && code=0; fi',
+  '[ "$code" = 0 ] || finish 1',
+  'trap "" TERM HUP',
+  'taken',
+  // A link is refused when the name was taken meanwhile. Not every file system has links
+  'ln "$t/a" "$d/$n" 2>/dev/null || { taken; mv "$t/a" "$d/$n" || finish 1; }',
+  'cleanup',
+].join('; ');
+
+// $1 archive, $2 kind, $3 folder, $4 name of the new folder, $5 name for $t
+const EXTRACT = [
+  't=${3%/}/$5', COMMON,
+  'case $2 in tar) need tar;; tar.gz) needfortar gzip;; tar.bz2) needfortar bzip2;; tar.xz) needfortar xz;; zip) need unzip;; gz) need gzip;; esac',
+  'mkdir -m 700 "$t" && mkdir "$t/x" && cd "$t" || finish 1',
+  'case $2 in ' +
+  'tar) run tar -xof "$1" -C "$t/x";; tar.gz) run tar -xozf "$1" -C "$t/x";; ' +
+  'tar.bz2) run tar -xojf "$1" -C "$t/x";; tar.xz) run tar -xoJf "$1" -C "$t/x";; ' +
+  'gz) run gzip -dc "$1" >"$t/x/$4";; ' +
+  // unzip takes "[" in the name of the archive for a pattern
+  'zip) ln -s "$1" a.zip && run unzip -o -q a.zip -d x >&2;; esac; code=$?',
+  // Info-ZIP: 1 means done, with warnings
+  '[ "$2$code" = zip1 ] && case $(unzip -v 2>&1) in *Info-ZIP*) code=0;; esac',
+  '[ "$code" = 0 ] || finish 1',
+  // The files now belong to root, so a program from the archive must not run as its owner
+  '[ "$(id -u)" = 0 ] && run find "$t/x" -type f "(" -perm -4000 -o -perm -2000 ")" -exec chmod u-s,g-s {} +',
+  'trap "" TERM HUP',
+  'chmod u+rwx "$t/x"; n=$4; i=1',
+  'while there "$3/$n"; do i=$((i+1)); n="$4 ($i)"; done',
+  'mv "$t/x" "$3/$n" || finish 1',
+  'cleanup',
+  'echo "SSHLITE_NUMBER $i"',
+].join('; ');
+
+const NOISE = /Ignoring unknown extended header keyword|time ?stamp .* (in the future|\d+ s)|implausibly old time ?stamp|Exiting with failure status|not recoverable: exiting now|^\s*$/;
+
+/** The messages of the programs, without those that tell the user nothing. */
+export function notesOf(stderr: string): string[] {
+  return [...new Set(stderr.split('\n').map((line) => line.trim()).filter((line) => !NOISE.test(line)))];
+}
+
+function reasonOf(connection: SSHConnection, result: JobResult, folder: string): string {
+  const missing = /^SSHLITE_MISSING (\w+)$/m.exec(result.stderr)?.[1];
+  if (missing) { return `this needs the program "${missing}", which is not on ${connection.host.name}`; }
+  if (/^SSHLITE_EXISTS$/m.test(result.stderr)) { return 'a file or folder with this name exists already. It was not changed'; }
+  const denied = /^mkdir: .*: ([^:]+)$/m.exec(result.stderr)?.[1];
+  if (denied) { return `nothing can be created in ${folder}: ${denied}`; }
+  const notes = notesOf(result.stderr);
+  return notes.slice(0, 3).join('; ') + (notes.length > 3 ? ` and ${notes.length - 3} more messages` : '') || 'the command did not finish';
+}
+
+const newTempName = (): string => `.sshlite-${randomBytes(6).toString('hex')}`;
+
+/** False, with a message, on servers that cannot do it. */
+function isPossible(connection: SSHConnection, what: string): boolean {
+  if (isWindowsServer(connection)) {
+    void vscode.window.showWarningMessage(`${what} is not available on a Windows server.`);
+    return false;
+  }
+  return ensureCapability(connection, 'supportsExec');
+}
+
+const withCancel = <T>(title: string, run: (token: vscode.CancellationToken) => Promise<T>): Thenable<T> =>
+  vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_progress, token) => run(token));
+
+async function askFormat(connection: SSHConnection): Promise<{ format: Format; hint: string } | undefined> {
+  const found = await connection.exec(shCommand('for p in tar zip; do command -v "$p" >/dev/null 2>&1 && echo "has-$p"; done; true'));
+  const zip = /^has-zip$/m.test(found);
+  if (!/^has-tar$/m.test(found)) {
+    if (zip) { return { format: '.zip', hint: '' }; }
+    throw new Error(`this needs the program "tar" or "zip", and ${connection.host.name} has neither`);
+  }
+  if (!zip) { return { format: '.tar.gz', hint: ' (.zip needs the program "zip", which is not on this server)' }; }
+  const choice = await vscode.window.showQuickPick(
+    [
+      { label: '.tar.gz', description: 'keeps permissions and links' },
+      { label: '.zip', description: 'opens on Windows without other programs' },
+    ],
+    { title: 'Compress as', ignoreFocusOut: true }
+  );
+  return choice && { format: choice.label as Format, hint: '' };
+}
+
+/** Returns the folder that got the archive. */
+export async function compress(targets: readonly ArchiveTarget[]): Promise<string | undefined> {
+  if (targets.length === 0) { return undefined; }
+  const { connection, file: first } = targets[0];
+  const folder = path.posix.dirname(first.path);
+  if (targets.some((t) => t.connection.id !== connection.id || path.posix.dirname(t.file.path) !== folder)) {
+    void vscode.window.showWarningMessage('Select files and folders of one folder to compress them together.');
+    return undefined;
+  }
+  if (!isPossible(connection, 'Compressing')) { return undefined; }
+  const chosen = await askFormat(connection);
+  if (!chosen) { return undefined; }
+  const { format, hint } = chosen;
+  const withEnding = (name: string): string => (name.toLowerCase().endsWith(format) ? name : name + format);
+
+  const suggested = targets.length === 1 ? first.name : path.posix.basename(folder) || 'archive';
+  const typed = await vscode.window.showInputBox({
+    title: targets.length === 1 ? `Compress "${first.name}"` : `Compress ${targets.length} items`,
+    prompt: `Name of the new archive in ${folder}${hint}`,
+    value: suggested + format,
+    valueSelection: [0, suggested.length],
+    ignoreFocusOut: true,
+    validateInput: (value) => {
+      if (!value.trim() || value.trim().toLowerCase() === format) { return 'Enter a name'; }
+      if (value.includes('/')) { return 'A name cannot contain /'; }
+      return Buffer.byteLength(withEnding(value)) > 255 ? 'The name is too long' : undefined;
+    },
+  });
+  if (!typed?.trim()) { return undefined; }
+  const name = withEnding(typed);
+
+  // "./" where tar and zip would take the name for an option
+  const items = targets.map(({ file }) => { const item = path.posix.basename(file.path); return /^[-@]/.test(item) ? `./${item}` : item; });
+  const result = await withCancel(`Compressing to "${name}"...`, (token) =>
+    runServerJob(connection, COMPRESS, [folder, format, name, newTempName(), ...items], token, connection.sudoMode));
+  infoLog('archives', 'compress', { connectionId: connection.id, folder, name, items: items.length, done: result.done, cancelled: result.cancelled, stderr: result.stderr });
+  if (result.cancelled) {
+    vscode.window.setStatusBarMessage('$(circle-slash) Compressing cancelled. No archive was made', 5000);
+    return undefined;
+  }
+  if (!result.done) { throw new Error(reasonOf(connection, result, folder)); }
+  const notes = notesOf(result.stderr);
+  if (notes.length > 0) {
+    void vscode.window.showWarningMessage(`"${name}" was made. The server reported: ${notes.slice(0, 3).join('; ')}${notes.length > 3 ? ` and ${notes.length - 3} more messages` : ''}`);
+  } else {
+    vscode.window.setStatusBarMessage(`$(check) Compressed to "${name}"`, 5000);
+  }
+  return folder;
+}
+
+/** Returns the folder that got the new folder. */
+export async function extractHere({ connection, file }: ArchiveTarget): Promise<string | undefined> {
+  if (!isPossible(connection, 'Extracting')) { return undefined; }
+  const archive = file.isDirectory ? undefined : archiveOf(file.name);
+  if (!archive) {
+    void vscode.window.showWarningMessage(`"${file.name}" is not an archive that can be extracted. Known are .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .zip and .gz.`);
+    return undefined;
+  }
+  const folder = path.posix.dirname(file.path);
+  const result = await withCancel(`Extracting "${file.name}"...`, (token) =>
+    runServerJob(connection, EXTRACT, [file.path, archive.kind, folder, archive.base, newTempName()], token, connection.sudoMode));
+  infoLog('archives', 'extract', { connectionId: connection.id, path: file.path, done: result.done, cancelled: result.cancelled, stderr: result.stderr });
+  if (result.cancelled) {
+    vscode.window.setStatusBarMessage('$(circle-slash) Extracting cancelled. Nothing was kept', 5000);
+    return undefined;
+  }
+  if (!result.done) { throw new Error(`${file.name}: ${reasonOf(connection, result, folder)}`); }
+  const number = Number(/^SSHLITE_NUMBER (\d+)$/m.exec(result.stdout)?.[1] ?? 1);
+  const name = number > 1 ? `${archive.base} (${number})` : archive.base;
+  const notes = notesOf(result.stderr);
+  if (notes.length > 0) {
+    void vscode.window.showWarningMessage(`Extracted to "${name}". The server reported: ${notes.slice(0, 3).join('; ')}${notes.length > 3 ? ` and ${notes.length - 3} more messages` : ''}`);
+  } else {
+    vscode.window.setStatusBarMessage(`$(check) Extracted to "${name}"`, 5000);
+  }
+  return folder;
+}

@@ -22,6 +22,7 @@ import { SnippetService } from './services/SnippetService';
 import { CommandGuard } from './services/CommandGuard';
 import { RemoteEnvDocumentProvider, RemoteCronDocumentProvider, ENV_SCHEME, CRON_SCHEME } from './providers/VirtualDocProviders';
 import { registerSshToolsCommands } from './commands/sshToolsCommands';
+import { registerFileActionCommands } from './commands/fileActionCommands';
 import { registerConnectionSyncCommands } from './commands/connectionSyncCommands';
 import {
   applyHostEdit,
@@ -4342,6 +4343,10 @@ export function activate(context: vscode.ExtensionContext): void {
       cronProvider,
       outputChannel,
     })
+  );
+
+  context.subscriptions.push(
+    ...registerFileActionCommands({ tree: fileTreeProvider, selection: () => fileTreeView?.selection, log: logCommand })
   );
 
   // Register connection import / export / sync commands (issue #11)
