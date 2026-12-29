@@ -1764,7 +1764,7 @@
         "sshLite.keepaliveInterval": {
           "type": "number",
           "default": 30000,
-          "description": "Keepalive interval (ms)"
+          "description": "Time in milliseconds between two small messages that keep a connection open (default 30000, 0 turns them off). A server that is gone without a word is noticed after about four of these times. A small value notices it sooner, but can cut uploads over a slow line."
         },
         "sshLite.terminal.termType": {
           "type": "string",

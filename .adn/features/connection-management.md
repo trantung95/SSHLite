@@ -143,14 +143,24 @@ Detection commands:
 Uses `vscode.Memento` (globalState) to store known host fingerprints:
 
 ```
-1. Look the key up in ~/.ssh/known_hosts (knownHostsFile.ts, read only, never written)
+1. Look the key up in the known hosts files (knownHostsFile.ts, read only, never written)
 2. Marked @revoked there: refuse, no question
 3. The key accepted in SSH Lite before (globalState): connect
 4. Another key accepted before: warn (possible man in the middle), also when known_hosts lists the new key
 5. Nothing accepted before and listed in known_hosts: store in globalState and connect, no question.
    Another key of the same type listed: warn
-6. Otherwise ask, and say so when known_hosts has another type of key or could not be read
+6. Otherwise ask, and say so when a file has another type of key, vouches for the host only through a
+   certificate authority, or could not be read
 ```
+
+Which files are read:
+
+- `~/.ssh/known_hosts` and the file for all users: `/etc/ssh/ssh_known_hosts`, on Windows `%ProgramData%\ssh\ssh_known_hosts`. `known_hosts2` is not read.
+- `UserKnownHostsFile` and `GlobalKnownHostsFile` of the SSH config file replace them, for hosts of that file and saved hosts with the same id. They are ignored when an opened folder or workspace chose the SSH config file (`sshLite.sshConfigPath`): a repository must not vouch for a server.
+- On Windows any user may create the default file for all users. A key found only there is not trusted silently: SSH Lite asks once and names the file. Its `@revoked` lines and changed keys count.
+- A missing file is skipped. An unreadable one is named in the question and never stops a login.
+
+`@cert-authority`: ssh2 1.17 cannot negotiate host certificates. Such a line is never taken for a key of the host, so it gives neither trust nor a "key changed" warning. The plain key of the server is checked as usual, and the question says that the authority could not be used. A server that offers nothing but a certificate is refused.
 
 **Critical**: `setGlobalState()` MUST be called in extension.ts before any connections, or host verification silently fails.
 
@@ -160,12 +170,23 @@ Uses `vscode.Memento` (globalState) to store known host fingerprints:
 |--------|---------------|
 | `listFiles(path)` | SFTP `readdir()`; in Sudo Mode a refused folder is listed with `sudo stat` |
 | `readFile(path)` | SFTP `readFile()` → Buffer |
-| `writeFile(path, content)` | SFTP `writeFile()` |
+| `writeFile(path, content)` | `sftpSave()`: writes into the file itself, so links, access rights and container mounts stay |
 | `deleteFile(path)` | SFTP `unlink()` or `rmdir()` |
 | `mkdir(path)` | SFTP `mkdir()` |
 | `stat(path)` | SFTP `stat()` → IRemoteFile |
 | `exec(command)` | SSH exec → stdout string; the input of the command is closed |
 | `shell()` | SSH shell → ClientChannel (for terminals) |
+
+### A server that stops answering
+
+When a server, a jump host or the network goes away without closing the connection, nothing arrives that could be an error. Two limits end the wait (measured with `docker pause`):
+
+| What | Ends after | Why |
+|---|---|---|
+| Upload, save | 60 seconds without any answer (`sftpUpload.ts`) | Any answer on the same SFTP session starts the 60 seconds again, so a slow line is never cut |
+| Everything else | about 4 times `sshLite.keepaliveInterval`, 2 minutes by default | ssh2 gives up at the fourth keepalive message after 3 without an answer, and closes the connection |
+
+A shorter keepalive interval also ends uploads and saves sooner. An upload writes to a temporary file first, so the old file stays whole; the temporary file is removed if the server comes back while the connection lives, and else the error names it. A save writes into the file itself, so a cut one can leave half a file: the error says so and asks to save again.
 
 ### SSH Command Logging
 
@@ -209,6 +230,17 @@ User connects
 
 After successful connect with credential, `DisconnectedConnectionInfo` stores the credential for auto-reconnect.
 
+## Tokens of the SSH config file
+
+`src/utils/sshTokens.ts`, compared with `ssh -G` and `ssh -v` of OpenSSH 9.2 and 10.6:
+
+- `HostName`: `%h` and `%%`. Filled in before the id is built, so a host without a token keeps its id.
+- `IdentityFile` and the known hosts files: `%% %C %d %h %i %j %k %L %l %n %p %r %u` and `${VARIABLE}`. Variables are not filled in when a workspace chose the file.
+- `ProxyJump` and `ProxyCommand`: `%h %p %r %n %%`; `%n` is the name as written in the config file.
+- An unknown token stays as written.
+
+What was read is kept only for the same path, chosen by the same settings (`currentSSHConfigSource()`).
+
 ## Routes: jump hosts, proxies and proxy commands
 
 A host has at most one of `proxyJump`, `proxyUrl` and `proxyCommand` (`IHostRoute`); `routeFields()` picks it. `prepareRoute()` in `src/connection/route.ts` gives `SSHConnection` a stream to the server, which ssh2 takes as `sock`.
@@ -234,12 +266,11 @@ Rules that must stay true:
 
 Known limits:
 
-- A host of the SSH config file with a jump host or proxy command has a new id since routes exist, so its saved password is asked for once more.
 - Renaming a host breaks the routes that use its name; the error says which one.
-- **Clear Saved Credentials** keeps the password of the proxy.
+- **Clear Saved Credentials** keeps the password of a proxy that other servers use too, and says so.
 - A host of `~/.ssh/config` with `ProxyJump` or `ProxyCommand` has a new id since routes exist. Passwords, pinned folders and forward rules saved before under the plain address are not carried over: the same address behind two jump hosts can be two servers, so copying them could give one server the password of another.
 - When a jump host or proxy only signals the end of its data, the connection is closed at once (`end`). A proxy command that keeps running after the server is gone is noticed by the keepalive only, as with OpenSSH.
-- `/etc/ssh/ssh_known_hosts` and certificate authorities (`@cert-authority`) are not used.
+- Certificate authorities (`@cert-authority`) and `HostKeyAlias` are not used to check a host key; the question about the plain key comes instead.
 - Editor tabs of two servers with the same name show the same label.
 
 ## User Actions

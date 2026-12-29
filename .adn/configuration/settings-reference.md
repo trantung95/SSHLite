@@ -47,7 +47,7 @@ await config.update('hosts', updatedHosts, vscode.ConfigurationTarget.Global);
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `sshLite.connectionTimeout` | `number` | `30000` | Connection timeout in milliseconds |
-| `sshLite.keepaliveInterval` | `number` | `30000` | Keepalive ping interval in milliseconds |
+| `sshLite.keepaliveInterval` | `number` | `30000` | Time between two keepalive messages in milliseconds; 0 turns them off. A silent server is given up after about 4 of them (2 minutes by default). Too small a value cuts uploads over a slow line, because the answer waits behind the data: 2000 cut an upload at 20 kilobytes per second, but not at 100 |
 
 ---
 
