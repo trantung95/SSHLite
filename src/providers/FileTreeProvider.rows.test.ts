@@ -138,15 +138,15 @@ describe('the file name filter', () => {
   });
 
   it('a wildcard is part of the search on the server, so other names do not use up the limit', async () => {
-    const asked: string[] = [];
-    conn.searchFiles = jest.fn(async (_p: string, _t: string, options: any) => { asked.push(options.filePattern); return []; });
+    const asked: Array<string | undefined> = [];
+    conn.searchFiles = jest.fn(async (_p: string, text: string, options: any) => { asked.push(options.wholeName ? text : undefined); return []; });
     for (const text of ['*.js', 'a?-1*', 'js', '*,x', '*[1]*', '{a}* ', 'été-*', '*/a']) {
       await provider.setFilenameFilter(text, '/home/joe', conn);
     }
     provider.setFilter('*.js');
     await provider.searchServerForFilter();
-    // Without letter case. Characters the search would read in another way are asked for loosely, and filtered here
-    expect(asked).toEqual(['*.[jJ][sS]', '[aA]?-1*', undefined, '*?[xX]', '*?1?*', '?[aA]?*?', '*[tT]*-*', undefined, '*.[jJ][sS]']);
+    // Letters that some servers match badly are asked for loosely, and filtered here
+    expect(asked).toEqual(['*.js', 'a?-1*', undefined, '*,x', '*[1]*', '{a}* ', '*t*-*', undefined, '*.js']);
   });
 
   it('the filter for all servers says that the limit was reached, also when no name is left', async () => {

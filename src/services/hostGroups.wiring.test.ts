@@ -6,6 +6,7 @@ import { ConnectionPortabilityService } from './ConnectionPortabilityService';
 import { applyHostEdit, forgetRemovedAccounts } from '../commands/hostAccounts';
 import { IHostConfig } from '../types';
 import { buildHostId } from '../utils/hostId';
+import { SearchPanel } from '../webviews/SearchPanel';
 
 var stored: Record<string, unknown> = {};
 
@@ -53,6 +54,22 @@ describe('server groups in the services', () => {
       ['u', 'Prod'],
       ['admin', 'Prod'],
     ]);
+  });
+
+  it('a server keeps its number of search workers when its route changes', async () => {
+    stored.hosts = [record];
+    const from = config();
+    const to = config({ proxyJump: 'bastion' });
+    const saved = new Map<string, unknown>([['sshLite.serverSearchSettings', { [from.id]: { maxSearchProcesses: 3 } }]]);
+    SearchPanel.getInstance().loadSortOrder({
+      globalState: {
+        get: (key: string, fallback?: unknown) => saved.get(key) ?? fallback,
+        update: async (key: string, value: unknown) => { saved.set(key, value); },
+      },
+    } as unknown as vscode.ExtensionContext);
+    await applyHostEdit({ host: to, changes: [{ from, to }] });
+    expect(to.id).not.toBe(from.id);
+    expect(saved.get('sshLite.serverSearchSettings')).toMatchObject({ [to.id]: { maxSearchProcesses: 3 } });
   });
 
   it('exports the group and brings it back on another computer', async () => {

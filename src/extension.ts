@@ -2189,6 +2189,8 @@ export function activate(context: vscode.ExtensionContext): void {
       }
 
       logCommand(command, remotePath);
+      // Questions come before the upload: a search that ends meanwhile must not close the connection
+      SearchPanel.getInstance().keepConnection(connection.id);
       try {
         const changed = await fileService.uploadFileTo(connection, remotePath, command === 'uploadFile' ? 'files' : 'folders');
         logResult(command, true, remotePath);

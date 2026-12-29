@@ -200,8 +200,11 @@ describe('group commands', () => {
     it('connects the others first when asked, and names those that fail', async () => {
       connected('a');
       failures.set(host('c').id, new Error('All configured authentication methods failed'));
-      warn().mockResolvedValueOnce('Connect Them First');
       panel.kept = [];
+      warn().mockImplementationOnce(async () => {
+        expect(panel.kept).toEqual([host('a').id]); // before the question: a search can end while it is open
+        return 'Connect Them First';
+      });
       await run('sshLite.runCommandOnGroup', webRow());
       // A search that connected one of them must not disconnect it while the command runs
       expect(new Set(panel.kept)).toEqual(new Set(['a', 'b', 'c'].map((name) => host(name).id)));

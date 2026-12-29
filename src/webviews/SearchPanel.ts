@@ -5,7 +5,7 @@ import { SSHConnection } from '../connection/SSHConnection';
 import { hasCapability } from '../utils/capabilityGuard';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { ConnectionState, IHostConfig } from '../types';
-import { buildServerKey } from '../utils/hostId';
+import { buildServerKey, describeRoute } from '../utils/hostId';
 import { SavedCredential } from '../services/CredentialService';
 import { ActivityService } from '../services/ActivityService';
 import { FilenameIndexService, SYSTEM_FOLDERS } from '../services/FilenameIndexService';
@@ -348,6 +348,14 @@ export class SearchPanel {
    */
   private async saveServerSearchSettings(settings: ServerSearchSettings): Promise<void> {
     await this.extensionContext?.globalState.update('sshLite.serverSearchSettings', settings);
+  }
+
+  /** Keep the Workers number of a server whose id changes, for example with a new port or jump host. */
+  public async copyWorkers(fromId: string, toId: string): Promise<void> {
+    const settings = this.loadServerSearchSettings();
+    if (settings[fromId]) {
+      await this.saveServerSearchSettings({ ...settings, [toId]: settings[fromId] });
+    }
   }
 
   /**
@@ -773,6 +781,7 @@ export class SearchPanel {
         host: s.hostConfig.host,
         port: s.hostConfig.port,
         username: s.hostConfig.username,
+        route: describeRoute(s.hostConfig),
         connected: s.connected,
         checked: s.checked,
         disabled: s.disabled,

@@ -1095,3 +1095,9 @@ The Marketplace query API returns the `Manifest` and `Details` (README) asset of
 7. `describe` with `process.platform === 'win32'` runs on the computer of the developer. A test that writes to its registry must be asked for with a variable (`SSHLITE_TEST_REGISTRY=1`).
 8. `vsce package` packs git worktrees inside the repository (`.wt/`) and stops at a linked `node_modules`. Remove them before packaging.
 9. Before `git worktree remove`, unlink a `node_modules` junction with `cmd //c rmdir <link>`, so that nothing can delete through it.
+
+## 2026-12-29 - Two branches that pass alone can break each other after a merge
+
+1. Review the combination, not only the conflicts. Git merged these without a conflict: a filter pattern that now also matched everything below a folder of that name, and a "is the server alive" check that read `bytesRead`, which the stream of a jump host does not have.
+2. An `expect` inside a mock can be swallowed by the error handling of the code under test. Record the value in the mock and check it at the end. Then run the test without the fix: it has to fail.
+3. Tests that run on a copy with other ports and container names need every spelling replaced, also `srv2201` and names built from a template string. A name that was missed can reach the container of somebody else.

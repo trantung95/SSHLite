@@ -18,6 +18,7 @@ import { registerTabLabel } from '../utils/connectionPrefix';
 import { isEndpointHost } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
 import { unlinked } from '../utils/notificationText';
+import { SearchPanel } from '../webviews/SearchPanel';
 
 /** Accounts with a connection that is open or being restored. */
 export function liveAccounts(hosts: readonly IHostConfig[]): IHostConfig[] {
@@ -123,6 +124,7 @@ export async function applyHostEdit(edit: IHostEdit): Promise<void> {
 
   for (const { from, to } of moved) {
     await credentialService.copyCredentials(from.id, to.id);
+    await SearchPanel.getInstance().copyWorkers(from.id, to.id);
     for (const rule of portForwardService.getSavedRules(from.id)) {
       await portForwardService.saveRule(to.id, rule.localPort, rule.remoteHost, rule.remotePort, rule.direction);
     }

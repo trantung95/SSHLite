@@ -5,6 +5,8 @@ import * as vscode from 'vscode';
 import { createMockConnection, createMockRemoteFile } from '../__mocks__/testHelpers';
 import { localFolder, localUri, useRealFiles } from '../__mocks__/realFiles';
 import { ConnectionManager } from '../connection/ConnectionManager';
+import { UploadService } from '../services/UploadService';
+import { SearchPanel } from '../webviews/SearchPanel';
 import { ConnectionTreeItem, FileTreeItem, FileTreeProvider } from './FileTreeProvider';
 
 const window = vscode.window as any;
@@ -99,4 +101,15 @@ it('says where to drop when the target is empty space', async () => {
 it('a dropped name makes no link in the message', async () => {
   await provider.handleDrop(row('www', true), transfer('https://example.com/[Fix](command:x)'), {} as any);
   expect(window.showWarningMessage).toHaveBeenCalledWith('Only files and folders on this computer can be uploaded. Left out: [Fix] (command:x)');
+});
+
+it('a search that connected the server leaves it connected from the drop on, before any question', async () => {
+  const kept = jest.spyOn(SearchPanel.getInstance(), 'keepConnection');
+  let keptBefore: unknown[] = [];
+  jest.spyOn(UploadService.getInstance(), 'upload').mockImplementation(async () => {
+    keptBefore = kept.mock.calls.flat();
+    return [];
+  });
+  await provider.handleDrop(row('www', true), transfer(address('a b.txt')), {} as any);
+  expect(keptBefore).toEqual([conn.id]);
 });

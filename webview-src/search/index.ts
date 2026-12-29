@@ -601,8 +601,10 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
         const disabledAttr = server.disabled ? ' disabled' : '';
         const disabledClass = server.disabled ? ' disabled' : '';
         const checkedAttr = server.checked ? ' checked' : '';
-        const displayName = escapeHtml(server.name) + ' (' + escapeHtml(server.username) + ')';
-        const fullTitle = escapeHtml(server.name) + ' (' + escapeHtml(server.username) + ') \u2014 ' + escapeHtml(server.host) + ':' + server.port;
+        // Two servers with the same address behind other jump hosts differ in the route only
+        const route = server.route ? ' ' + escapeHtml(server.route) : '';
+        const displayName = escapeHtml(server.name) + ' (' + escapeHtml(server.username) + ')' + route;
+        const fullTitle = escapeHtml(server.name) + ' (' + escapeHtml(server.username) + ') \u2014 ' + escapeHtml(server.host) + ':' + server.port + route;
 
         html += '<div class="server-group">';
         html += '<div class="server-row' + disabledClass + '" tabindex="0" data-server-id="' + escapeHtml(server.id) + '" title="' + fullTitle + '">';

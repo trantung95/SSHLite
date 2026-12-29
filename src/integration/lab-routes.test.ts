@@ -318,6 +318,16 @@ describe('round 2: two servers with the same address, and work through a jump ho
     expect(await whoami(await login(labHost(23140)))).toBe('inner-b');
     await c.stopForward(23140);
   });
+
+  it('a search that still sends rows goes on when the answer to "are you there" waits behind them', async () => {
+    const c = await login(inner({ proxyJump: B })) as any;
+    await c.exec('true');
+    c._answersPings = true;
+    c._client._protocol.ping = () => {}; // its answer never comes
+    const work = () => c.exec('i=0; while [ $i -lt 40 ]; do echo row; sleep 1; i=$((i+1)); done; echo end');
+    expect(await c._whileAnswering(undefined, work)).toMatch(/end\s*$/);
+    await expect(c._whileAnswering(undefined, () => c.exec('sleep 60'))).rejects.toThrow(/has not answered for 30 seconds/);
+  }, 150000);
 });
 
 describe('round 3: what goes wrong', () => {

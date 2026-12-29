@@ -276,6 +276,13 @@ describe('search webview', () => {
     });
   });
 
+  it('two servers with the same address behind other jump hosts can be told apart', () => {
+    page.receive(state({ serverList: [server({ route: 'via bastion-a' }), server({ id: 'other', route: 'via <b>' })] }));
+    const [first, second] = page.all('.server-name');
+    expect(first.textContent).toMatch(/ via bastion-a$/);
+    expect(second.textContent).toMatch(/ via <b>$/);
+  });
+
   describe('server list', () => {
     const list = (order: string, ticked = '') => page.receive(state({
       serverList: [...order].map((id) => server({ id, name: id, checked: ticked.includes(id) })),

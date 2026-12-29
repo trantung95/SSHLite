@@ -187,6 +187,8 @@ async function connectGroup(group: string, capability: 'supportsExec' | 'support
       .map((a) => manager.getConnection(a.id))
       .find((c) => c?.state === ConnectionState.Connected);
     if (live) {
+      // A search that ends while the others log in must not close it
+      SearchPanel.getInstance().keepConnection(live.id);
       add(live);
     } else {
       waiting.push(accounts);
@@ -266,7 +268,6 @@ async function runCommandOnGroup(item: unknown): Promise<void> {
   }
   const found = await connectGroup(group, 'supportsExec');
   if (found) {
-    found.connections.forEach((connection) => SearchPanel.getInstance().keepConnection(connection.id));
     await vscode.commands.executeCommand('sshLite.batchRun', found.connections, found.leftOut);
   }
 }

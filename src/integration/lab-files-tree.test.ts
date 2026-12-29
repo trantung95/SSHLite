@@ -49,6 +49,20 @@ describe.each(DISTRIBUTIONS)('%s', (name) => {
     provider.clearFilter();
   });
 
+  it('nor do the files below a folder whose name fits', async () => {
+    const path = `/home/testuser/${folder}/below`;
+    await connection.exec(`mkdir -p ${path}/tests ${path}/z && cd ${path}/tests && seq 1 1100 | sed 's,^,my_test,' | xargs touch && touch ../z/test-real.txt`);
+    // The folder itself fits too where folders are shown
+    expect(await provider.setFilenameFilter('test*', path, connection)).toMatchObject({ hitLimit: false });
+    expect((await shownFiles(provider, connection.id)).some((n) => n.startsWith('my_test'))).toBe(false);
+    provider.clearFilenameFilter();
+    provider.setCurrentPath(connection.id, path);
+    provider.setFilter('test*');
+    expect(await provider.searchServerForFilter()).toMatchObject({ hitLimit: false });
+    expect(provider.getDeepFilterResults(connection.id).map((f) => f.name)).toContain('test-real.txt');
+    provider.clearFilter();
+  });
+
   it.each(['*é*.txt', 'Tệp*', '*[1]*', '{a}?b*', '*,c.txt', 'app.js '])('the filter "%s" finds its file among many others', async (filter) => {
     const wanted: Record<string, string> = {
       '*é*.txt': 'Été-été.txt', 'Tệp*': 'tệp mới', '*[1]*': 'copy[1].txt', '{a}?b*': '{A}-b', '*,c.txt': 'b,C.txt', 'app.js ': 'app.js ',

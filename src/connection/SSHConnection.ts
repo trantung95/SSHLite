@@ -69,7 +69,7 @@ const SILENCE_CHECK_MS = 5000;
 const SILENT_CHECKS = 6;
 /** What ssh2 has no public way for */
 interface SshClientParts {
-  _sock?: { bytesRead?: number; writable?: boolean };
+  _sock?: Partial<NodeJS.EventEmitter> & { bytesRead?: number; writable?: boolean };
   _callbacks?: Array<() => void>;
   _protocol?: { ping?: () => void };
 }
@@ -443,6 +443,7 @@ function cutLongText(row: SearchResultRow, query: string, options: SearchMatchOp
 /** How searchFiles() searches, and who hears of it meanwhile */
 export interface SearchFilesOptions {
   searchContent?: boolean; // Search file contents (grep) vs filenames (find)
+  wholeName?: boolean; // Filenames only: the pattern is the whole name (with * and ?), not a part of it
   caseSensitive?: boolean;
   regex?: boolean; // Use regex matching (default: false = literal string matching)
   wholeWord?: boolean; // As in VS Code: a letter or digit at an end of the pattern must be at the edge of a word
@@ -3063,7 +3064,13 @@ export class SSHConnection implements ISSHConnection {
     const client = this._client as unknown as SshClientParts | null;
     let waiting = false;
     let checks = 0;
-    let received = client?._sock?.bytesRead;
+    // The channel of a jump host and the pipe of a proxy command do not count what they received
+    const sock = client?._sock;
+    let counted = 0;
+    const count = (data: Buffer) => { counted += data.length; };
+    if (sock && sock.bytesRead === undefined) sock.on?.('data', count);
+    const bytesReceived = () => sock?.bytesRead ?? counted;
+    let received = bytesReceived();
     const ask = () => {
       if (waiting || !client?._protocol?.ping || !client._callbacks || !client._sock?.writable) return;
       waiting = true;
@@ -3077,7 +3084,7 @@ export class SSHConnection implements ISSHConnection {
     let timer: NodeJS.Timeout | undefined;
     const silent = new Promise<never>((_, reject) => {
       timer = setInterval(() => {
-        const now = client?._sock?.bytesRead;
+        const now = bytesReceived();
         if (now !== received || !waiting) checks = 0;
         else checks++;
         if (now === received) ask();
@@ -3094,6 +3101,7 @@ export class SSHConnection implements ISSHConnection {
       return await Promise.race([work(end.signal), silent]);
     } finally {
       clearInterval(timer);
+      sock?.removeListener?.('data', count);
       signal?.removeEventListener('abort', onAbort);
     }
   }
@@ -3119,6 +3127,7 @@ export class SSHConnection implements ISSHConnection {
       caseSensitive = false,
       regex = false,
       wholeWord = false,
+      wholeName = false,
       filePattern = '*',
       excludePattern = '',
       maxResults = 2000,
@@ -3148,7 +3157,7 @@ export class SSHConnection implements ISSHConnection {
     if (this._isWindowsServer) {
       try {
         const { rows, limited } = await this._searchWindows({
-          pattern, searchPaths, searchContent, caseSensitive, regex, wholeWord, filePattern, excludePattern,
+          pattern, searchPaths, searchContent, caseSensitive, regex, wholeWord, wholeName, filePattern, excludePattern,
           maxResults: stopAt || validatedMaxResults, findType: options.findType || 'f', patternRoot: options.patternRoot, signal, onRow,
         }, stopAt, options.onSkipped);
         if (signal?.aborted) return [];
@@ -3183,14 +3192,14 @@ export class SSHConnection implements ISSHConnection {
       maxResults: stopAt || validatedMaxResults, patternRoot: options.patternRoot, workers,
     };
     const filenameOpts: FilenameSearchOpts = {
-      pattern, searchPaths, caseSensitive, filePattern, excludePattern,
+      pattern, searchPaths, wholeName, caseSensitive, filePattern, excludePattern,
       maxResults: stopAt || validatedMaxResults, findType: options.findType || 'f',
       patternRoot: options.patternRoot, workers,
     };
     // The server lets every name through that is not UTF-8 or has a line break, see buildFind()
     const roots = (options.patternRoot ? [options.patternRoot] : searchPaths).map((p) => p.replace(/\/+$/, '') + '/');
     const filters = roots.map((root) => createPathFilter(filePattern, excludePattern, root));
-    const nameMatches = createNameMatcher(pattern, caseSensitive);
+    const nameMatches = createNameMatcher(pattern, caseSensitive, wholeName);
     const accepts = (path: string) => !/[\ufffd\n]/.test(path) || searchPaths.includes(path) || (
       roots.some((root, i) => path.startsWith(root) && filters[i].accepts(path.slice(root.length)))
       && (searchContent || nameMatches(path.slice(path.lastIndexOf('/') + 1))));

@@ -11,6 +11,7 @@ import { UploadService } from '../services/UploadService';
 import { readDroppedItems, UPLOAD_MIME_TYPES } from '../services/droppedItems';
 import { PriorityQueueService, PreloadPriority } from '../services/PriorityQueueService';
 import { ActivityService } from '../services/ActivityService';
+import { SearchPanel } from '../webviews/SearchPanel';
 import { infoLog } from '../utils/diagnosticLog';
 import { unlinked } from '../utils/notificationText';
 import { archiveOf } from '../utils/archiveName';
@@ -1968,6 +1969,8 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
         vscode.window.showInformationMessage('Drop onto a folder or a server to upload.');
         return;
       }
+      // Questions come before the upload: a search that ends meanwhile must not close the connection
+      SearchPanel.getInstance().keepConnection(dest.connection.id);
       const changed = await UploadService.getInstance().upload(dest.connection, dest.folder, items);
       changed.forEach((folder) => this.refreshFolder(dest.connection.id, folder));
     } catch (error) {
@@ -2067,6 +2070,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       }
     }
 
+    [destConnection.id, ...sourceConnections.keys()].forEach((id) => SearchPanel.getInstance().keepConnection(id));
     infoLog('file-tree-dnd', 'drop-move-start', {
       count: moves.length,
       destConn: destConnection.id,
@@ -2245,9 +2249,10 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
 
       try {
         // Execute find command on remote server (fd when available)
-        const results = await connection.searchFiles(currentPath, pattern, {
+        const wholeName = this.wholeNamePattern(pattern);
+        const results = await connection.searchFiles(currentPath, wholeName ?? pattern, {
           searchContent: false, // Filename search
-          filePattern: this.wholeNamePattern(pattern),
+          wholeName: wholeName !== undefined,
           caseSensitive: false,
           maxResults,
           nativeTools: vscode.workspace.getConfiguration('sshLite').get<'auto' | 'off'>('searchNativeTools', 'auto'),
@@ -2679,9 +2684,10 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       const maxResults = filterConfig.get<number>('filterMaxResults', 500);
 
       // Search for files/folders matching the pattern (fd when available)
-      const found = await connection.searchFiles(basePath, pattern, {
+      const wholeName = this.wholeNamePattern(pattern);
+      const found = await connection.searchFiles(basePath, wholeName ?? pattern, {
         searchContent: false,
-        filePattern: this.wholeNamePattern(pattern),
+        wholeName: wholeName !== undefined,
         caseSensitive: false,
         maxResults,
         findType,
@@ -2776,14 +2782,12 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
   }
 
   /**
-   * A filter with a wildcard as an include pattern, so that the limit of the server search counts whole names
-   * only. Include patterns look at letter case, give more characters a meaning, and some servers match other
-   * letters than English ones badly: "?" and "*" stand in for those, and withMatchingName() decides.
+   * A filter with a wildcard asks the server for whole names, so that only these count for the limit. Some
+   * servers match other letters than English ones badly: "*" stands in for those, and withMatchingName() decides.
    */
   private wholeNamePattern(pattern: string): string | undefined {
     if (!/[*?]/.test(pattern) || pattern.includes('/')) { return undefined; }
-    const loose = pattern.replace(/[^ -~]+/g, '*').replace(/[,{}[\]\\]|^ | $/g, '?').replace(/\*+/g, '*');
-    return loose.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`);
+    return pattern.replace(/[^ -~]+/g, '*').replace(/\*+/g, '*');
   }
 
   /** The server search finds "*text*" in a name, also when the text has a wildcard: "*.js" finds "package.json". */

@@ -1804,6 +1804,21 @@ describe('SSHConnection - searchFiles while the command runs', () => {
       expect(stream.close).toHaveBeenCalled();
     });
 
+    it('output counts as an answer behind a jump host or a proxy command, whose stream has no bytesRead', async () => {
+      client._sock = Object.assign(new EventEmitter(), { writable: true });
+      const { state } = start();
+      await jest.advanceTimersByTimeAsync(10);
+      while (pings.length) pings.shift()!();
+      for (let i = 0; i < 30; i++) { // the answer of the next question waits behind the rows
+        client._sock.emit('data', Buffer.alloc(1000));
+        await jest.advanceTimersByTimeAsync(5000);
+      }
+      expect(state.text).toBe('');
+      await jest.advanceTimersByTimeAsync(40_000);
+      expect(state.text).toMatch(/has not answered for 30 seconds/);
+      expect(client._sock.listenerCount('data')).toBe(0);
+    });
+
     it('output counts as an answer, and a server that never answered such a question is not judged by it', async () => {
       const { state, abort } = start();
       await jest.advanceTimersByTimeAsync(10);

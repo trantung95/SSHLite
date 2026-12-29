@@ -18,6 +18,8 @@ export interface WindowsSearchOptions {
   searchPaths: string[];
   pattern: string;
   searchContent: boolean;
+  /** Names only: the pattern is the whole name, not a part of it. */
+  wholeName?: boolean;
   caseSensitive: boolean;
   regex: boolean;
   wholeWord: boolean;
@@ -489,10 +491,11 @@ export async function searchWindowsServer(
   const outcome: WindowsSearchOutcome = { rows: [], missing: [], unreadable: [], failed: '', aborted: false };
   let find: string;
   try {
-    // A name is matched by "*query*", as createNameMatcher() does
+    // A name is matched by "*query*" or as a whole, as createNameMatcher() does
     find = options.searchContent
       ? toDotNetRegex(options.pattern, options.regex, options.wholeWord)
       : options.pattern.split(/([*?])/).map((p) => (p === '*' ? '.*' : p === '?' ? oneCharacter('\\n') : escapeRegex(p))).join('');
+    if (!options.searchContent && options.wholeName) find = `^(?:${find})$`;
   } catch (err) {
     throw new Error(`This regular expression cannot be used: ${(err as Error).message}`);
   }
@@ -511,7 +514,7 @@ export async function searchWindowsServer(
   const { signal, searchContent, maxResults } = options;
   const { rows } = outcome;
   const accepts = createRowFilter(options.filePattern, options.excludePattern, patternRoot);
-  const nameMatches = createNameMatcher(options.pattern, options.caseSensitive);
+  const nameMatches = createNameMatcher(options.pattern, options.caseSensitive, options.wholeName);
   const stream = await exec(command);
 
   let started = false;

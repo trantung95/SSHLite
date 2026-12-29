@@ -524,6 +524,8 @@ describe('createNameMatcher', () => {
     expect(createNameMatcher('a*d', false)('xabcdx')).toBe(true);
     expect(createNameMatcher('b[1]', false)('ab[1].txt')).toBe(true);
     expect(createNameMatcher('b[1]', false)('b1')).toBe(false);
+    expect(createNameMatcher('test*', false, true)('Test.js')).toBe(true);
+    expect(createNameMatcher('test*', false, true)('my_test.js')).toBe(false);
   });
 });
 
@@ -670,6 +672,15 @@ describe('buildFilenameSearchCommand — names as they are found', () => {
   it('not for a list of all files, which it makes slower, nor for tools that have no stdbuf', () => {
     expect(buildFilenameSearchCommand({ ...baseFilename, pattern: '' }, gnuTools).command).not.toMatch(/stdbuf|\$each|\$line/);
     expect(buildFilenameSearchCommand(baseFilename, LEGACY_TOOLS).command).not.toMatch(/stdbuf|\$each|\$line/);
+  });
+});
+
+describe('buildFilenameSearchCommand — a whole name', () => {
+  it.each(['find', 'fd'])('%s matches it without a "*" around it, and nothing below a folder of that name', (tool) => {
+    const built = buildFilenameSearchCommand({ ...baseFilename, pattern: 'test*', wholeName: true }, tool === 'fd' ? toolsWith({ fd: '/usr/bin/fd' }) : LEGACY_TOOLS);
+    expect(built.tool).toBe(tool);
+    expect(built.command).toContain("'test*'");
+    expect(built.command).not.toMatch(/\*test|-path/);
   });
 });
 
