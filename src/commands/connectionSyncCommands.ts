@@ -113,6 +113,13 @@ export interface ConnectionSyncContext {
   now?: () => string;
 }
 
+/** A proxy command can hold a token. It is not left out, the other computer could not connect then, but said. */
+function proxyCommandNote(hosts: ReadonlyArray<{ proxyCommand?: string }>): string {
+  const count = hosts.filter((h) => h.proxyCommand).length;
+  return count === 0 ? '' : ` Proxy commands are included exactly as you typed them (${count} connection${count === 1 ? '' : 's'}): ` +
+    'check them for passwords and tokens before you share this file.';
+}
+
 const DEFAULT_EXPORT_FILENAME = 'sshlite-connections.json';
 
 /**
@@ -150,7 +157,7 @@ async function exportConnections(ctx: ConnectionSyncContext): Promise<void> {
 
   infoLog('connection-sync', 'export-done', { hosts: payload.hosts.length, uri: target.toString() });
   vscode.window.showInformationMessage(
-    `SSH Lite: exported ${payload.hosts.length} connection(s) to ${target.fsPath}`
+    `SSH Lite: exported ${payload.hosts.length} connection(s) to ${target.fsPath}.${proxyCommandNote(payload.hosts)}`
   );
 }
 
@@ -376,7 +383,7 @@ async function syncPushToDrive(ctx: ConnectionSyncContext): Promise<void> {
   );
   infoLog('connection-sync', 'push-drive-done', { hosts: payload.hosts.length });
   vscode.window.showInformationMessage(
-    `SSH Lite: pushed ${payload.hosts.length} connection(s) to Google Drive.`
+    `SSH Lite: pushed ${payload.hosts.length} connection(s) to Google Drive.${proxyCommandNote(payload.hosts)}`
   );
 }
 

@@ -269,6 +269,14 @@ describe.each([['socks5', socksProxy], ['http', httpProxy]] as const)('%s proxy'
 });
 
 describe('what a proxy answers', () => {
+  it('HTTP 401 for a wrong password counts as refused', async () => {
+    window.showInputBox.mockResolvedValue('no');
+    const url = `http://me@127.0.0.1:${await httpProxy({ status: '401 Unauthorized' })}`;
+    expect((await failure({ proxyUrl: url })).message).toContain('proxy answered "HTTP/1.1 401'); // no password was sent yet
+    await saveProxyPassword(url, 'old');
+    expect((await failure({ proxyUrl: url })).message).toContain('the user name or password was not accepted');
+  });
+
   it.each(['socks5', 'http'] as const)('loses nothing however the bytes of %s are split', async (kind) => {
     const text = 'SSH-2.0-first bytes of the server, then more';
     const answers = kind === 'http'

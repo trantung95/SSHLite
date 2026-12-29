@@ -196,6 +196,11 @@
         "icon": "$(tag)"
       },
       {
+        "command": "sshLite.setConnectionRoute",
+        "title": "Set Connection Route...",
+        "category": "SSH Lite"
+      },
+      {
         "command": "sshLite.refreshHosts",
         "title": "Refresh Hosts",
         "category": "SSH Lite",
@@ -1092,6 +1097,11 @@
           "command": "sshLite.setTabLabel",
           "when": "view == sshLite.hosts && viewItem =~ /^(savedServer|connectedServer(\\.ftp)?\\.saved(\\.sudo)?|reconnectingServer\\.saved)$/",
           "group": "1_modify@4"
+        },
+        {
+          "command": "sshLite.setConnectionRoute",
+          "when": "view == sshLite.hosts && viewItem =~ /^(server|savedServer|connectedServer(\\.saved)?(\\.sudo)?|reconnectingServer(\\.saved)?)$/",
+          "group": "1_modify@5"
         },
         {
           "command": "sshLite.clearCredentials",

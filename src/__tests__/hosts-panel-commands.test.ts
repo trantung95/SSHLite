@@ -59,7 +59,7 @@ describe('Add User', () => {
 
   it('adds an account to an IPv6 server (C3)', async () => {
     setupPanel();
-    await run('addHost', undefined, 'SSH', 'Six', '::1', '2201');
+    await run('addHost', undefined, 'SSH', 'Six', '::1', '2201', 'Directly');
     await run('addCredential', servers()[0], 'joe', 'Password', 'pw');
 
     expect(saved()).toContainEqual(expect.objectContaining({ host: '::1', port: 2201, username: 'joe' }));
@@ -330,7 +330,7 @@ describe('Workspace settings (C7)', () => {
   it('never copies workspace hosts into the user settings, and tells that the list is the workspace one', async () => {
     setupPanel({ hosts: [root()], workspace: { hosts: [root({ name: 'Team', host: 'team' })] } });
     expect(servers().map((s) => s.label)).toEqual(['Team']);
-    await run('addHost', undefined, 'SSH', ' Mine ', ' mine ', '22');
+    await run('addHost', undefined, 'SSH', ' Mine ', ' mine ', '22', 'Directly');
 
     expect(saved().map((h) => `${h.name} ${h.host}`)).toEqual(['Box box', 'Mine mine']); // and trimmed (C20)
     expect(text()).toContain('shows the host list from this workspace');

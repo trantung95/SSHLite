@@ -37,6 +37,7 @@ import {
   removalConsequences,
   saveNewCredential,
 } from './commands/hostAccounts';
+import { askRoute, setConnectionRoute } from './commands/connectionRoute';
 import { ProgressiveDownloadManager } from './services/ProgressiveDownloadManager';
 import { BeaconService } from './services/BeaconService';
 import { AiActivityWatchService } from './services/AiActivityWatchService';
@@ -1492,7 +1493,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand('sshLite.addHost', async () => {
       logCommand('addHost');
-      const host = await hostService.promptAddHost();
+      const host = await hostService.promptAddHost(askRoute);
       if (host) {
         hostTreeProvider.refresh();
         logResult('addHost', true, host.name);
@@ -1543,6 +1544,21 @@ export function activate(context: vscode.ExtensionContext): void {
       } catch (error) {
         logResult('editHost', false, (error as Error).message);
         vscode.window.showErrorMessage(`Failed to change "${savedHost.name}": ${(error as Error).message}`);
+      }
+      hostTreeProvider.refresh();
+    }),
+
+    vscode.commands.registerCommand('sshLite.setConnectionRoute', async (item?: ServerTreeItem) => {
+      logCommand('setConnectionRoute');
+      if (!item) {
+        vscode.window.showWarningMessage('No host selected');
+        return;
+      }
+      try {
+        await setConnectionRoute(item);
+      } catch (error) {
+        logResult('setConnectionRoute', false, (error as Error).message);
+        vscode.window.showErrorMessage(`Failed to change the route of "${item.primaryHost.name}": ${(error as Error).message}`);
       }
       hostTreeProvider.refresh();
     }),

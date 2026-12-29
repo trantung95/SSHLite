@@ -137,7 +137,7 @@ async function httpConnect(socket: net.Socket, reader: Reader, proxy: ProxyAddre
   }
   const [first] = Buffer.from(header).toString('latin1').split(/\r?\n/);
   const status = /^HTTP\/\d\.\d (\d{3})/.exec(first)?.[1] ?? '';
-  if (status === '407') {
+  if (status === '407' || (status === '401' && login)) { // some proxies refuse a wrong password with 401
     throw proxy.username ? new ProxyLoginNeeded() : loginNotPossible(proxy);
   }
   if (!status.startsWith('2')) {

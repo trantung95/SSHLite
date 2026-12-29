@@ -686,9 +686,11 @@ export class HostService {
   }
 
   /**
-   * Prompt user to add a new host
+   * Prompt user to add a new host. `askRoute` asks how an SSH server is reached.
    */
-  async promptAddHost(): Promise<IHostConfig | undefined> {
+  async promptAddHost(
+    askRoute?: (server: Pick<IHostConfig, 'name' | 'host' | 'port' | 'username'>) => Promise<{ route: IHostRoute; keepPassword?: () => Promise<void> } | undefined>
+  ): Promise<IHostConfig | undefined> {
     // Protocol is the first decision: it changes every later prompt (port,
     // auth, FTP options) and which connection class is built.
     const typePick = await vscode.window.showQuickPick(
@@ -737,6 +739,11 @@ export class HostService {
 
     const port = parseInt(portStr, 10);
 
+    const way = isFtp || !askRoute ? { route: {} } : await askRoute({ name, host, port, username: '' });
+    if (!way) {
+      return undefined;
+    }
+
     // FTPS (TLS) is an ENDPOINT-level property (it describes the server, not the
     // account), so it stays in the Add Host wizard. The account itself — username
     // plus password or key+passphrase — is NOT collected here.
@@ -767,13 +774,15 @@ export class HostService {
       isEndpoint: true,
       connectionType,
       secure: isFtp ? secure : undefined,
+      ...way.route,
     };
 
     await this.saveHost(hostConfig);
+    await way.keepPassword?.();
 
     return {
       ...hostConfig,
-      id: buildHostId({ host, port, username: '', connectionType }),
+      id: buildHostId(hostConfig),
       source: 'saved',
     };
   }
@@ -994,6 +1003,7 @@ export class HostService {
       const { name, host, port, username, isEndpoint, connectionType, secure, anonymous } = to;
       const next: SavedHostRecord = {
         ...record, name, host, port, username, isEndpoint, connectionType, secure, anonymous,
+        proxyJump: to.proxyJump, proxyUrl: to.proxyUrl, proxyCommand: to.proxyCommand,
       };
       if (edit.host === to && edit.privateKeyPath !== undefined) {
         next.privateKeyPath = edit.privateKeyPath || undefined;
