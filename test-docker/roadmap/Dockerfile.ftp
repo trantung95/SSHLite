@@ -1,4 +1,6 @@
-FROM alpine:3.22
-RUN apk add --no-cache vsftpd && adduser -D ftpuser && echo "ftpuser:ftppass" | chpasswd && \
-    printf 'listen=YES\nlisten_ipv6=NO\nanonymous_enable=NO\nlocal_enable=YES\nwrite_enable=YES\nchmod_enable=YES\nlocal_umask=022\nchroot_local_user=YES\nallow_writeable_chroot=YES\nseccomp_sandbox=NO\nbackground=NO\npasv_enable=YES\npasv_address=127.0.0.1\npasv_min_port=23031\npasv_max_port=23045\n' > /etc/vsftpd.lab.conf
-CMD ["vsftpd", "/etc/vsftpd.lab.conf"]
+# Debian: the vsftpd of Alpine now and then crashes when several clients connect at once
+FROM debian:bookworm-slim
+RUN (apt-get update || (sleep 5; apt-get update)) && apt-get install -y --no-install-recommends vsftpd && rm -rf /var/lib/apt/lists/* && \
+    useradd -m ftpuser && echo "ftpuser:ftppass" | chpasswd && mkdir -p /var/run/vsftpd/empty && \
+    printf 'listen=YES\nlisten_ipv6=NO\nanonymous_enable=NO\nlocal_enable=YES\nwrite_enable=YES\nchmod_enable=YES\nlocal_umask=022\nchroot_local_user=YES\nallow_writeable_chroot=YES\nseccomp_sandbox=NO\nbackground=NO\npasv_enable=YES\npasv_address=127.0.0.1\npasv_min_port=23031\npasv_max_port=23045\nsecure_chroot_dir=/var/run/vsftpd/empty\npam_service_name=vsftpd\n' > /etc/vsftpd.lab.conf
+CMD ["/usr/sbin/vsftpd", "/etc/vsftpd.lab.conf"]
