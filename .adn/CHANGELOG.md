@@ -23,7 +23,7 @@ Not published yet. The version number is set at the release.
 ### Files
 
 - **Upload several files or whole folders**, also by dragging them from the computer onto the tree.
-- **Change Permissions...**, **Follow Log**, **Compress...** and **Extract Here**.
+- **Change Permissions...**, **Follow Log**, **Compress...** and **Extract Here**. All but the first work on Windows servers too.
 
 ### Fixed
 
@@ -41,6 +41,8 @@ Not published yet. The version number is set at the release.
 - **Clear Saved Credentials** also removes the password of the proxy, unless another server uses that proxy.
 - A file name filter with a wildcard and a comma, bracket or accented letter could reach its limit on names that do not match.
 - Files found by the filter on an FTP server showed menu entries that need SSH.
+- **Uploading over a file on a Windows server** lost its access rights, hard links and hidden mark, and changed the case of its name.
+- **Port forwards through a Windows server** to `localhost` did not reach programs that listen on 127.0.0.1 only, and a refused connection looked open.
 
 ## v1.0.12 - Guides with recordings
 

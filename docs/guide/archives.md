@@ -21,11 +21,12 @@ Right-click the archive and choose **Extract Here**. The files go into a new fol
 - **Extract Here** knows `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tar.xz`, `.zip` and `.gz`.
 - Nothing is overwritten, and **Cancel** leaves nothing behind.
 - If one file cannot be read, no archive is made, so that you do not trust an incomplete one.
-- It needs SSH and a server that is not Windows.
+- It needs SSH. FTP servers cannot do it.
+- On a Windows server, links, and names that Windows cannot store, are left out. The message names them. Zip files with a password are refused.
 
 ## If something goes wrong
 
-- **This needs the program "unzip"** (or another name): install it on the server.
+- **This needs the program "unzip"** (or another name): install it on the server. A Windows server only needs a program, `tar.exe`, for `.tar.bz2` and `.tar.xz`; Windows has it since Windows 10.
 
 ## See also
 

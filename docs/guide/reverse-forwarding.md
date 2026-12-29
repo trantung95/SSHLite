@@ -20,7 +20,7 @@ A port on your computer appears as `localhost` on the server. Use it to try a we
 
 ## If something goes wrong
 
-- **The server refused to open port ...** means that the port is used there, that forwarding is turned off on the server (`AllowTcpForwarding`), or that the port is below 1024 and you are not root.
+- **The server refused to open port ...** means that the port is used there, that forwarding is turned off on the server (`AllowTcpForwarding`), or that the port is below 1024 and you are not root (Windows servers do not have this limit).
 
 ## See also
 
