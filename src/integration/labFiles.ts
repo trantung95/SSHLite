@@ -1,0 +1,40 @@
+/** Helpers of the lab-files-*.test.ts files: the FTP server, commands as root, and the file tree on a real connection. */
+import { execFileSync } from 'child_process';
+import { ConnectionManager } from '../connection/ConnectionManager';
+import { FTPConnection } from '../connection/FTPConnection';
+import { FileTreeProvider } from '../providers/FileTreeProvider';
+import { SavedCredential } from '../services/CredentialService';
+import { connectWithRetry } from './ftpTestHelpers';
+import { LAB, labHost } from './labServers';
+
+/** The connection is registered with the manager, as SSHConnection because the extension does so too. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function connectLabFtp(): Promise<any> {
+  const host = labHost(LAB.ftp, { username: 'ftpuser', connectionType: 'ftp', secure: false });
+  const credential = { id: 'pw', label: 'pw', type: 'password' } as SavedCredential;
+  const connection = new FTPConnection(host, credential);
+  await connectWithRetry(connection, 20000);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (ConnectionManager.getInstance() as any)._connections.set(connection.id, connection);
+  return connection;
+}
+
+/** Run a script as root in a container of the lab ("ubuntu", "alpine-bare", "ftp") or in a throw-away one (full name). */
+export function asRoot(container: string, script: string, ...args: string[]): string {
+  const name = container.startsWith('sshlite-roadmap-') ? container : `sshlite-roadmap-${container}-1`;
+  return execFileSync('docker', ['exec', name, 'sh', '-c', script, 'sh', ...args], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+/** Names of the rows under the server row once the listing is loaded. */
+export async function shownFiles(provider: FileTreeProvider, connectionId: string): Promise<string[]> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const server = (await provider.getChildren()).find((row: any) => row.connection?.id === connectionId)!;
+  for (let i = 0; i < 100; i++) {
+    const rows = await provider.getChildren(server);
+    if (!rows.some((row) => row.contextValue === 'loading')) {
+      return rows.map((row) => String(row.label));
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('The folder did not load');
+}
