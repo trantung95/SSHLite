@@ -8,6 +8,7 @@ import { expandPath, validatePort } from '../utils/helpers';
 import { pickPrivateKeyPath } from '../utils/keyFilePicker';
 import { buildHostId, isEndpointHost, routeFields } from '../utils/hostId';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { fillPath, type TokenValues } from '../utils/sshTokens';
 import { withGroups } from './hostGroups';
 import { hostNames, proxyCommandText, readSSHConfigTree, type SSHSettings } from './sshConfigFiles';
 
@@ -53,7 +54,8 @@ export interface IHostEdit {
 /** Keywords in an SSH config file are case-insensitive, but the ssh-config library only knows this spelling. */
 const SSH_CONFIG_KEYWORDS = new Map(
   [
-    'Host', 'Match', 'HostName', 'Port', 'User', 'IdentityFile', 'Include', 'ProxyJump', 'ProxyCommand',
+    'Host', 'Match', 'HostName', 'HostKeyAlias', 'Port', 'User', 'IdentityFile', 'Include', 'ProxyJump', 'ProxyCommand',
+    'UserKnownHostsFile', 'GlobalKnownHostsFile',
   ].map((k): [string, string] => [k.toLowerCase(), k])
 );
 
@@ -167,9 +169,17 @@ export class HostService {
     const host = first(settings.HostName) || name;
     const port = parseInt(first(settings.Port) ?? '', 10) || 22;
     const username = first(settings.User) || defaultUsername;
-    const keys = [...new Set([settings.IdentityFile ?? []].flat())].filter((key) => key && key.toLowerCase() !== 'none').map(expandPath);
     // As in OpenSSH, the first of the two in the file wins, also when it says "none"
     const via = Object.keys(settings).find((key) => key === 'ProxyJump' || key === 'ProxyCommand');
+    const inPaths: TokenValues = {
+      name, host, port, username,
+      hostKeyAlias: first(settings.HostKeyAlias),
+      proxyJump: via === 'ProxyJump' ? first(settings.ProxyJump) : undefined,
+    };
+    const files = (value: string | string[] | undefined): string[] => [...new Set([value ?? []].flat()
+      .filter((file) => file && file.toLowerCase() !== 'none').map((file) => expandPath(fillPath(file, inPaths))))];
+    const keys = files(settings.IdentityFile);
+    const { UserKnownHostsFile: user, GlobalKnownHostsFile: system } = settings;
     const tokens: Record<string, string> = { h: host, p: String(port), r: username, n: name, '%': '%' };
     const route = routeFields({
       proxyJump: via === 'ProxyJump' ? first(settings.ProxyJump)?.replace(/%([hprn%])/g, (_text, token: string) => tokens[token]) : undefined,
@@ -184,6 +194,7 @@ export class HostService {
       privateKeyPath: keys[0],
       ...(keys.length > 1 ? { privateKeyPaths: keys } : {}),
       source: 'ssh-config',
+      ...(user || system ? { knownHostsFiles: { user: user ? files(user) : undefined, system: system ? files(system) : undefined } } : {}),
       ...route,
     };
   }

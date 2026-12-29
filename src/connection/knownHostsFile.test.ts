@@ -5,13 +5,15 @@
 import { clearSshFolder } from '../__mocks__/testHome';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { utils } from 'ssh2';
 import { startTestServer, stopTestServers, useMemory } from '../__mocks__/testSshServer';
 import { newKeyPair } from '../__mocks__/testHelpers';
 import { window } from '../__mocks__/vscode';
+import type { IKnownHostsFiles } from '../types';
 import { setDiagOutputChannel } from '../utils/diagnosticLog';
-import { checkKnownHosts, knownHostsPath } from './knownHostsFile';
+import { checkKnownHosts, knownHostsPath, preferListedKeys, systemKnownHostsPath } from './knownHostsFile';
 import { SSHConnection } from './SSHConnection';
 
 const ecdsaPair = () => (utils as any).generateKeyPairSync('ecdsa', { bits: 256 }) as { private: string; public: string };
@@ -26,12 +28,22 @@ const hashed = (name: string): string => {
   return `|1|${salt.toString('base64')}|${crypto.createHmac('sha1', salt).update(name).digest('base64')}`;
 };
 
-function given(...lines: string[]): void {
-  fs.mkdirSync(path.dirname(knownHostsPath()), { recursive: true });
-  fs.writeFileSync(knownHostsPath(), lines.join('\n') + '\n');
-}
+const writeLines = (file: string, lines: string[]): void => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+};
+const given = (...lines: string[]): void => writeLines(knownHostsPath(), lines);
+
+// The file for all users: only Windows lets a test put it elsewhere, the others name it as the SSH config does
+const programData = fs.mkdtempSync(path.join(os.tmpdir(), 'program-data-'));
+process.env.ProgramData = programData;
+const systemFile = path.join(programData, 'ssh', 'ssh_known_hosts');
+const files = process.platform === 'win32' ? undefined : { system: [systemFile] };
+const givenSystem = (...lines: string[]): void => writeLines(systemFile, lines);
+
 afterEach(() => {
   clearSshFolder();
+  fs.rmSync(path.dirname(systemFile), { recursive: true, force: true });
   stopTestServers();
 });
 
@@ -64,15 +76,86 @@ describe('which lines are about a server', () => {
     expect(checkKnownHosts('web', 22, blob(ed)).kind).toBe('match');
   });
 
-  it('refuses a revoked key and ignores certificate authorities', () => {
-    given(`@cert-authority * ${text(ed)}`);
-    expect(checkKnownHosts('web', 22, blob(ed)).kind).toBe('unknown');
+  it('refuses a revoked key', () => {
     given(`web ${text(ed)}`, `@revoked * ${text(ed)}`);
-    expect(checkKnownHosts('web', 22, blob(ed))).toEqual({ kind: 'revoked', line: 2 });
+    expect(checkKnownHosts('web', 22, blob(ed))).toEqual({ kind: 'revoked', file: knownHostsPath(), line: 2 });
+  });
+
+  it('never takes the key of a certificate authority for a key of the server', () => {
+    given(`@cert-authority *.lan ${text(ed)}`);
+    // Not trusted when the server shows the same key, not "changed" when it shows another one of that type
+    for (const shown of [ed, otherEd]) {
+      expect(checkKnownHosts('web.lan', 22, blob(shown))).toEqual({ kind: 'unknown', others: [], unreadable: [], authority: knownHostsPath() });
+    }
+    expect(checkKnownHosts('web', 22, blob(ed))).toMatchObject({ kind: 'unknown', authority: undefined });
+    expect(preferListedKeys('web.lan', 22)).toBeUndefined();
+    // A plain line beside it still counts
+    given(`@cert-authority *.lan ${text(ed)}`, `web.lan ${text(otherEd)}`);
+    expect(checkKnownHosts('web.lan', 22, blob(otherEd)).kind).toBe('match');
+    expect(checkKnownHosts('web.lan', 22, blob(ed)).kind).toBe('changed');
   });
 
   it('is fine without a file', () => {
     expect(checkKnownHosts('web', 22, blob(ed)).kind).toBe('unknown');
+  });
+});
+
+describe('the file for all users of the computer', () => {
+  const kind = (host: string, port: number, pair: { public: string }) => checkKnownHosts(host, port, blob(pair), files).kind;
+
+  it('is where OpenSSH has it', () => {
+    const { platform } = process;
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      expect(systemKnownHostsPath()).toBe('/etc/ssh/ssh_known_hosts');
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      expect(systemKnownHostsPath()).toBe(systemFile);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
+  });
+
+  it('is read as the file of the user, with the same kinds of lines', () => {
+    givenSystem(`${hashed('[web]:2222')} ${text(ed)}`, `*.lan,!bad.lan ${text(ed)}`, `@revoked * ${text(ecdsa)}`);
+    expect(kind('web', 2222, ed)).toBe('match');
+    expect(kind('web', 22, ed)).toBe('unknown');
+    expect(kind('good.lan', 22, ed)).toBe('match');
+    expect(kind('good.lan', 22, otherEd)).toBe('changed');
+    expect(kind('bad.lan', 22, ed)).toBe('unknown');
+    expect(checkKnownHosts('any', 22, blob(ecdsa), files)).toEqual({ kind: 'revoked', file: systemFile, line: 3 });
+  });
+
+  it('counts together with the file of the user', () => {
+    given(`web ${text(otherEd)}`);
+    givenSystem(`web ${text(ed)}`);
+    expect(kind('web', 22, ed)).toBe('match');
+    expect(kind('web', 22, otherEd)).toBe('match');
+    givenSystem(`@revoked web ${text(otherEd)}`);
+    expect(kind('web', 22, otherEd)).toBe('revoked');
+    given(`@revoked web ${text(ed)}`);
+    givenSystem(`web ${text(ed)}`);
+    expect(kind('web', 22, ed)).toBe('revoked');
+  });
+
+  it('may be unreadable, or have a file where its folder should be', () => {
+    given(`web ${text(ed)}`);
+    fs.mkdirSync(systemFile, { recursive: true });
+    expect(kind('web', 22, ed)).toBe('match');
+    expect(checkKnownHosts('other', 22, blob(ed), files)).toMatchObject({ kind: 'unknown', unreadable: [{ file: systemFile }] });
+    fs.rmSync(path.dirname(systemFile), { recursive: true });
+    fs.writeFileSync(path.dirname(systemFile), 'a file');
+    expect(checkKnownHosts('other', 22, blob(ed), files)).toMatchObject({ kind: 'unknown', unreadable: [] });
+  });
+
+  it('is replaced by the files that the SSH config names, also by none', () => {
+    const own = path.join(programData, 'own');
+    writeLines(own, [`web ${text(ed)}`]);
+    given(`web ${text(otherEd)}`);
+    givenSystem(`web ${text(otherEd)}`);
+    const all = { user: [path.join(programData, 'missing'), own], system: [] };
+    expect(checkKnownHosts('web', 22, blob(ed), all).kind).toBe('match');
+    expect(checkKnownHosts('web', 22, blob(otherEd), all).kind).toBe('changed');
+    expect(checkKnownHosts('web', 22, blob(otherEd), { user: [], system: [] }).kind).toBe('unknown');
   });
 });
 
@@ -82,9 +165,9 @@ describe('connecting', () => {
   beforeEach(() => { memory = useMemory(); });
   afterEach(() => connection?.disconnect());
 
-  const connect = (port: number): Promise<void> => {
+  const connect = (port: number, knownHostsFiles: IKnownHostsFiles | undefined = files): Promise<void> => {
     connection = new SSHConnection(
-      { id: '', name: 'srv', host: '127.0.0.1', port, username: 'u', source: 'saved' }, { id: 'pw', label: 'pw', type: 'password' });
+      { id: '', name: 'srv', host: '127.0.0.1', port, username: 'u', source: 'saved', knownHostsFiles }, { id: 'pw', label: 'pw', type: 'password' });
     memory.creds.setSessionCredential(connection.id, 'pw', 'x');
     return connection.connect();
   };
@@ -157,6 +240,39 @@ describe('connecting', () => {
     given(`other ${text(ecdsa)}`);
     await connect(port);
     expect(window.showInformationMessage.mock.calls[0][0]).not.toContain('known_hosts');
+  });
+
+  it('accepts a key from the file for all users, and leaves that file alone', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private, ecdsa.private] });
+    givenSystem(`[127.0.0.1]:${port} ${text(ecdsa)}`);
+    const before = fs.readFileSync(systemFile, 'utf-8');
+    await connect(port);
+    expect(questions()).toBe(0);
+    expect(stored(port)).toBe(fingerprint(ecdsa));
+    expect(fs.readFileSync(systemFile, 'utf-8')).toBe(before);
+  });
+
+  it('names the other files in the question and in the refusal', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private] });
+    const folder = path.join(programData, 'folder');
+    fs.mkdirSync(folder, { recursive: true });
+    givenSystem(`[127.0.0.1]:${port} ${text(ecdsa)}`);
+    window.showInformationMessage.mockResolvedValue('No');
+    await expect(connect(port, { user: [folder], system: [systemFile] })).rejects.toThrow('Host denied');
+    const question = window.showInformationMessage.mock.calls[0][0];
+    expect(question).toContain(`The file ${systemFile} knows this server by another key (ecdsa-sha2-nistp256 SHA256:${fingerprint(ecdsa)}).`);
+    expect(question).toContain(`The file ${folder} could not be read, so this server was not looked up in it (EISDIR`);
+    givenSystem(`@revoked * ${text(ed)}`);
+    await expect(connect(port)).rejects.toThrow(`marked as revoked in ${systemFile} (line 1)`);
+  });
+
+  it('says that it cannot check a certificate authority', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private] });
+    given(`@cert-authority [127.0.0.1]:* ${text(ed)}`);
+    await connect(port);
+    expect(window.showWarningMessage).not.toHaveBeenCalled();
+    expect(window.showInformationMessage.mock.calls[0][0]).toContain('Your known_hosts file trusts this server through a certificate authority. '
+      + 'SSH Lite cannot check host certificates, so compare the fingerprint yourself.');
   });
 
   it('says in the question that the file could not be read', async () => {

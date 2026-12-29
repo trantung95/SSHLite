@@ -44,7 +44,7 @@ export function expandProxyCommand(template: string, server: IHostConfig): strin
     h: server.host,
     p: String(server.port),
     r: server.username,
-    n: server.source === 'ssh-config' ? server.name : server.host,
+    n: server.sshName ?? (server.source === 'ssh-config' ? server.name : server.host),
   };
   return template.replace(/%(.?)/gs, (text, letter: string) => {
     if (letter === '%') {

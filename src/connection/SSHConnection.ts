@@ -136,11 +136,11 @@ async function verifyHostKey(
   const fingerprint = getHostKeyFingerprint(hostKey);
   const knownHosts = getKnownHosts();
 
-  const listed = checkKnownHosts(server.host, server.port, hostKey);
+  const listed = checkKnownHosts(server.host, server.port, hostKey, server.knownHostsFiles);
   diagLog('ssh-connect', 'known-hosts', { server: hostIdentifier, result: listed.kind, stored: !!knownHosts[hostIdentifier] });
   if (listed.kind === 'revoked') {
     throw new ConnectionError(
-      `The host key of ${host} is marked as revoked in ${knownHostsPath()} (line ${listed.line}). SSH Lite does not connect to it.`);
+      `The host key of ${host} is marked as revoked in ${listed.file} (line ${listed.line}). SSH Lite does not connect to it.`);
   }
 
   if (knownHosts[hostIdentifier] === fingerprint) {
@@ -175,12 +175,19 @@ async function verifyHostKey(
   }
 
   const notes: string[] = [];
-  if (listed.kind === 'unknown' && listed.others.length > 0) {
-    const others = listed.others.map((o) => `${o.type} SHA256:${getHostKeyFingerprint(o.key)}`);
-    notes.push(`Your known_hosts file knows this server by another key (${others.join(', ')}).`);
-  }
-  if (listed.kind === 'unknown' && listed.unreadable) {
-    notes.push(`Your known_hosts file could not be read, so this server was not looked up in it (${listed.unreadable}).`);
+  if (listed.kind === 'unknown') {
+    const fileName = (file: string): string => file === knownHostsPath() ? 'Your known_hosts file' : `The file ${file}`;
+    for (const file of new Set(listed.others.map((o) => o.file))) {
+      const others = listed.others.filter((o) => o.file === file).map((o) => `${o.type} SHA256:${getHostKeyFingerprint(o.key)}`);
+      notes.push(`${fileName(file)} knows this server by another key (${others.join(', ')}).`);
+    }
+    if (listed.authority) {
+      notes.push(`${fileName(listed.authority)} trusts this server through a certificate authority. `
+        + 'SSH Lite cannot check host certificates, so compare the fingerprint yourself.');
+    }
+    for (const { file, message } of listed.unreadable) {
+      notes.push(`${fileName(file)} could not be read, so this server was not looked up in it (${message}).`);
+    }
   }
 
   // New host - ask user to verify
@@ -732,7 +739,7 @@ export class SSHConnection implements ISSHConnection {
         });
 
         // Only for a server without a stored fingerprint: another key type would look like a changed key
-        const algorithms = getKnownHosts()[buildServerKey(this.host)] ? undefined : preferListedKeys(this.host.host, this.host.port);
+        const algorithms = getKnownHosts()[buildServerKey(this.host)] ? undefined : preferListedKeys(this.host.host, this.host.port, this.host.knownHostsFiles);
         client.connect({
           ...(algorithms ? { algorithms } : {}),
           ...(sock ? { sock } : {}),
