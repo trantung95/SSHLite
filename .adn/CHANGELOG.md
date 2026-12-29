@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.11 - Listed as "SSH"
+
+- The Marketplace name is "SSH", to test whether the exact search word ranks higher. The product is still called SSH Lite, the identifier `hybr8.ssh-lite` and all settings stay the same, and the program is the same as in 1.0.9.
+
 ## v1.0.10 - The name is "SSH Lite (SSH Tools)" again
 
 - The longer name of 1.0.9 moved the extension down in the Marketplace search, from 15th to about 120th for `ssh`. The old name is back. The program is the same as in 1.0.9.

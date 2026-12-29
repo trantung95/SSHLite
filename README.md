@@ -78,7 +78,7 @@ SSH Lite runs on your own computer, also in a window that is connected with Remo
 
 ## Release Notes
 
-**1.0.10** - The extension is listed as "SSH Lite (SSH Tools)" again. Nothing else changed.
+**1.0.11** - SSH Lite is listed as "SSH" in the Marketplace. Version 1.0.10 also changed only the name.
 
 **1.0.9** - SSH Lite now works with servers that run Windows, checked on a real OpenSSH for Windows with cmd.exe, PowerShell and Git Bash. Copy, move, backup, search, large file preview, processes, services, Server Monitor and Open Terminal Here used to fail there. **Security:** on Linux and macOS servers, a file name could run as a command when the large file preview showed lines of that file.
 
