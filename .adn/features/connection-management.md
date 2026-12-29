@@ -153,6 +153,12 @@ Uses `vscode.Memento` (globalState) to store known host fingerprints:
    certificate authority, or could not be read
 ```
 
+A server with keys of several types shows the one the client asks for first, so another type than last time looks like a changed key:
+
+- Fingerprint stored with its key type (`sshLite.knownHostKeyTypes`, `"<fingerprint> <type>"` per server): that type is asked for first. The others stay in the list, so a server that lost the key still leads to the warning.
+- Fingerprint stored without a type, or the type belongs to another fingerprint (older versions write only `sshLite.knownHosts`): the usual order. The type is added when the key matches.
+- Nothing stored: the types listed in the known hosts files first.
+
 Which files are read:
 
 - `~/.ssh/known_hosts` and the file for all users: `/etc/ssh/ssh_known_hosts`, on Windows `%ProgramData%\ssh\ssh_known_hosts`. `known_hosts2` is not read.

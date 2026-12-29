@@ -1,6 +1,6 @@
 /**
  * The SSH config file and the known hosts files, compared with the real `ssh` of the container
- * lab, and servers that stop answering without a word. Throw-away servers are named sshlite-roadmap-conn-* and use the ports 23160-23169.
+ * lab, and servers that stop answering without a word. Throw-away servers are named sshlite-roadmap-conn-* and use the ports 23160-23170.
  */
 import { clearSshFolder, sshFolder } from '../__mocks__/testHome';
 import { execFileSync } from 'child_process';
@@ -240,6 +240,107 @@ describe('known hosts files of OpenSSH', () => {
         + `  HostKeyAlias one\nHost *\n  User testuser\n${globalLine}\n`)('inn');
       expect((await (await login(host)).exec('cat ~/whoami.txt')).trim()).toBe('inner-a');
       expect([...questions(), ...warnings()]).toEqual([]);
+    });
+  });
+
+  describe('a server with RSA, ECDSA and Ed25519 keys, login after login', () => {
+    const PORT = 23170;
+    const at = `[127.0.0.1]:${PORT}`;
+    const KEYS = 'sshLite.knownHosts';
+    let server: string;
+    let file: string;
+    beforeAll(async () => { server = await throwAway('keys', 'debian', PORT); });
+    beforeEach(() => {
+      fs.mkdirSync(sshFolder, { recursive: true });
+      file = path.join(sshFolder, 'known_hosts');
+      window.showInformationMessage.mockResolvedValue('Yes, Connect');
+    });
+    afterAll(() => remove(server));
+
+    const only = (type: string, container: string, names: string): string =>
+      keysOf(container, names).split('\n').filter((l) => l.includes(` ${type}`)).join('\n') + '\n';
+    const fingerprint = (type: string, container = server): string =>
+      createHash('sha256').update(Buffer.from(only(type, container, 'x').split(' ')[2], 'base64')).digest('base64');
+    const again = async (host = labHost(PORT)): Promise<void> => (await login(host)).disconnect();
+    const asked = (): number => questions().length + warnings().length;
+    /** Runs a script that changes the host keys and lets sshd read them. */
+    const change = async (script: string): Promise<void> => {
+      inside(server, `cd /etc/ssh; ${script}; kill -HUP 1`);
+      for (let i = 0; i < 50; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        if (await new Promise((resolve) => {
+          const socket = net.connect(PORT, '127.0.0.1');
+          socket.once('data', () => { resolve(true); socket.destroy(); });
+          socket.on('error', () => resolve(false)).once('close', () => resolve(false));
+        })) { return; }
+      }
+      throw new Error('sshd did not come back');
+    };
+
+    it.each(['ecdsa', 'ssh-rsa', 'ssh-ed25519'])('only its %s key is listed: no question, also once known_hosts is gone', async (type) => {
+      expect(keysOf(server, 'x').trim().split('\n')).toHaveLength(3);
+      fs.writeFileSync(file, only(type, server, at));
+      await again();
+      await again();
+      fs.rmSync(file);
+      await again();
+      expect(asked()).toBe(0);
+      expect(memory.state.get(KEYS)).toEqual({ [`127.0.0.1:${PORT}`]: fingerprint(type) });
+    });
+
+    it('the same for a jump host and for the server behind it', async () => {
+      const host = labHost(22, { host: server, proxyJump: `127.0.0.1:${LAB.bastionA}` });
+      fs.writeFileSync(file, only('ecdsa', server, server) + only('ecdsa', lab('bastion-a'), `[127.0.0.1]:${LAB.bastionA}`));
+      await again(host);
+      await again(host);
+      fs.rmSync(file);
+      await again(host);
+      expect(asked()).toBe(0);
+      expect(Object.values(memory.state.get(KEYS)).sort()).toEqual([fingerprint('ecdsa'), fingerprint('ecdsa', lab('bastion-a'))].sort());
+    });
+
+    it('the listed key is outdated and the new one was accepted: no further question', async () => {
+      fs.writeFileSync(file, only('ecdsa', lab('rocky'), at)); // a key of another server
+      window.showWarningMessage.mockResolvedValue('Accept New Key');
+      await again();
+      expect(warnings()).toEqual([expect.stringContaining('HOST KEY CHANGED')]);
+      expect(memory.state.get(KEYS)).toEqual({ [`127.0.0.1:${PORT}`]: fingerprint('ecdsa') });
+      await again();
+      fs.rmSync(file);
+      await again();
+      expect(asked()).toBe(1);
+    });
+
+    it('a fingerprint of an older version, which stored no type, with another type in known_hosts: no question', async () => {
+      memory.state.set(KEYS, { [`127.0.0.1:${PORT}`]: fingerprint('ssh-ed25519') });
+      fs.writeFileSync(file, only('ecdsa', server, at));
+      await again();
+      await again();
+      expect(asked()).toBe(0);
+    });
+
+    it.each([
+      ['has lost the stored key', 'mkdir gone; mv ssh_host_ecdsa_key* gone', 'mv gone/* .; rmdir gone', 'ssh-ed25519'],
+      ['has another key of that type', 'mkdir gone; mv ssh_host_ecdsa_key* gone; ssh-keygen -q -t ecdsa -N "" -f ssh_host_ecdsa_key', 'mv -f gone/* .; rmdir gone', 'ecdsa'],
+    ])('warns when the server %s', async (_name, script, undo, shown) => {
+      fs.writeFileSync(file, only('ecdsa', server, at));
+      await again();
+      const old = fingerprint('ecdsa');
+      await change(script);
+      try {
+        window.showWarningMessage.mockResolvedValue('Reject');
+        await expect(again()).rejects.toThrow('Host denied');
+        fs.writeFileSync(file, keysOf(server, at)); // known_hosts has the new keys: still a warning
+        await expect(again()).rejects.toThrow('Host denied');
+        expect(warnings()).toHaveLength(2);
+        for (const warning of warnings()) {
+          expect(warning).toContain(`Old fingerprint: SHA256:${old.slice(0, 16)}`);
+          expect(warning).toContain(`New fingerprint: SHA256:${fingerprint(shown).slice(0, 16)}`);
+        }
+        expect(memory.state.get(KEYS)).toEqual({ [`127.0.0.1:${PORT}`]: old });
+      } finally {
+        await change(undo);
+      }
     });
   });
 

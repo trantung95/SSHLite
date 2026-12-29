@@ -25,7 +25,7 @@ import { quoteForAnyShell } from '../utils/remoteShell';
 import { windowsPathProblem } from '../utils/windowsServer';
 import { buildHostId, buildServerKey, describeRoute } from '../utils/hostId';
 import { isPrivateKeyEncrypted, keyForSsh2, opensPrivateKey, parsePrivateKey } from './keyEncryption';
-import { checkKnownHosts, knownHostsPath, preferListedKeys } from './knownHostsFile';
+import { checkKnownHosts, keyType, knownHostsPath, preferKeyTypes, preferListedKeys } from './knownHostsFile';
 import { prepareRoute, type Route, type RouteOptions } from './route';
 import { isRouteError } from './routeErrors';
 import { sftpSave, sftpUpload, sudoUpload, type UploadOptions, type UploadSource } from './sftpUpload';
@@ -86,6 +86,11 @@ function logSFTPOperation(host: string, operation: string, path: string, detail?
 
 // Known hosts storage key
 const KNOWN_HOSTS_KEY = 'sshLite.knownHosts';
+/**
+ * "<fingerprint> <key type>" for each of the known hosts. A map of its own because older versions
+ * read the other one; with the fingerprint, because they change that one without this one.
+ */
+const KNOWN_HOST_TYPES_KEY = 'sshLite.knownHostKeyTypes';
 
 // Global state for known hosts (set by extension on activation)
 let globalState: vscode.Memento | null = null;
@@ -106,14 +111,24 @@ function getKnownHosts(): Record<string, string> {
   return globalState.get<Record<string, string>>(KNOWN_HOSTS_KEY, {});
 }
 
-/**
- * Save known host to storage
- */
-async function saveKnownHost(hostKey: string, fingerprint: string): Promise<void> {
+/** Type of the key whose fingerprint is stored for a server. Undefined when an older version stored it. */
+function storedKeyType(server: string): string | undefined {
+  const entry: unknown = globalState?.get<Record<string, unknown>>(KNOWN_HOST_TYPES_KEY, {})[server];
+  const [fingerprint, type] = typeof entry === 'string' ? entry.split(' ') : [];
+  return type && fingerprint === getKnownHosts()[server] ? type : undefined;
+}
+
+/** Store the key of a server: its fingerprint, and its type to ask for next time. */
+async function saveKnownHost(server: string, key: Buffer): Promise<void> {
   if (!globalState) return;
+  const fingerprint = getHostKeyFingerprint(key);
+  const types = globalState.get<Record<string, unknown>>(KNOWN_HOST_TYPES_KEY, {});
+  await globalState.update(KNOWN_HOST_TYPES_KEY, { ...types, [server]: `${fingerprint} ${keyType(key)}` });
   const knownHosts = getKnownHosts();
-  knownHosts[hostKey] = fingerprint;
-  await globalState.update(KNOWN_HOSTS_KEY, knownHosts);
+  if (knownHosts[server] !== fingerprint) {
+    knownHosts[server] = fingerprint;
+    await globalState.update(KNOWN_HOSTS_KEY, knownHosts);
+  }
 }
 
 /**
@@ -145,11 +160,16 @@ async function verifyHostKey(
 
   if (knownHosts[hostIdentifier] === fingerprint) {
     // Known host, fingerprint matches
+    if (!storedKeyType(hostIdentifier)) {
+      // The server is the right one, also when its key type cannot be written down
+      await saveKnownHost(hostIdentifier, hostKey).catch((error: Error) =>
+        infoLog('ssh-connect', 'key-type-not-stored', { server: hostIdentifier, message: error.message }));
+    }
     return true;
   }
   // Another stored key still leads to the warning: known_hosts does not know which jump host leads to an address
   if (listed.kind === 'match' && !knownHosts[hostIdentifier]) {
-    await saveKnownHost(hostIdentifier, fingerprint);
+    await saveKnownHost(hostIdentifier, hostKey);
     return true;
   }
   const storedFingerprint = knownHosts[hostIdentifier]
@@ -168,7 +188,7 @@ async function verifyHostKey(
     );
 
     if (choice === 'Accept New Key') {
-      await saveKnownHost(hostIdentifier, fingerprint);
+      await saveKnownHost(hostIdentifier, hostKey);
       return true;
     }
     return false;
@@ -206,7 +226,7 @@ async function verifyHostKey(
   );
 
   if (choice === 'Yes, Connect') {
-    await saveKnownHost(hostIdentifier, fingerprint);
+    await saveKnownHost(hostIdentifier, hostKey);
     return true;
   }
   return false;
@@ -746,8 +766,12 @@ export class SSHConnection implements ISSHConnection {
           }, reject);
         });
 
-        // Only for a server without a stored fingerprint: another key type would look like a changed key
-        const algorithms = getKnownHosts()[buildServerKey(this.host)] ? undefined : preferListedKeys(this.host.host, this.host.port, this.host.knownHostsFiles);
+        // Another type than the stored key has would look like a changed key. Without a stored type it was
+        // the usual order that led to that key
+        const server = buildServerKey(this.host);
+        const algorithms = getKnownHosts()[server]
+          ? preferKeyTypes([storedKeyType(server) ?? ''])
+          : preferListedKeys(this.host.host, this.host.port, this.host.knownHostsFiles);
         const key = authConfig.privateKey
           ? keyForSsh2(authConfig.privateKey as Buffer, authConfig.passphrase as string | undefined)
           : undefined;

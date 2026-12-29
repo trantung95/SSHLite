@@ -57,7 +57,7 @@ export function systemKnownHostsPath(): string {
 }
 
 /** The type at the start of a public key ("ssh-ed25519"), '' for something that is not a key. */
-function keyType(blob: Buffer): string {
+export function keyType(blob: Buffer): string {
   const length = blob.length >= 4 ? blob.readUInt32BE(0) : 0;
   return length > 0 && length <= blob.length - 4 ? blob.toString('latin1', 4, 4 + length) : '';
 }
@@ -161,15 +161,19 @@ export function checkKnownHosts(host: string, port: number, key: Buffer, files?:
   };
 }
 
-/**
- * ssh2's `algorithms` option, so that a server with several keys shows one that is
- * listed. Undefined when nothing is listed for it. The names are patterns because ssh2 refuses
- * a name that the Node.js version in use does not support.
- */
+/** {@link preferKeyTypes} for the keys that are listed for a server. */
 export function preferListedKeys(host: string, port: number, files?: IKnownHostsFiles): ConnectConfig['algorithms'] {
-  const types = new Set(keysFor(host, port, files).keys.filter((k) => !k.marker).map((k) => k.type));
-  const isListed = (algorithm: string): boolean => types.has(algorithm.startsWith('rsa-') ? 'ssh-rsa' : algorithm);
-  const others = HOST_KEY_ALGORITHMS.filter((a) => !isListed(a));
+  return preferKeyTypes(keysFor(host, port, files).keys.filter((k) => !k.marker).map((k) => k.type));
+}
+
+/**
+ * ssh2's `algorithms` option, so that a server with several keys shows one of these types if it
+ * has one. Undefined for the usual order. The names are patterns because ssh2 refuses a name
+ * that the Node.js version in use does not support.
+ */
+export function preferKeyTypes(types: readonly string[]): ConnectConfig['algorithms'] {
+  const isWanted = (algorithm: string): boolean => types.includes(algorithm.startsWith('rsa-') ? 'ssh-rsa' : algorithm);
+  const others = HOST_KEY_ALGORITHMS.filter((a) => !isWanted(a));
   if (others.length === HOST_KEY_ALGORITHMS.length || others.length === 0) {
     return undefined;
   }
