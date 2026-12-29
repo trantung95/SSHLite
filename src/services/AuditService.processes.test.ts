@@ -6,7 +6,7 @@ import * as path from 'path';
 
 /**
  * node worker.js <name> <entries> <log> <start> [die]: "die" ends it in the middle of a write, while it has the lock.
- * Prints how many entries it logged before that, or the longest time in ms that one took and how often one had to wait in memory.
+ * Prints how many entries it logged before that (the last line counts), or the longest time in ms that one took and how often one had to wait in memory.
  */
 const WORKER = `
 const fs = require('fs');
@@ -26,7 +26,8 @@ const write = (i) => {
 const next = (i) => {
   if (i === (die ? 20 : 1) * count) { service.dispose(); console.log(Math.round(longest) + ' ' + waited); return; }
   if (die && i >= count / 2 && !service.pending.length) {
-    fs.writeSync(1, String(i));
+    // Again when the process lives on: a new file is written in another way, which does not end it
+    fs.writeSync(1, i + '\\n');
     const real = fs.writeSync;
     if (die === 'before') { fs.writeSync = (fd, data, ...at) => typeof data === 'string' ? real(fd, data, ...at) : kill(); }
     if (die === 'half') { fs.writeSync = (fd, data, offset, length, at) => { if (typeof data === 'string') { return real(fd, data); } real(fd, data, 0, length >> 1, at); kill(); }; }
@@ -90,7 +91,7 @@ it.each([2, 3, 5])('%d windows, after one that was killed: every entry is there 
 
 it.each(['before', 'half', 'after'])('a window that is killed %s writing: the others go on, and nothing older is lost', async (die) => {
   const count = 100;
-  const printed = await run(count, [undefined, die, undefined, die]);
+  const printed = (await run(count, [undefined, die, undefined, die])).map((output) => Number(output.split('\n').pop()));
   expect(JSON.parse(fs.readFileSync(log, 'utf8')).length).toBeGreaterThan(0);
   // What stops in the middle of an entry is set aside, each time under a new name
   const kept = files().filter((f) => /^audit\.json(\.damaged(-\d+)?)?$/.test(f));
@@ -98,7 +99,7 @@ it.each(['before', 'half', 'after'])('a window that is killed %s writing: the ot
   if (die === 'half') { expect(kept.length).toBeGreaterThan(1); }
   expect(files()).toEqual(kept);
   const ids = new Set(kept.flatMap((f) => idsIn(fs.readFileSync(path.join(path.dirname(log), f), 'utf8'))));
-  const wanted = [...all(0, count), ...all(2, count), ...all(1, Number(printed[1])), ...all(3, Number(printed[3]))];
-  expect(Math.min(Number(printed[1]), Number(printed[3]))).toBeGreaterThanOrEqual(count / 2);
+  const wanted = [...all(0, count), ...all(2, count), ...all(1, printed[1]), ...all(3, printed[3])];
+  expect(Math.min(printed[1], printed[3])).toBeGreaterThanOrEqual(count / 2);
   expect(wanted.filter((id) => !ids.has(id))).toEqual([]);
 }, 60_000);
