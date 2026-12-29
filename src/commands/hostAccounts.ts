@@ -48,17 +48,19 @@ export function removalConsequences(hosts: readonly IHostConfig[]): string {
 
 /**
  * Delete the credentials of removed accounts. An account that is still listed keeps its own,
- * and a server keeps its group while it has an account.
+ * a server keeps its group while it has an account, and a proxy its password while a server uses it.
  */
 export async function forgetRemovedAccounts(hosts: readonly IHostConfig[]): Promise<void> {
   const credentialService = CredentialService.getInstance();
   const listedHosts = HostService.getInstance().getAllHosts();
   await forgetHostGroups(hosts, listedHosts);
   const listed = new Set(listedHosts.map((h) => h.id));
-  for (const { id } of hosts.filter((h) => !listed.has(h.id))) {
+  const gone = hosts.filter((h) => !listed.has(h.id));
+  for (const { id } of gone) {
     await credentialService.deleteAll(id);
     infoLog('host-accounts', 'credentials-removed', { hostId: id });
   }
+  await forgetProxyPasswords(gone, listedHosts);
 }
 
 /** Delete passwords and passphrases, but keep accounts, key paths and pinned folders. */

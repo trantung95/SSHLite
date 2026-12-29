@@ -388,6 +388,45 @@ describe('Remove', () => {
     expect(panel.secrets.size).toBe(0);
     expect(saved()).toEqual([endpoint()]);
   });
+
+  describe('the password of a proxy', () => {
+    const proxyUrl = 'socks5://me@proxy:1080';
+    const start = (...hosts: unknown[]) => setupPanel({ hosts, secrets: { 'sshLite:socks5://me@proxy:1080:proxy': 'secret' } });
+    const row = (name: string) => servers().find((s) => s.primaryHost.name === name);
+    const kept = () => panel.secrets.size === 1;
+
+    it('goes with the last server that uses the proxy, and stays while another one does', async () => {
+      start(root({ proxyUrl }), root({ name: 'Two', host: 'two', proxyUrl }));
+      await run('removeHost', row('Two'), 'Remove');
+      expect(kept()).toBe(true);
+      await run('removeHost', row('Box'), 'Remove');
+      expect(kept()).toBe(false);
+    });
+
+    it('goes with the last user, but stays while the server is listed', async () => {
+      start(endpoint({ proxyUrl }), root({ proxyUrl }));
+      await run('deleteCredential', accounts()[0], 'Remove');
+      expect(kept()).toBe(true);
+      start(root({ proxyUrl }));
+      await run('deleteCredential', accounts()[0], 'Remove');
+      expect(kept()).toBe(false);
+    });
+
+    it('goes when the last server that uses the proxy gets another route', async () => {
+      start(root({ proxyUrl }), root({ name: 'Two', host: 'two', proxyUrl }));
+      await run('setConnectionRoute', row('Two'), 'Directly');
+      expect(kept()).toBe(true);
+      await run('setConnectionRoute', row('Box'), 'Through a proxy', 'http://new:pw@proxy:3128');
+      expect([...panel.secrets]).toEqual([['sshLite:http://new@proxy:3128:proxy', 'pw']]);
+    });
+
+    it('stays when only the address of the server changes', async () => {
+      start(root({ proxyUrl }));
+      await run('editHost', row('Box'), 'SSH', '<enter>', 'new', '<enter>', '<enter>', undefined);
+      expect(saved()[0].host).toBe('new');
+      expect(kept()).toBe(true);
+    });
+  });
 });
 
 describe('Clear Saved Credentials', () => {
