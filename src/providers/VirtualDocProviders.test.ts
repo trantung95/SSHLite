@@ -28,6 +28,16 @@ import {
   ENV_SCHEME,
   CRON_SCHEME,
 } from './VirtualDocProviders';
+import { buildHostId } from '../utils/hostId';
+
+/** Ids of servers: reached directly, by an IPv6 address, and by each kind of route. */
+const IDS = [
+  { host: '10.0.0.5', port: 22, username: 'user' },
+  { host: 'fe80::1%eth0', port: 2222, username: 'me@corp' },
+  { host: '10.0.0.5', port: 22, username: 'Joe', proxyJump: 'my bastion,me@[::1]:23' },
+  { host: '10.0.0.5', port: 22, username: 'user', proxyUrl: 'socks5://me@127.0.0.1:1080' },
+  { host: '::1', port: 22, username: '100%', proxyCommand: 'nc %h %p' },
+].map(buildHostId);
 
 function makeConn(exec: jest.Mock) {
   return { host: { name: 'dev-box' }, exec };
@@ -38,6 +48,18 @@ describe('buildUri', () => {
     const uri = buildUri(ENV_SCHEME, 'my conn:22:user', '/env.txt');
     expect(uri.scheme).toBe(ENV_SCHEME);
     expect(decodeURIComponent(uri.authority)).toBe('my conn:22:user');
+  });
+
+  it.each(IDS)('leads back to the server %s, for the environment and the crontab', async (id) => {
+    const exec = jest.fn().mockResolvedValue('A=1\n');
+    mockGetConnection.mockReset().mockImplementation((asked: string) => (asked === id ? makeConn(exec) : undefined));
+    const env = new RemoteEnvDocumentProvider();
+    const cron = new RemoteCronDocumentProvider();
+    expect(await env.provideTextDocumentContent(buildUri(ENV_SCHEME, id, 'env.txt'))).toContain('A=1');
+    await cron.load(buildUri(CRON_SCHEME, id, 'crontab.cron')).catch((e: Error) => expect(e.message).not.toMatch(/not active/i));
+    expect(mockGetConnection.mock.calls.map(([asked]) => asked)).toEqual([id, id]);
+    env.dispose();
+    cron.dispose();
   });
 
   it('prepends / when path does not start with /', () => {
