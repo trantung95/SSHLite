@@ -27,6 +27,8 @@ export interface IKnownHostsFiles {
   user?: string[];
   /** `GlobalKnownHostsFile` */
   system?: string[];
+  /** `HostKeyAlias`: the server is looked up by this name, without a port, and not by its address. */
+  alias?: string;
 }
 
 /**
@@ -57,7 +59,9 @@ export interface IHostConfig extends IHostRoute {
   source: 'ssh-config' | 'saved';
   /** For a jump host from the SSH config file: its name there. `name` is then as the route has it ("user@name:22"). */
   sshName?: string;
-  /** From the SSH config file, when it names other files than the usual ones. */
+  /** For a jump host with others in front of it: who logs in to those that name no user. */
+  jumpUser?: string;
+  /** From the SSH config file, when it names other files than the usual ones, or another name to look for. */
   knownHostsFiles?: IKnownHostsFiles;
   /** Transport protocol. Absent ⇒ 'ssh' (backward compat). */
   connectionType?: ConnectionType;

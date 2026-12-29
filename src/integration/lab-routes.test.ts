@@ -12,6 +12,7 @@ import { ConnectionManager } from '../connection/ConnectionManager';
 import { isRouteError } from '../connection/routeErrors';
 import { setProxyCommandApprovals } from '../connection/route';
 import { SSHConnection } from '../connection/SSHConnection';
+import { buildUri, CRON_SCHEME, ENV_SCHEME, RemoteCronDocumentProvider, RemoteEnvDocumentProvider } from '../providers/VirtualDocProviders';
 import { FileService } from '../services/FileService';
 import { HostService } from '../services/HostService';
 import { ConnectionState, type IHostConfig, type IRemoteFile } from '../types';
@@ -108,6 +109,27 @@ describe('round 1: reaching every server', () => {
     expect(asked).toHaveLength(3);
     setMockConfig('sshLite.hosts', [{ name: 'via proxy', host: 'inner', port: 22, username: 'testuser', proxyUrl: `socks5://127.0.0.1:${LAB.socks}` }]);
     expect(await whoami(await login(labHost(22, { host: 'deep', proxyJump: 'via proxy' })))).toBe('deep');
+  });
+
+  it('logs in to jump hosts without a user as the user of the target, whatever the others in the list are', async () => {
+    answer({ 'admin@': 'adminpass' });
+    const users = (name: string): string => docker(name, "ps -o args | sed -n 's/^sshd[^:]*: \\(testuser\\|admin\\)$/\\1/p' | sort -u");
+    const before = users('bastion-a');
+    const c = await login(labHost(22, { host: 'deep', proxyJump: `${A},admin@inner` }));
+    expect(await whoami(c)).toBe('deep');
+    expect(asked.map((text) => /\S+@\S+/.exec(text)![0])).toEqual(['testuser@127.0.0.1', 'admin@inner', 'testuser@deep']);
+    if (!before) { expect(users('bastion-a')).toBe('testuser'); }
+  });
+
+  it('for the SSH config file that is the user of this computer, as for the real ssh', async () => {
+    const real = docker('debian', 'ssh -v -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -J bastion-a,admin@inner testuser@deep true 2>&1 || true');
+    expect(real).toContain("Authenticating to bastion-a:22 as 'root'"); // `docker exec` is root there
+
+    fs.mkdirSync(sshFolder, { recursive: true });
+    fs.writeFileSync(path.join(sshFolder, 'config'), `Host end\n  HostName deep\n  User testuser\n  ProxyJump ${A},admin@inner\n`);
+    answer({ '(jump host)': undefined });
+    await failure(HostService.getInstance().getAllHosts().find((h) => h.name === 'end')!);
+    expect(asked).toEqual([expect.stringContaining(`${os.userInfo().username}@127.0.0.1`)]);
   });
 
   it('ssh -W with a key as the proxy command, and it leaves no process behind', async () => {
@@ -248,6 +270,37 @@ describe('round 2: two servers with the same address, and work through a jump ho
       expect(crypto.createHash('sha256').update(await c.readFile(file)).digest('hex')).toBe(sum);
     } finally {
       await c.exec(`rm -f ${file}`);
+    }
+  });
+
+  it('shows the environment, and opens and saves the crontab, of a server behind a jump host', async () => {
+    const name = 'sshlite-roadmap-conn-cron';
+    const run = (...args: string[]): string => execFileSync('docker', args, { encoding: 'utf-8', timeout: 60000, stdio: 'pipe' }).trim();
+    const remove = (): void => { try { run('rm', '-f', name); } catch { /* it was not there */ } };
+    remove();
+    // Its own server: crontab of BusyBox works for users only with the setuid bit
+    run('run', '-d', '--name', name, '--network', 'sshlite-roadmap_inner-a', 'sshlite-roadmap-inner-a');
+    try {
+      run('exec', name, 'chmod', 'u+s', '/bin/busybox');
+      await settle(() => run('exec', name, 'sh', '-c', "grep -c ':0016 ' /proc/net/tcp || true") !== '0');
+      const c = await login(labHost(22, { host: name, proxyJump: A }));
+      const find = jest.spyOn(ConnectionManager.getInstance(), 'getConnection').mockImplementation((id) => (id === c.id ? c : undefined));
+      const env = new RemoteEnvDocumentProvider();
+      const cron = new RemoteCronDocumentProvider();
+      try {
+        expect(await env.provideTextDocumentContent(buildUri(ENV_SCHEME, c.id, 'env.txt'))).toContain('HOME=/home/testuser');
+        const uri = buildUri(CRON_SCHEME, c.id, 'crontab.cron');
+        await cron.load(uri);
+        cron.willSave({ document: { uri }, reason: 1 } as any);
+        await cron.writeFile(uri, Buffer.from('5 4 * * * echo routed\n'));
+        expect(run('exec', name, 'crontab', '-l', '-u', 'testuser')).toBe('5 4 * * * echo routed');
+        expect(await cron.load(uri)).toBe('5 4 * * * echo routed\n');
+      } finally {
+        find.mockRestore();
+        env.dispose();
+      }
+    } finally {
+      remove();
     }
   });
 

@@ -64,8 +64,9 @@ export function serversJumpingThrough(accounts: ReadonlySet<string>): string[] {
 
 function resolveOne(text: string, before: string, target: IHostConfig): IHostConfig {
   const service = HostService.getInstance();
-  // OpenSSH logs in to a jump host without a user as the user of this computer
-  const targetUser = target.source === 'ssh-config' ? os.userInfo().username : target.username;
+  // OpenSSH logs in to a jump host without a user as the user of this computer. For a saved server it is
+  // the user of that server, on every jump host of its list
+  const targetUser = target.jumpUser ?? (target.source === 'ssh-config' ? os.userInfo().username : target.username);
   let known = hostNamed(text, { targetUser });
   let typed: { username?: string; port?: number } = {};
   if (!known) {
@@ -90,7 +91,7 @@ function resolveOne(text: string, before: string, target: IHostConfig): IHostCon
     ...(listed && !own.privateKeyPath ? { privateKeyPath: listed.privateKeyPath, privateKeyPaths: listed.privateKeyPaths } : {}),
     name: text,
     ...(known.source === 'ssh-config' ? { sshName: known.name } : {}),
-    ...(before ? { source: target.source, proxyJump: before, proxyUrl: undefined, proxyCommand: undefined } : {}),
+    ...(before ? { source: target.source, jumpUser: targetUser, proxyJump: before, proxyUrl: undefined, proxyCommand: undefined } : {}),
   };
   // Behind another jump host the same address can be another server: its id, and so its passwords, are its own
   return { ...host, id: buildHostId(host) };
