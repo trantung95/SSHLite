@@ -253,7 +253,8 @@ Server backup rules (`FileService`):
 - `listServerBackups` lists `'<folder>/<base>_'*'<ext>'` and keeps only names matching `^<base>_<timestamp><ext>$`, so `app.js` never shows `app.js.map` or `my_app.js` backups. The same exec reads `.ssh-lite-index` (`backupName|/original/path`); a backup owned by another path (same file name in another folder) is hidden, one missing from the index is kept.
 - Directory backups tar `./<name>` so a folder named `-x` is not read as an option; restore runs `mkdir -p -- <parent> && tar -xzf <backup> -C <parent>`.
 - Restore from the backup picker resolves a `~/` target to the real home folder first, and if the promised pre-restore backup fails it asks "Overwrite Without Backup" (default: abort).
-- Delete with backup: if the server supports backups and the backup fails, a modal asks "Delete Without Backup"; anything else aborts the delete. Applies to bulk delete too.
+- A file backup copies regular files only: reading a pipe or a device never ends. `tar` stores pipes and devices without reading them and leaves sockets out, so a folder that holds some is backed up.
+- Delete with backup: if the server supports backups and the backup fails (also for a pipe, socket or device), a modal asks "Delete Without Backup"; anything else aborts the delete. Applies to bulk delete too.
 - Clear Temp Files and Clear Cache (`clearTempFilesForConnection`) upload pending edits first, then delete. Files that are open or could not be uploaded are kept and named (`showTempFilesCleared`).
 - `workbench.action.files.revert` acts on the **active** editor and ignores a file passed to it. Never call it directly: use `showDiskVersion(document)`. VS Code reloads an unchanged background editor by itself when it becomes visible.
 - Every download that would replace a local copy asks `wouldLoseEdit()` first, or goes through `openKeptEdit()`, which opens the kept text and offers the server version.

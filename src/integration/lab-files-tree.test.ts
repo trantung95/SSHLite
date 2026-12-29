@@ -100,6 +100,32 @@ describe.each(DISTRIBUTIONS)('%s', (name) => {
     expect((await connection.listFiles(path)).map((f: any) => f.name)).not.toContain('socket');
   });
 
+  it('Delete with Backup of a pipe, socket or device asks, and never reads it', async () => {
+    const path = `/home/testuser/${folder}/odd kinds`;
+    await connection.exec(`mkdir "${path}" && cd "${path}" && mkfifo pipe && ln -s pipe to-pipe && ln -s /dev/zero to-zero && echo x > file && ln -s file to-file && mkdir dir && mkfifo dir/pipe && echo kept > dir/file`);
+    for (const socket of ['socket', 'dir/socket']) {
+      await new Promise<void>((resolve, reject) => connection.client.openssh_forwardInStreamLocal(`${path}/${socket}`, (e?: Error) => (e ? reject(e) : resolve())));
+    }
+    asRoot(name === 'alpineBare' ? 'alpine-bare' : name, `mknod "${path}/zero" c 1 5; chmod 666 "${path}/zero"`);
+    const service = FileService.getInstance();
+    const files = await connection.listFiles(path);
+    const remove = async (file: string, answer?: string) => {
+      window.showWarningMessage.mockReset().mockResolvedValueOnce('Delete with Backup').mockResolvedValue(answer);
+      const deleted = await service.deleteRemote(connection, files.find((f: any) => f.name === file));
+      return [file, deleted, window.showWarningMessage.mock.calls.length];
+    };
+    for (const file of ['pipe', 'to-pipe', 'to-zero', 'zero', 'socket']) {
+      expect(await remove(file)).toEqual([file, false, 2]);
+      expect(window.showWarningMessage.mock.calls[1][0]).toContain(`Could not back up "${file}"`);
+    }
+    for (const file of ['to-pipe', 'to-zero', 'pipe']) { expect(await remove(file, 'Delete Without Backup')).toEqual([file, true, 2]); }
+    for (const file of ['to-file', 'file', 'dir']) { expect(await remove(file)).toEqual([file, true, 1]); }
+    expect(await connection.exec(`cd "${path}"; ls -A`)).toBe('socket\nzero\n');
+
+    const backups = (await service.listAllServerBackups(connection)).filter((b: any) => b.path.includes('/dir_'));
+    expect(await connection.exec(`tar -tzf '${backups[0].path}' | sort`)).toMatch(/^\.\/dir\/\n\.\/dir\/file\n\.\/dir\/pipe\n$/);
+  }, 60_000);
+
   it('a file pasted into the home folder shows at once', async () => {
     provider.setCurrentPath(connection.id, '~');
     expect(await shownFiles(provider, connection.id)).not.toContain('new-in-home.txt');

@@ -413,6 +413,12 @@ describe('FileService fixes', () => {
       expect(mockExec).toHaveBeenCalledWith(`head -n 1000 -- '/d/$(x) y.log'`);
     });
 
+    it('a backup of a file reads only regular files, as reading a pipe never ends', async () => {
+      mockExec.mockResolvedValue('');
+      expect(await service.createServerBackup(mockConnection as any, '/d/pipe')).toBeUndefined();
+      expect(mockExec.mock.calls[0][0]).toContain('[ -f "$1" ] && cp -- "$1" "$b" && chmod');
+    });
+
     it('createDirectoryBackup tars ./<dirname> so a dir named -x is not an option', async () => {
       mockExec.mockResolvedValue('ok');
       await (service as any).createDirectoryBackup(mockConnection as any, "/p/-x'y");
