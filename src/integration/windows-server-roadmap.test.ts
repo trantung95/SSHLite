@@ -254,6 +254,22 @@ describeWindowsServer('Windows server: roadmap features', () => {
       await until(() => /still-(Windows_NT|%OS%Windows_NT)/.test(screen), () => screen.slice(-800));
     }, 180_000);
 
+    it.each(['utf16le', 'utf16be', 'utf8'] as const)('%s: exactly the last 200 lines of a large log, and letters that arrive in halves', async (encoding) => {
+      const encode = (what: string): Buffer => (encoding === 'utf8' ? Buffer.from(what) : encoding === 'utf16le' ? Buffer.from(what, 'utf16le') : Buffer.from(what, 'utf16le').swap16());
+      // \u0a0a and \u0d0a hold the bytes of a line break, which are none
+      const lines = Array.from({ length: 5000 }, (_, i) => `nr-${i + 1}. Tệp \u0a0a\u010a 日本 ${'x'.repeat(crypto.randomInt(900))}\r\n`);
+      fs.writeFileSync(l('big.log'), encode((encoding === 'utf8' ? '' : '\ufeff') + lines.join('')));
+      await followLog(c, `${remote(dir)}/big.log`);
+      await see('nr-5000.');
+      expect(screen).toContain('nr-4801.');
+      expect(screen).not.toContain('nr-4800.');
+      const added = encode('half ệ日😀 end-of-line\r\n');
+      for (const byte of added) { fs.appendFileSync(l('big.log'), Buffer.from([byte])); await wait(20); }
+      await see('end-of-line');
+      expect(screen).toContain('half ệ日');
+      expect(screen).not.toContain('\ufffd');
+    }, 120_000);
+
     it('a UTF-16 log, and a file that is not there', async () => {
       fs.writeFileSync(l('wide.log'), Buffer.from('\ufeffwide Tệp\r\n', 'utf16le'));
       await followLog(c, `${remote(dir)}/wide.log`);

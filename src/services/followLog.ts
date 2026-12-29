@@ -26,14 +26,14 @@ if(!$d){$e=[Text.Encoding]::UTF8
 if($r -gt 1){if($b[0] -eq 255 -and $b[1] -eq 254){$e=[Text.Encoding]::Unicode}elseif($b[0] -eq 254 -and $b[1] -eq 255){$e=[Text.Encoding]::BigEndianUnicode}}
 $d=$e.GetDecoder();$c=New-Object char[] ($e.GetMaxCharCount($b.Length));$wide=$e -ne [Text.Encoding]::UTF8
 if($tail){
-$at=$f.Length;$end=$at;$n=0;$from=0L
+$at=$f.Length;if($wide){$at-=$at%2};$end=$at;$n=0;$from=0L
 while($at -gt 0 -and $n -le $lines){
 $k=[int][Math]::Min($b.Length,$at);$at-=$k;$f.Position=$at;$r=0
 while($r -lt $k){$q=$f.Read($b,$r,$k-$r);if(!$q){break};$r+=$q}
 if(!$r){break}
 for($k=[Array]::LastIndexOf($b,[byte]10,$r-1);$k -ge 0;$k=if($k){[Array]::LastIndexOf($b,[byte]10,$k-1)}else{-1}){
 $next=$at+$k+1
-if($wide){if($e -eq [Text.Encoding]::Unicode){if(($at+$k)%2){continue};$next++}elseif(!(($at+$k)%2)){continue}}
+if($wide){if($e -eq [Text.Encoding]::Unicode){if($k%2 -or $b[$k+1]){continue};$next++}elseif(!($k%2) -or $b[$k-1]){continue}}
 if($next -ge $end){continue}
 if(++$n -eq $lines){$from=$next;$n++;break}}}
 $f.Position=$from;$tail=$false;continue}}
