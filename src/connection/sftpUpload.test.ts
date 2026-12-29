@@ -172,6 +172,22 @@ it('with sudo too, and says that the file may be incomplete when that fails', as
   await expect(replaceIt()).rejects.toThrow('No space left on device. "/d/a.txt" on the server may be incomplete');
 });
 
+it('with sudo, the end of a path from "readlink" is marked, as "$(...)" drops line breaks', async () => {
+  const commands: string[] = [];
+  const connection = {
+    sudoExec: async (command: string) => { commands.push(command); return '/real\n/'; },
+    sudoRename: async () => { throw new Error('not expected'); },
+    sudoWriteFile: async () => undefined,
+  };
+  await sudoUpload(connection, 'pw', '/d/a\n', source('new'), { overwrite: true });
+  expect(commands).toHaveLength(2);
+  for (const command of commands) {
+    expect(command).toMatch(/t=\$\(readlink -f .* && echo \.\) && t=\$\{t%\?\?\} && /s);
+    expect(command.match(/readlink/g)).toHaveLength(1);
+  }
+  expect(commands[1]).toMatch(/&& mv -f '\/real\n\/\.sshlite-upload-\w+' "\$t"$/);
+});
+
 it('an old version that cannot be deleted is named, and the upload has succeeded', async () => {
   sftp.posixRename = false;
   existing();

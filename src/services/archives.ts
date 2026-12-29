@@ -34,16 +34,27 @@ const COMMON = [
   'isroot() { [ "$(id -u)" = 0 ]; }',
 ].join('; ');
 
+/**
+ * zip leaves out the content of a folder that it cannot read or enter, and pipes, sockets and devices, and
+ * reports nothing. So look first. "./" because find takes "(" and "!" for more than names. A file that is
+ * gone meanwhile is no error.
+ */
+const LOOK_FOR_ZIP =
+  'look() { for i do case $i in ./*) ;; *) i=./$i;; esac; ' +
+  `run find "$i" -type d -exec sh -c 'for f do [ -x "$f" ] || echo "$f: Permission denied" >&2; done' sh {} + ` +
+  '-o ! -type f ! -type l -exec echo SSHLITE_LEFT_OUT {} ";" >&2 2>>"$t/shut"; done; ' +
+  'grep -v ": No such file or directory$" "$t/shut" >&2 && finish 1; }';
+
 // $1 folder, $2 format, $3 name of the archive, $4 name for $t, then the names to put in
 const COMPRESS = [
-  'd=$1; format=$2; n=$3; t=${1%/}/$4; shift 4', COMMON,
+  'd=$1; format=$2; n=$3; t=${1%/}/$4; shift 4', COMMON, LOOK_FOR_ZIP,
   'taken() { there "$d/$n" && { echo SSHLITE_EXISTS >&2; finish 1; }; }',
   'taken',
   'if [ "$format" = .zip ]; then need zip; else needfortar gzip; fi',
   // It may hold files that only root can read
   'isroot && umask 077',
   'mkdir -m 700 "$t" && cd "$d" || finish 1',
-  'if [ "$format" = .zip ]; then run zip -r -q -y -lf "$t/log" "$t/a.zip" "$@" >&2; code=$?; mv "$t/a.zip" "$t/a" 2>/dev/null; ' +
+  'if [ "$format" = .zip ]; then look "$@"; run zip -r -q -y -lf "$t/log" "$t/a.zip" "$@" >&2; code=$?; mv "$t/a.zip" "$t/a" 2>/dev/null; ' +
   // Only its log names the files that it could not read
   'grep "could not open" "$t/log.log" >&2; ' +
   // GNU tar: 1 means that files changed while they were read, which it reports; every error is 2
@@ -89,7 +100,7 @@ const NOISE = /Ignoring unknown extended header keyword|time ?stamp .* (in the f
 /** The messages of the programs, without those that tell the user nothing. */
 export function notesOf(stderr: string): string[] {
   return [...new Set(stderr.split('\n').map((line) => line.trim()).filter((line) => !NOISE.test(line)))]
-    .map((line) => line.replace(/^SSHLITE_LEFT_OUT x\/(.*)$/, 'left out "$1": it is a device, pipe or socket')
+    .map((line) => line.replace(/^SSHLITE_LEFT_OUT (?:x|\.)\/(.*)$/, 'left out "$1": it is a device, pipe or socket')
       .replace(/^SSHLITE_LEFT /, 'a temporary folder could not be deleted: '));
 }
 

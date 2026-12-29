@@ -35,12 +35,13 @@ Not published yet. The version number is set at the release.
 - After Paste on a server row the new file was missing until Refresh.
 - Sockets and block devices looked like folders. Opening or downloading a device, pipe or socket, also through a link, is refused now, because reading one may never end.
 - A folder download said how many links it left out, but not which. The message names them now.
-- **The audit log could grow to 60 MB and was written again as a whole at every action.** An entry is now added at the end, and above 10 MB the changed lines of the oldest edits are removed. An edit that adds one line no longer records the rest of the file as changed, several windows no longer overwrite each other's entries, and a damaged log is kept as `audit.json.damaged` instead of being replaced.
+- **The audit log could grow to 60 MB and was written again as a whole at every action.** An entry is now added at the end, and above 10 MB the changed lines of the oldest edits are removed. An edit that adds one line no longer records the rest of the file as changed, several windows no longer overwrite each other's entries, and every damaged log is kept as `audit.json.damaged` instead of being replaced.
 - Changing `sshLite.sshConfigPath` kept showing the hosts of the old file.
 - A save or upload over a slow line is no longer stopped after 60 seconds while the server still answers. A save that is cut says that the file on the server may be incomplete.
 - **Clear Saved Credentials** also removes the password of the proxy, unless another server uses that proxy.
 - A file name filter with a wildcard and a comma, bracket or accented letter could reach its limit on names that do not match.
 - Files found by the filter on an FTP server showed menu entries that need SSH.
+- **Delete with Backup** of a pipe or device never ended. It asks now.
 - The marks of a filter were missing for names with capital letters, spaces, `#` or `%`.
 - The remote environment of two accounts that differ only in upper and lower case shared one tab.
 - **Uploading over a file on a Windows server** lost its access rights, hard links and hidden mark, and changed the case of its name.

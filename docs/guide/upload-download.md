@@ -19,7 +19,7 @@ Right-click a file or folder, choose **Download File** and pick where to save it
 ## Good to know
 
 - Overwriting replaces the files on the server and cannot be undone. No backup is made.
-- A file appears under its name only when it is complete. If you cancel or the connection is lost, the old file is still there. Files with hard links or access control lists are the exception: they are written directly, and the message says so if one was left incomplete.
+- A file appears under its name only when it is complete. If you cancel or the connection is lost, the old file is still there. Files with hard links or access control lists, and on FTP links and files of another owner, are the exception: they are written directly, and the message says so if one was left incomplete.
 - When some files fail, the message says how many. **Show List** names each one with the reason.
 - A file that is replaced keeps its permissions. If the server does not allow that, SSH Lite tells you.
 - With [Sudo Mode](edit-as-root.md) you can upload to folders that only root may write.

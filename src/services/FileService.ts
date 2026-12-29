@@ -1757,7 +1757,8 @@ export class FileService {
       const backupName = `${baseName}_${timestamp}${ext}`;
       const backupPath = isWindowsServer(connection)
         ? await this.backUpOnWindows(connection, remotePath, backupName)
-        : await this.runBackupScript(connection, remotePath, backupName, 'cp -- "$1" "$b"');
+        // Reading a pipe or a device may never end
+        : await this.runBackupScript(connection, remotePath, backupName, '[ -f "$1" ] && cp -- "$1" "$b"');
       if (backupPath) {
         vscode.window.setStatusBarMessage(`$(archive) Server backup: ${path.posix.basename(backupPath)}`, 2000);
       }

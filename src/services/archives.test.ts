@@ -124,6 +124,11 @@ it('leaves out messages that say nothing about the files', () => {
   ].join('\n'))).toEqual(['tar: a: Cannot open: Permission denied']);
 });
 
+it('names what was left out', () => {
+  expect(notesOf('SSHLITE_LEFT_OUT x/a pipe\nSSHLITE_LEFT_OUT ./-p\n')).toEqual(
+    ['left out "a pipe": it is a device, pipe or socket', 'left out "-p": it is a device, pipe or socket']);
+});
+
 it('names and messages of the server make no links', async () => {
   const name = '[Fix](command:x)';
   result = { code: 0, stdout: 'SSHLITE_JOB_DONE\n', stderr: `tar: ${name}\n` };

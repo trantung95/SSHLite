@@ -23,7 +23,7 @@ export interface UploadOptions {
   onModeNotKept?: (oldMode: string) => void;
   /** Write over an existing file itself: a new one would lose its access control list or its hard links. */
   inPlace?: boolean;
-  /** The file was replaced, but its old version could not be deleted and is still there under this name. */
+  /** The file was replaced, but its old version, or a second copy of the new one, could not be deleted and is still there under this name. */
   onOldFileLeft?: (remotePath: string) => void;
 }
 
@@ -340,13 +340,15 @@ export async function sudoUpload(
     return;
   }
   const name = uploadTempName();
+  // "$(...)" drops line breaks at the end, which can belong to the name. So mark the end, and cut the mark
+  const resolved = (file: string): string => `t=$(readlink -f ${file} && echo .) && t=\${t%??}`;
   // For an existing file: a copy with its owner and mode takes the new content. Prints the folder it is in.
   // "set -C" creates the file only if there is nothing with that name, so no planted link is followed.
   const created = path.posix.join(path.posix.dirname(remotePath), name);
   const folder = await connection.sudoExec(
     `f=${quoteForAnyShell(remotePath)}; if [ -d "$f" ]; then echo 'A folder with this name exists on the server' >&2; exit 1; fi; ` +
     `if [ -f "$f" ]; then ${options.overwrite ? '' : `echo '${NAME_TAKEN}' >&2; exit 1; `}` +
-    `t=$(readlink -f "$f") && n="\${t%/*}/${name}" && (umask 077; set -C; : > "$n") || exit 1; ` +
+    `${resolved('"$f"')} && n="\${t%/*}/${name}" && (umask 077; set -C; : > "$n") || exit 1; ` +
     'cp -p "$t" "$n" || { rm -f "$n"; exit 1; }; printf %s "${t%/*}/"; ' +
     `else (set -C; : > ${quoteForAnyShell(created)}); fi`, password);
   const temp = folder ? `${folder}${name}` : created;
@@ -355,7 +357,7 @@ export async function sudoUpload(
     if (options.isCancelled?.()) { throw new UploadCancelledError(); }
     if (folder) {
       await connection.sudoExec(
-        `mv -f ${quoteForAnyShell(temp)} "$(readlink -f ${quoteForAnyShell(remotePath)})"`, password);
+        `${resolved(quoteForAnyShell(remotePath))} && mv -f ${quoteForAnyShell(temp)} "$t"`, password);
     } else {
       await connection.sudoRename(temp, remotePath, password);
     }

@@ -282,6 +282,18 @@ describe('a server of its own', () => {
     connection.disableSudoMode?.();
   });
 
+  it('sudo mode: a name that ends in a line break is another file', async () => {
+    asRoot(container, 'mkdir "/srv/line\n"; cd "/srv/line\n"; for f in foo "foo\n" "bar\n\n"; do printf old > "$f"; done; chown admin "foo\n"; chmod 640 "foo\n"; ln -s "bar\n\n" link'.replace(/\\n/g, '\n'));
+    connection.enableSudoMode('testpass');
+    for (const name of ['foo\n', 'link']) {
+      await sudoUpload(connection, 'testpass', `/srv/line\n/${name}`, async function* () { yield Buffer.from('new'); }, { overwrite: true });
+    }
+    connection.disableSudoMode?.();
+    const shown = asRoot(container, 'cd /srv/line*; for f in *; do printf "%s=%s %s|" "$f" "$(cat "$f")" "$(stat -c "%U %a %F" "$f")"; done; ls -A | wc -l');
+    expect(shown).toBe('bar\n\n=new root 644 regular file|foo=old root 644 regular file|foo\n=new admin 640 regular file|link=new root 777 symbolic link|' + shown.split('|').pop());
+    expect(asRoot(container, 'find /srv/line* -name ".sshlite*"; find /srv/line* -mindepth 1 | tr -dc / | wc -c')).toBe(`${4 * 3}\n`);
+  });
+
   it.each([['an existing', 'old'], ['a new', undefined]])('sudo mode: a link planted under the temporary name of %s file is not followed', async (_what, old) => {
     asRoot(container, `rm -rf /srv/open; mkdir /srv/open; chmod 777 /srv/open; echo secret > /srv/victim; ${old ? 'echo old > /srv/open/a.txt; chmod 600 /srv/open/a.txt' : ''}`);
     let planted = 0;
@@ -361,6 +373,41 @@ describe('FTP', () => {
     await upload(connection, base.replace(/files-upload$/, 'fixed'), memory('a.txt', 'new'));
     expect(ending).toContain('1 file uploaded.');
     expect(onServer('cat ../fixed/a.txt; ls -A ../fixed')).toBe('newa.txt\n');
+  });
+
+  it('a local file that cannot be read: a link and a closed folder keep the old content', async () => {
+    onServer('mkdir -p ../shut; for f in real ../shut/a.txt; do echo the old content > $f; chown ftpuser $f; done; ln -s real link; chmod 755 ../shut');
+    window.showWarningMessage.mockResolvedValue('Overwrite All');
+    const local = make({ link: 'new', 'a.txt': 'new', empty: '' });
+    const gone = (name: string) => { cancelWhen = () => { fs.rmSync(path.join(local, name), { force: true }); return false; }; };
+    gone('link');
+    await upload(connection, base, uri(local, 'link'));
+    expect(ending).toMatch(/^0 files uploaded, 1 failed\. Not uploaded: link \(.*ENOENT/);
+    gone('a.txt');
+    await upload(connection, base.replace(/files-upload$/, 'shut'), uri(local, 'a.txt'));
+    expect(ending).toMatch(/^0 files uploaded, 1 failed\. Not uploaded: a\.txt \(.*ENOENT/);
+    expect(onServer('cat real ../shut/a.txt; readlink link; ls -A . ../shut')).toBe('the old content\nthe old content\nreal\n.:\nlink\nreal\n\n../shut:\na.txt\n');
+
+    cancelWhen = () => false;
+    await upload(connection, base, memory('link', ''));
+    expect(onServer('stat -c %s real; readlink link; rm real link')).toBe('0\nreal\n');
+  });
+
+  it('a file of another account or group keeps both, and nothing else stays', async () => {
+    onServer('grep -q ^web: /etc/passwd || { addgroup -S web; adduser -S -G web web; } 2>/dev/null; grep -q ^web: /etc/passwd || { groupadd web; useradd -g web web; }; ' +
+      'for f in both user group; do echo a much longer old text > $f; chmod 666 $f; done; chown web:web both; chown web:ftpuser user; chown ftpuser:web group');
+    const before = onServer('stat -c "%n %U %G %a" *');
+    window.showWarningMessage.mockResolvedValue('Overwrite All');
+    await upload(connection, base, memory('both', 'new'), memory('user', 'new'), memory('group', 'new'));
+    expect(ending).toBe('3 files uploaded.');
+    expect(onServer('stat -c "%n %U %G %a" $(ls -A); cat *')).toBe(`${before}newnewnew`);
+
+    // Not writable for this account: refused, as writing it always was, and the new content is named
+    onServer('echo old > both; chmod 644 both');
+    await upload(connection, base, memory('both', 'new'));
+    const temp = /The complete new file is on the server as "([^"]+)"/.exec(ending)?.[1];
+    expect(onServer('cat both; ls -A')).toBe(`old\nboth\ngroup\n${path.posix.basename(temp!)}\nuser\n`);
+    expect(onServer(`cat ${path.posix.basename(temp!)}; rm *`)).toBe('new');
   });
 
   it('a local file that gets shorter meanwhile, and a full disk: the old file stays', async () => {
