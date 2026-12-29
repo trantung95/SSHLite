@@ -4,6 +4,7 @@ import * as path from 'path';
 import SSHConfig, { glob, type Directive, type Line, type Match, type Section } from 'ssh-config';
 import { expandPath } from '../utils/helpers';
 import { infoLog } from '../utils/diagnosticLog';
+import { fillHostName } from '../utils/sshTokens';
 
 /** Files may include files this deep, as in OpenSSH. */
 const MAX_DEPTH = 16;
@@ -156,6 +157,20 @@ function withoutIncludes(lines: SSHConfig): SSHConfig {
   return result;
 }
 
+/** The lines with `%h` in a `HostName` filled in, before `Match host` looks at the result. */
+function withHostNames(lines: SSHConfig, name: string): SSHConfig {
+  const result = SSHConfig.parse('');
+  for (const line of lines) {
+    const { param, value, config } = line as Section;
+    if (param === 'HostName' && typeof value === 'string') {
+      result.push({ ...line, value: fillHostName(value, name) } as Directive);
+    } else {
+      result.push(config ? { ...line, config: withHostNames(config, name) } as Section : line);
+    }
+  }
+  return result;
+}
+
 /**
  * An SSH config file with everything it includes, read as OpenSSH does: an `Include` inside a
  * `Host` or `Match` block counts only for the servers of that block, and the block goes on
@@ -164,7 +179,9 @@ function withoutIncludes(lines: SSHConfig): SSHConfig {
 export function readSSHConfigTree(configPath: string, reader: SSHConfigReader): SSHConfigTree {
   const seen: Stamp = new Map([[configPath, modifiedAt(configPath)]]);
   const parsedFiles = new Map<string, SSHConfig>();
+  let hasTokens = false;
   const parse = (file: string, content: string): SSHConfig => {
+    hasTokens ||= /^[ \t]*HostName[ \t=].*%/im.test(content);
     const lines = reader.parse(protectRawValues(content), file);
     parsedFiles.set(file, lines);
     return lines;
@@ -217,6 +234,9 @@ export function readSSHConfigTree(configPath: string, reader: SSHConfigReader): 
     };
     visit(included(file));
   }
+
+  const compute = (lines: SSHConfig, name: string): SSHSettings =>
+    (hasTokens ? withHostNames(lines, name) : lines).compute(name) as SSHSettings;
 
   /** The lines that count for one server, with the included files in place of their `Include` lines. */
   const linesFor = (name: string): { lines: SSHConfig; file?: string } => {
@@ -273,7 +293,7 @@ export function readSSHConfigTree(configPath: string, reader: SSHConfigReader): 
       const test = { ...section, config: SSHConfig.parse('Applies yes\n') } as Section;
       const soFar = withoutPrograms(result);
       soFar.push(test);
-      return soFar.compute(name).Applies !== undefined;
+      return compute(soFar, name).Applies !== undefined;
     };
 
     if (hasIncludes) {
@@ -289,12 +309,12 @@ export function readSSHConfigTree(configPath: string, reader: SSHConfigReader): 
     const { lines, file } = linesFor(name);
     // No file: its Host line is in a file that a block includes for other servers only
     if (file) {
-      hosts.push({ name, file, settings: lines.compute(name) as SSHSettings });
+      hosts.push({ name, file, settings: compute(lines, name) });
     }
   }
   return {
     hosts,
-    settingsFor: (name) => withoutPrograms(linesFor(name).lines).compute(name) as SSHSettings,
+    settingsFor: (name) => compute(withoutPrograms(linesFor(name).lines), name),
     isCurrent: () => [...seen].every(([file, time]) => modifiedAt(file) === time),
   };
 }

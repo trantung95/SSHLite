@@ -28,7 +28,7 @@ import { isPrivateKeyEncrypted, opensPrivateKey } from './keyEncryption';
 import { checkKnownHosts, knownHostsPath, preferListedKeys } from './knownHostsFile';
 import { prepareRoute, type Route, type RouteOptions } from './route';
 import { isRouteError } from './routeErrors';
-import { sftpUpload, sudoUpload, type UploadOptions, type UploadSource } from './sftpUpload';
+import { sftpSave, sftpUpload, sudoUpload, type UploadOptions, type UploadSource } from './sftpUpload';
 import { CredentialService, SavedCredential } from '../services/CredentialService';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
 import { modeText, octalText } from '../utils/fileMode';
@@ -136,11 +136,11 @@ async function verifyHostKey(
   const fingerprint = getHostKeyFingerprint(hostKey);
   const knownHosts = getKnownHosts();
 
-  const listed = checkKnownHosts(server.host, server.port, hostKey);
+  const listed = checkKnownHosts(server.host, server.port, hostKey, server.knownHostsFiles);
   diagLog('ssh-connect', 'known-hosts', { server: hostIdentifier, result: listed.kind, stored: !!knownHosts[hostIdentifier] });
   if (listed.kind === 'revoked') {
     throw new ConnectionError(
-      `The host key of ${host} is marked as revoked in ${knownHostsPath()} (line ${listed.line}). SSH Lite does not connect to it.`);
+      `The host key of ${host} is marked as revoked in ${listed.file} (line ${listed.line}). SSH Lite does not connect to it.`);
   }
 
   if (knownHosts[hostIdentifier] === fingerprint) {
@@ -175,12 +175,23 @@ async function verifyHostKey(
   }
 
   const notes: string[] = [];
-  if (listed.kind === 'unknown' && listed.others.length > 0) {
-    const others = listed.others.map((o) => `${o.type} SHA256:${getHostKeyFingerprint(o.key)}`);
-    notes.push(`Your known_hosts file knows this server by another key (${others.join(', ')}).`);
-  }
-  if (listed.kind === 'unknown' && listed.unreadable) {
-    notes.push(`Your known_hosts file could not be read, so this server was not looked up in it (${listed.unreadable}).`);
+  if (listed.kind === 'unknown') {
+    const fileName = (file: string): string => file === knownHostsPath() ? 'Your known_hosts file' : `The file ${file}`;
+    for (const file of new Set(listed.others.map((o) => o.file))) {
+      const others = listed.others.filter((o) => o.file === file).map((o) => `${o.type} SHA256:${getHostKeyFingerprint(o.key)}`);
+      notes.push(`${fileName(file)} knows this server by another key (${others.join(', ')}).`);
+    }
+    if (listed.vouched) {
+      notes.push(`${fileName(listed.vouched)} lists this key for this server. `
+        + 'Another user of this computer may be able to change that file, so SSH Lite asks once.');
+    }
+    if (listed.authority) {
+      notes.push(`${fileName(listed.authority)} trusts this server through a certificate authority. `
+        + 'SSH Lite cannot check host certificates, so compare the fingerprint yourself.');
+    }
+    for (const { file, message } of listed.unreadable) {
+      notes.push(`${fileName(file)} could not be read, so this server was not looked up in it (${message}).`);
+    }
   }
 
   // New host - ask user to verify
@@ -736,7 +747,7 @@ export class SSHConnection implements ISSHConnection {
         });
 
         // Only for a server without a stored fingerprint: another key type would look like a changed key
-        const algorithms = getKnownHosts()[buildServerKey(this.host)] ? undefined : preferListedKeys(this.host.host, this.host.port);
+        const algorithms = getKnownHosts()[buildServerKey(this.host)] ? undefined : preferListedKeys(this.host.host, this.host.port, this.host.knownHostsFiles);
         client.connect({
           ...(algorithms ? { algorithms } : {}),
           ...(sock ? { sock } : {}),
@@ -1979,50 +1990,11 @@ export class SSHConnection implements ISSHConnection {
     logSFTPOperation(this.host.name, 'WRITE', remotePath, `${content.length} bytes`);
     this.assertNameForServer(remotePath);
     const sftp = await this.getSFTP();
-
-    const WRITE_TIMEOUT_MS = 60_000; // 60 second timeout for slow servers
-
-    // Use sftp.writeFile() instead of createWriteStream — the callback fires only
-    // after the file is fully written AND the SFTP handle is closed on the server.
-    // createWriteStream's 'finish' event fires when data is flushed to the SSH socket,
-    // which can be before the server confirms the close, causing false failures.
-    return new Promise((resolve, reject) => {
-      let settled = false;
-
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          reject(new SFTPError('Write timed out after 60 seconds', new Error('SFTP write timeout')));
-        }
-      }, WRITE_TIMEOUT_MS);
-
-      const done = (err?: Error | null): void => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          if (err) {
-            reject(new SFTPError(`Failed to write file: ${err.message}`, err));
-          } else {
-            resolve();
-          }
-        }
-      };
-      sftp.writeFile(remotePath, content, (err) => {
-        if (!err || !this._isWindowsServer || !/permission denied/i.test(err.message)) {
-          done(err);
-          return;
-        }
-        // Windows refuses to create a file over a hidden or system file, but lets it be
-        // written in place. The rest of a longer old version is cut off afterwards.
-        sftp.writeFile(remotePath, content, { flag: 'r+' }, (inPlaceError) => {
-          if (inPlaceError) {
-            done(err);
-            return;
-          }
-          sftp.setstat(remotePath, { size: content.length }, done);
-        });
-      });
-    });
+    try {
+      await sftpSave(sftp, remotePath, content, this._isWindowsServer);
+    } catch (error) {
+      throw new SFTPError(`Failed to write file: ${(error as Error).message}`, error as Error);
+    }
   }
 
   /** Upload one file: complete under its name or not at all. Through sudo when Sudo Mode is on and needed. */

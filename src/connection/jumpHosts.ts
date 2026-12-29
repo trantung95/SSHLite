@@ -87,6 +87,7 @@ function resolveOne(text: string, before: string, target: IHostConfig): IHostCon
     ...own,
     ...(listed && !own.privateKeyPath ? { privateKeyPath: listed.privateKeyPath, privateKeyPaths: listed.privateKeyPaths } : {}),
     name: text,
+    ...(known.source === 'ssh-config' ? { sshName: known.name } : {}),
     ...(before ? { source: target.source, proxyJump: before, proxyUrl: undefined, proxyCommand: undefined } : {}),
   };
   // Behind another jump host the same address can be another server: its id, and so its passwords, are its own

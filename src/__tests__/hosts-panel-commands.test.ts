@@ -353,6 +353,29 @@ describe('Clear Saved Credentials', () => {
     expect(panel.user.credentialIndex).toEqual({ [ID]: [key()], 'box:22:joe': [password({ pinnedFolders: [logs] })] });
     expect(accounts().map((a) => a.description).pop()).toBe('No password saved');
   });
+
+  it('removes the password of the proxy too, unless another server uses that proxy', async () => {
+    const proxyUrl = 'socks5://me@[fd00::1]:1080';
+    const proxy = 'sshLite:socks5://me@[fd00::1]:1080:proxy';
+    const start = (...others: unknown[]) => setupPanel({
+      hosts: [root({ proxyUrl }), root({ username: 'joe', proxyUrl }), ...others],
+      secrets: { [proxy]: 'secret' },
+    });
+    start();
+    await run('clearCredentials', servers()[0], 'Clear All');
+    expect([...panel.secrets.keys()]).toEqual([]);
+    expect(text()).not.toContain('stays');
+
+    start(root({ name: 'Other', host: 'other', proxyUrl }));
+    await run('clearCredentials', servers().find((s) => s.label === 'Box'), 'Clear All');
+    expect([...panel.secrets.keys()]).toEqual([proxy]);
+    expect(text()).toContain('info: The password of socks5://me@[fd00::1]:1080 stays: other servers use this proxy too.');
+    expect(text()).not.toContain('secret');
+
+    start(root({ name: 'Bad', host: 'bad', proxyUrl: 'nonsense' }));
+    await run('clearCredentials', servers().find((s) => s.label === 'Bad'), 'Clear All');
+    expect([...panel.secrets.keys()]).toEqual([proxy]);
+  });
 });
 
 describe('Workspace settings (C7)', () => {

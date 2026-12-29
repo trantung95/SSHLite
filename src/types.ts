@@ -21,6 +21,14 @@ export interface IHostRoute {
   proxyCommand?: string;
 }
 
+/** Files with the host keys of known servers. A list that is not given stands for the usual file. */
+export interface IKnownHostsFiles {
+  /** `UserKnownHostsFile` */
+  user?: string[];
+  /** `GlobalKnownHostsFile` */
+  system?: string[];
+}
+
 /**
  * SSH host configuration
  */
@@ -47,6 +55,10 @@ export interface IHostConfig extends IHostRoute {
   tabLabel?: string;
   /** Source of this host config */
   source: 'ssh-config' | 'saved';
+  /** For a jump host from the SSH config file: its name there. `name` is then as the route has it ("user@name:22"). */
+  sshName?: string;
+  /** From the SSH config file, when it names other files than the usual ones. */
+  knownHostsFiles?: IKnownHostsFiles;
   /** Transport protocol. Absent ⇒ 'ssh' (backward compat). */
   connectionType?: ConnectionType;
   /** FTP only: use explicit FTPS (TLS) when true. */
@@ -308,7 +320,8 @@ export class ConnectionError extends SSHError {
 
 export class SFTPError extends SSHError {
   constructor(message: string, cause?: Error) {
-    super(message, 'SFTP_ERROR', cause);
+    // What ssh2 says about the requests under way when the connection ends
+    super(message.replace('No response from server', 'The connection to the server was lost'), 'SFTP_ERROR', cause);
     this.name = 'SFTPError';
   }
 }

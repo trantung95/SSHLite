@@ -47,6 +47,28 @@ export function saveProxyPassword(url: string, password: string): Promise<void> 
   return CredentialService.getInstance().updateCredentialPassword(proxyName(parseProxyUrl(url)), PROXY_PASSWORD, password);
 }
 
+/** Delete the saved password of these servers' proxies. Returns those that keep it, because `others` use them too. */
+export async function forgetProxyPasswords(hosts: readonly IHostConfig[], others: readonly IHostConfig[]): Promise<string[]> {
+  const proxies = (list: readonly IHostConfig[]): Set<string> => new Set(list.flatMap((h) => {
+    try {
+      return h.proxyUrl ? [proxyName(parseProxyUrl(h.proxyUrl))] : [];
+    } catch {
+      return []; // not a proxy address: connecting says so
+    }
+  }));
+  const creds = CredentialService.getInstance();
+  const used = proxies(others);
+  const kept: string[] = [];
+  for (const name of proxies(hosts)) {
+    if (!used.has(name)) {
+      await creds.deleteCredential(name, PROXY_PASSWORD);
+    } else if (await creds.getCredentialSecret(name, PROXY_PASSWORD)) {
+      kept.push(name);
+    }
+  }
+  return kept;
+}
+
 /**
  * Gets the way to a server ready: logs in to its jump host, or asks about its proxy command.
  * Undefined for a server that is reached directly. A way that cannot be used always throws.

@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
-import { sftpUpload, sudoUpload, type UploadOptions } from './sftpUpload';
+import { sftpSave, sftpUpload, sudoUpload, type UploadOptions } from './sftpUpload';
 
 type Entry = { content: Buffer; uid: number; gid: number; mode: number; link?: string };
 const failure = (code: number, message: string): Error => Object.assign(new Error(message), { code });
@@ -13,6 +13,8 @@ class FakeSftp extends EventEmitter {
   handles = new Map<string, string>();
   folderClosed = false;
   posixRename = true;
+  /** A Windows server refuses to create a file over a hidden one. */
+  hidden = false;
   writes = 0;
   failWrite?: Error;
   largestWrite = 0;
@@ -24,11 +26,14 @@ class FakeSftp extends EventEmitter {
   stat(p: string, done: any) { const f = this.files.get(this.resolve(p)); this.answer(done, f ? null : missing(), f && this.stats(f)); }
   lstat(p: string, done: any) { const f = this.files.get(p); this.answer(done, f ? null : missing(), f && this.stats(f)); }
   realpath(p: string, done: any) { this.answer(done, null, this.resolve(p)); }
-  open(p: string, flags: string, done: any) {
+  open(p: string, flags: string, mode: any, done = mode) {
     const old = this.files.get(p);
     if (flags === 'wx') {
       if (this.folderClosed) { return this.answer(done, denied()); }
       this.files.set(p, { content: Buffer.alloc(0), uid: 1000, gid: 1000, mode: 0o644 });
+    } else if (flags === 'w') {
+      if (this.hidden && old) { return this.answer(done, denied()); }
+      this.files.set(p, { uid: 1000, gid: 1000, mode: 0o644, ...old, content: Buffer.alloc(0) });
     } else if (!old) { return this.answer(done, missing()); }
     const handle = Buffer.from(String(this.handles.size));
     this.handles.set(handle.toString(), p);
@@ -192,4 +197,106 @@ it('ends at once when the connection is lost, and names the unfinished file', as
   const error = await put().catch((e) => e);
   expect(error.message).toMatch(/connection to the server was lost\. An unfinished file may be left on the server: \/d\/\.sshlite-upload-/);
   sftp.files.clear();
+});
+
+describe('a server that stops answering', () => {
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+
+  /** From the call with this name on, requests get no answer. */
+  const silentFrom = (name: 'write' | 'ext_openssh_rename' | 'fchmod' | 'fstat' | 'rename'): string[] => {
+    const asked: string[] = [];
+    let silent = false;
+    for (const method of ['stat', 'lstat', 'open', 'fstat', 'fchmod', 'fsetstat', 'write', 'close', 'unlink', 'rename', 'ext_openssh_rename'] as const) {
+      const real = (sftp as any)[method].bind(sftp);
+      (sftp as any)[method] = (...args: any[]) => {
+        silent ||= method === name;
+        if (silent) { asked.push(method); } else { real(...args); }
+      };
+    }
+    return asked;
+  };
+  /** How long it takes to fail, and with what. */
+  const failure = async (work: Promise<void>): Promise<{ seconds: number; message: string }> => {
+    const start = Date.now();
+    let result: { seconds: number; message: string } | undefined;
+    work.then(() => { throw new Error('finished'); }).catch((e) => { result = { seconds: Math.round((Date.now() - start) / 1000), message: e.message }; });
+    for (let i = 0; i < 300 && !result; i++) { await jest.advanceTimersByTimeAsync(1000); }
+    return result!;
+  };
+
+  it.each(['fstat', 'fchmod', 'write', 'ext_openssh_rename'] as const)('fails an upload after 60 seconds, not after 60 more for each step of the clean-up: %s', async (step) => {
+    existing();
+    const asked = silentFrom(step);
+    const { seconds, message } = await failure(put({ overwrite: true }));
+    expect(seconds).toBeLessThanOrEqual(61);
+    expect(message).toMatch(/^The server did not answer for 60 seconds\. An unfinished file may be left on the server: \/d\/\.sshlite-upload-\w+$/);
+    expect(text()).toBe('the old content');
+    // Still asked for, in case the server comes back
+    await jest.advanceTimersByTimeAsync(130_000);
+    expect(asked).toContain('unlink');
+    sftp.files.clear();
+  });
+
+  it('names the old file when it stops between the two steps of a replacement', async () => {
+    sftp.posixRename = false;
+    existing();
+    const rename = sftp.rename.bind(sftp);
+    let calls = 0;
+    sftp.rename = (from, to, done) => { if (++calls === 1) { rename(from, to, done); } };
+    const { seconds, message } = await failure(put({ overwrite: true }));
+    expect(seconds).toBeLessThanOrEqual(61);
+    expect(message).toMatch(/The old file may now be named "\/d\/\.sshlite-upload-\w+"/);
+    sftp.files.clear();
+  });
+
+  it('fails a save after 60 seconds too, and says that the file may be incomplete', async () => {
+    existing();
+    silentFrom('write');
+    expect(await failure(sftpSave(sftp as any, '/d/a.txt', Buffer.from('new')))).toEqual({
+      seconds: 60, message: 'The server did not answer for 60 seconds. "/d/a.txt" on the server may be incomplete: save it again',
+    });
+  });
+
+  it('is told from a slow one: what takes minutes is not cut while answers come', async () => {
+    const write = sftp.write.bind(sftp);
+    sftp.write = (...args: any[]) => { setTimeout(() => (write as any)(...args), 50_000); };
+    const content = crypto.randomBytes(1024 * 1024);
+    const saved = sftpSave(sftp as any, '/d/slow', content);
+    // Waits 80 seconds behind the others, which are answered meanwhile
+    sftp.stat = (_p, done) => { setTimeout(() => done(missing()), 80_000); };
+    const other = sftpUpload(sftp as any, '/d/other', source('x'), { overwrite: false });
+    await jest.advanceTimersByTimeAsync(400_000);
+    await Promise.all([saved, other]);
+    expect(sftp.files.get('/d/slow')!.content.equals(content)).toBe(true);
+    expect(text('/d/other')).toBe('x');
+  });
+});
+
+describe('sftpSave', () => {
+  const save = (content: string, windows = false) => sftpSave(sftp as any, '/d/a.txt', Buffer.from(content), windows);
+
+  it('writes over the same file, also with less or nothing in it', async () => {
+    existing({ uid: 7, mode: 0o100600 });
+    await save('new');
+    expect(sftp.files.get('/d/a.txt')).toMatchObject({ uid: 7, mode: 0o100600 });
+    expect(text()).toBe('new');
+    await save('');
+    expect(text()).toBe('');
+  });
+
+  it('writes a hidden file of Windows in place, and cuts off the rest', async () => {
+    existing();
+    sftp.hidden = true;
+    await expect(save('new')).rejects.toThrow(/^Permission denied$/);
+    await save('new', true);
+    expect(text()).toBe('new');
+    sftp.failWrite = failure(4, 'Failure');
+    await expect(save('new', true)).rejects.toThrow('may be incomplete');
+  });
+
+  it('says when the connection ended, not that ssh2 got no response', async () => {
+    sftp.write = (_h, _d, _o, _l, _p, done) => { done(new Error('No response from server')); };
+    await expect(save('new')).rejects.toThrow('The connection to the server was lost. "/d/a.txt" on the server may be incomplete: save it again');
+  });
 });

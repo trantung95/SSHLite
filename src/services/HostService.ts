@@ -8,6 +8,7 @@ import { expandPath, validatePort } from '../utils/helpers';
 import { pickPrivateKeyPath } from '../utils/keyFilePicker';
 import { buildHostId, isEndpointHost, routeFields } from '../utils/hostId';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { fillPath, type TokenValues } from '../utils/sshTokens';
 import { withGroups } from './hostGroups';
 import { hostNames, proxyCommandText, readSSHConfigTree, type SSHSettings } from './sshConfigFiles';
 
@@ -53,7 +54,8 @@ export interface IHostEdit {
 /** Keywords in an SSH config file are case-insensitive, but the ssh-config library only knows this spelling. */
 const SSH_CONFIG_KEYWORDS = new Map(
   [
-    'Host', 'Match', 'HostName', 'Port', 'User', 'IdentityFile', 'Include', 'ProxyJump', 'ProxyCommand',
+    'Host', 'Match', 'HostName', 'HostKeyAlias', 'Port', 'User', 'IdentityFile', 'Include', 'ProxyJump', 'ProxyCommand',
+    'UserKnownHostsFile', 'GlobalKnownHostsFile',
   ].map((k): [string, string] => [k.toLowerCase(), k])
 );
 
@@ -77,12 +79,17 @@ export class HostService {
   private sshConfigIsCurrent: () => boolean = () => false;
   /** Host name to the file its `Host` line is in: an included file, or the SSH config file itself. */
   private sshConfigFileOf = new Map<string, string>();
+  /** What the four fields above were read from. */
+  private sshConfigSource: { path: string; fromWorkspace: boolean } | undefined;
 
   private constructor() {
     this.savedHostsSignature = this.getSavedHostsSignature();
     this.configurationChangeDisposable = vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('sshLite.hosts')) {
         this.notifySavedHostsConfigurationChanged('saved-hosts-configuration-changed');
+      }
+      if (event.affectsConfiguration('sshLite.sshConfigPath')) {
+        this.invalidateCache();
       }
     });
   }
@@ -144,7 +151,8 @@ export class HostService {
     }
 
     for (const host of savedHosts) {
-      hostMap.set(host.id, host);
+      const knownHostsFiles = hostMap.get(host.id)?.knownHostsFiles;
+      hostMap.set(host.id, knownHostsFiles ? { ...host, knownHostsFiles } : host);
     }
 
     return withGroups(Array.from(hostMap.values()).sort((a, b) => a.name.localeCompare(b.name)));
@@ -162,14 +170,46 @@ export class HostService {
     return path.join(os.homedir(), '.ssh', 'config');
   }
 
-  private sshConfigHost(name: string, settings: SSHSettings, defaultUsername: string): IHostConfig {
+  /**
+   * True when an opened folder names the SSH config file. Such a file must not say which host
+   * keys are trusted, nor put environment variables into a path, which could be on a server.
+   */
+  private isSSHConfigFromWorkspace(): boolean {
+    const setting = vscode.workspace.getConfiguration('sshLite').inspect?.<string>('sshConfigPath');
+    const chosen = setting?.workspaceFolderValue ?? setting?.workspaceValue;
+    return !!chosen && chosen !== setting?.globalValue;
+  }
+
+  /** Forgets what was read from another file, or from this one when somebody else chose it. */
+  private currentSSHConfigSource(): { path: string; fromWorkspace: boolean } {
+    const now = { path: this.getSSHConfigPath(), fromWorkspace: this.isSSHConfigFromWorkspace() };
+    const before = this.sshConfigSource;
+    if (before?.path !== now.path || before.fromWorkspace !== now.fromWorkspace) {
+      diagLog('host-service', 'ssh-config-source', now);
+      this.sshConfigSource = now;
+      this.sshConfigHostsCache = null;
+      this.sshConfigSettingsFor = undefined;
+      this.sshConfigFileOf = new Map();
+    }
+    return now;
+  }
+
+  private sshConfigHost(name: string, settings: SSHSettings, defaultUsername: string, fromWorkspace: boolean): IHostConfig {
     const first = (value: string | string[] | undefined): string | undefined => [value].flat()[0];
     const host = first(settings.HostName) || name;
     const port = parseInt(first(settings.Port) ?? '', 10) || 22;
     const username = first(settings.User) || defaultUsername;
-    const keys = [...new Set([settings.IdentityFile ?? []].flat())].filter((key) => key && key.toLowerCase() !== 'none').map(expandPath);
     // As in OpenSSH, the first of the two in the file wins, also when it says "none"
     const via = Object.keys(settings).find((key) => key === 'ProxyJump' || key === 'ProxyCommand');
+    const inPaths: TokenValues = {
+      name, host, port, username,
+      hostKeyAlias: first(settings.HostKeyAlias),
+      proxyJump: via === 'ProxyJump' ? first(settings.ProxyJump) : undefined,
+    };
+    const files = (value: string | string[] | undefined): string[] => [...new Set([value ?? []].flat()
+      .filter((file) => file && file.toLowerCase() !== 'none').map((file) => expandPath(fillPath(file, inPaths, fromWorkspace ? {} : process.env))))];
+    const keys = files(settings.IdentityFile);
+    const { UserKnownHostsFile: user, GlobalKnownHostsFile: system } = settings;
     const tokens: Record<string, string> = { h: host, p: String(port), r: username, n: name, '%': '%' };
     const route = routeFields({
       proxyJump: via === 'ProxyJump' ? first(settings.ProxyJump)?.replace(/%([hprn%])/g, (_text, token: string) => tokens[token]) : undefined,
@@ -184,6 +224,7 @@ export class HostService {
       privateKeyPath: keys[0],
       ...(keys.length > 1 ? { privateKeyPaths: keys } : {}),
       source: 'ssh-config',
+      ...(!fromWorkspace && (user || system) ? { knownHostsFiles: { user: user ? files(user) : undefined, system: system ? files(system) : undefined } } : {}),
       ...route,
     };
   }
@@ -194,14 +235,14 @@ export class HostService {
    */
   getSSHConfigHost(name: string, defaultUsername: string): IHostConfig {
     const listed = this.loadSSHConfigHosts().find((h) => h.name === name);
-    return listed ?? this.sshConfigHost(name, this.sshConfigSettingsFor?.(name) ?? {}, defaultUsername);
+    return listed ?? this.sshConfigHost(name, this.sshConfigSettingsFor?.(name) ?? {}, defaultUsername, this.sshConfigSource!.fromWorkspace);
   }
 
   /**
    * Load hosts from ~/.ssh/config (with caching for performance)
    */
   private loadSSHConfigHosts(): IHostConfig[] {
-    const configPath = this.getSSHConfigPath();
+    const { path: configPath, fromWorkspace } = this.currentSSHConfigSource();
 
     if (!fs.existsSync(configPath)) {
       this.sshConfigHostsCache = null;
@@ -224,7 +265,7 @@ export class HostService {
           );
         },
       });
-      const hosts = tree.hosts.map(({ name, settings }) => this.sshConfigHost(name, settings, os.userInfo().username));
+      const hosts = tree.hosts.map(({ name, settings }) => this.sshConfigHost(name, settings, os.userInfo().username, fromWorkspace));
 
       // Cache the parsed hosts
       this.sshConfigHostsCache = hosts;
@@ -598,7 +639,8 @@ export class HostService {
   /** The file the `Host` line of this name is in: the SSH config file or one it includes. */
   getSSHConfigFileOf(hostName: string): string {
     this.loadSSHConfigHosts();
-    return this.sshConfigFileOf.get(hostName) ?? this.getSSHConfigPath();
+    const { path: configPath } = this.currentSSHConfigSource();
+    return this.sshConfigFileOf.get(hostName) ?? configPath;
   }
 
   /**

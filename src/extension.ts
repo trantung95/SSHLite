@@ -33,7 +33,7 @@ import {
   applyHostEdit,
   applyTabLabel,
   askSudoPassword,
-  clearSavedSecrets,
+  clearServerSecrets,
   disconnectAccounts,
   forgetRemovedAccounts,
   liveAccounts,
@@ -3441,11 +3441,12 @@ export function activate(context: vscode.ExtensionContext): void {
 
       if (confirm === 'Clear All') {
         // Clear credentials for all users on this server
-        for (const host of item.hosts) {
-          await clearSavedSecrets(host.id);
-        }
+        const kept = await clearServerSecrets(item.hosts);
         hostTreeProvider.refresh();
         vscode.window.setStatusBarMessage('$(check) All passwords cleared', 3000);
+        if (kept.length > 0) {
+          void vscode.window.showInformationMessage(unlinked(`The password of ${kept.join(', ')} stays: other servers use this proxy too.`));
+        }
       }
     }),
 
