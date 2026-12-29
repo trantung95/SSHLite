@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import SSHConfig, { glob, type Directive, type Line, type Section } from 'ssh-config';
+import SSHConfig, { glob, type Directive, type Line, type Match, type Section } from 'ssh-config';
 import { expandPath } from '../utils/helpers';
 import { infoLog } from '../utils/diagnosticLog';
 
@@ -18,6 +18,8 @@ type Stamp = Map<string, number | undefined>;
 export interface SSHConfigTree {
   /** Every host with a name of its own, the file its `Host` line is in, and what `ssh <name>` would use. */
   hosts: Array<{ name: string; file: string; settings: Settings }>;
+  /** The settings for any name, from the blocks with a pattern. Never starts a program. */
+  settingsFor(name: string): Settings;
   /** False when a file that was read, or a folder that was searched, has changed since. */
   isCurrent(): boolean;
 }
@@ -130,10 +132,34 @@ function findFiles(value: string, seen: Stamp): string[] {
   return found;
 }
 
+/** True for `Match exec`: the ssh-config library runs its command each time the settings are looked up. */
+function runsCommand(line: Line): boolean {
+  return Object.keys((line as Match).criteria ?? {}).some((key) => key.toLowerCase() === 'exec');
+}
+
+/** The lines that can be looked up without starting a program (`Match exec`, and `nslookup` for host names). */
+function withoutPrograms(lines: SSHConfig): SSHConfig {
+  const result = SSHConfig.parse('');
+  for (const line of lines) {
+    if (/^CanonicalizeHostName$/i.test((line as Directive).param) || runsCommand(line)) {
+      continue;
+    }
+    const { config } = line as Section;
+    result.push(config ? { ...line, config: withoutPrograms(config) } as Section : line);
+  }
+  return result;
+}
+
+function withoutIncludes(lines: SSHConfig): SSHConfig {
+  const result = SSHConfig.parse('');
+  result.push(...lines.filter((line) => (line as Directive).param !== 'Include'));
+  return result;
+}
+
 /**
  * An SSH config file with everything it includes, read as OpenSSH does: an `Include` inside a
  * `Host` or `Match` block counts only for the servers of that block, and the block goes on
- * after it.
+ * after it. One exception: an `Include` inside a `Match exec` block is not followed.
  */
 export function readSSHConfigTree(configPath: string, reader: SSHConfigReader): SSHConfigTree {
   const seen: Stamp = new Map([[configPath, modifiedAt(configPath)]]);
@@ -184,7 +210,9 @@ export function readSSHConfigTree(configPath: string, reader: SSHConfigReader): 
           hasIncludes = true;
           includedPaths(line as Directive).flatMap(filesFor).forEach((next) => visited.add(next));
         }
-        visit(config ?? []);
+        if (!runsCommand(line)) {
+          visit(config ?? []);
+        }
       }
     };
     visit(included(file));
@@ -215,6 +243,10 @@ export function readSSHConfigTree(configPath: string, reader: SSHConfigReader): 
           }
           if (!section.config.some((l) => (l as Directive).param === 'Include')) {
             result.push(section);
+          } else if (runsCommand(section)) {
+            // Its own settings count as before. Its files do not: to know, the command would run once more.
+            infoLog('host-service', 'ssh-config-include-skipped', { file: files[files.length - 1], reason: 'match-exec' });
+            result.push({ ...section, config: withoutIncludes(section.config) } as Section);
           } else if (applies(section)) {
             // Its conditions are not looked at again: the block may have changed the host name they test
             add(section.config, param === 'Host' ? section : (SSHConfig.parse('Match all\n')[0] as Section), files);
@@ -239,8 +271,8 @@ export function readSSHConfigTree(configPath: string, reader: SSHConfigReader): 
         return glob(hostNames(section.value), name);
       }
       const test = { ...section, config: SSHConfig.parse('Applies yes\n') } as Section;
-      const soFar = SSHConfig.parse('');
-      soFar.push(...result, test);
+      const soFar = withoutPrograms(result);
+      soFar.push(test);
       return soFar.compute(name).Applies !== undefined;
     };
 
@@ -262,6 +294,7 @@ export function readSSHConfigTree(configPath: string, reader: SSHConfigReader): 
   }
   return {
     hosts,
+    settingsFor: (name) => withoutPrograms(linesFor(name).lines).compute(name) as Settings,
     isCurrent: () => [...seen].every(([file, time]) => modifiedAt(file) === time),
   };
 }

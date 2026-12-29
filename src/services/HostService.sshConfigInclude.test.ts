@@ -1,14 +1,14 @@
 /**
  * HostService with an SSH config that includes other files, uses several keys, a jump host or
- * a proxy command. Runs in the private test home folder (scripts/test-isolation.js).
+ * a proxy command. Uses a home folder of its own.
  */
+import { clearSshFolder, home, sshFolder as ssh } from '../__mocks__/testHome';
+import childProcess = require('child_process');
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { clearMockConfig, window } from '../__mocks__/vscode';
 import { HostService } from './HostService';
 
-const ssh = path.join(os.homedir(), '.ssh');
 let service: HostService;
 let clock = Date.now();
 
@@ -28,15 +28,15 @@ const warnings = (): string[] => window.showWarningMessage.mock.calls.map((c: an
 beforeEach(() => {
   jest.clearAllMocks();
   clearMockConfig();
-  fs.rmSync(ssh, { recursive: true, force: true });
+  clearSshFolder();
   (HostService as any)._instance = undefined;
   service = HostService.getInstance();
 });
-afterAll(() => fs.rmSync(ssh, { recursive: true, force: true }));
+afterAll(clearSshFolder);
 
 describe('Include', () => {
   it('lists the hosts of included files: relative, ~, absolute, quoted, several on a line, patterns', () => {
-    const elsewhere = write(path.join(os.homedir(), 'else where', 'abs'), 'Host abs\n  User a\n');
+    const elsewhere = write(path.join(home, 'else where', 'abs'), 'Host abs\n  User a\n');
     write('rel', 'Host rel\n  User a\n');
     write('home', 'Host home\n  User a\n');
     write('conf.d/2.conf', 'Host two\n  User a\n');
@@ -118,10 +118,36 @@ describe('Include', () => {
   });
 });
 
+describe('Match exec', () => {
+  it('runs its command once per host and load, however many files are included', () => {
+    const run = jest.spyOn(childProcess, 'spawnSync').mockReturnValue({ status: 0, stderr: Buffer.from('') } as any);
+    try {
+      write('m', 'Port 24\nInclude n\n');
+      write('n', 'IdentityFile /k\n');
+      write('x', 'User never\n');
+      write('config', [
+        'Match exec "check"', '  User fromExec', '  Include x', '  ProxyJump j',
+        'Host one two', '  Include m', 'Include n',
+        'Match host one', '  Include m', 'Match host two', '  Include n m',
+      ].join('\n'));
+      expect(service.getAllHosts()).toEqual([
+        expect.objectContaining({ name: 'one', username: 'fromExec', proxyJump: 'j', port: 24 }),
+        expect.objectContaining({ name: 'two', username: 'fromExec', proxyJump: 'j', port: 24 }),
+      ]);
+      expect(run).toHaveBeenCalledTimes(2);
+      list();
+      service.isInSSHConfig('x');
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally {
+      run.mockRestore();
+    }
+  });
+});
+
 describe('keys and route', () => {
   it('keeps every IdentityFile in order', () => {
     write('config', 'Host k\n  User a\n  IdentityFile ~/one\n  IdentityFile "~/t w o"\nHost single\n  User a\n  IdentityFile ~/one\nHost *\n  IdentityFile ~/last\nMatch host single\n');
-    const at = (name: string) => `${os.homedir()}/${name}`;
+    const at = (name: string) => `${home}/${name}`;
     expect(host('k')).toMatchObject({ privateKeyPath: at('one'), privateKeyPaths: [at('one'), at('t w o'), at('last')] });
     write('config', 'Host single\n  User a\n  IdentityFile ~/one\n');
     expect(host('single')).toMatchObject({ privateKeyPath: at('one') });

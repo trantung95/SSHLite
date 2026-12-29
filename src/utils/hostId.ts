@@ -25,7 +25,9 @@ function routeText(value: string | undefined): string {
  * the jump host wins, then the proxy address, then the proxy command.
  */
 export function routeFields(h: IHostRoute): IHostRoute {
-  const proxyJump = routeText(h.proxyJump).split(',').map((hop) => hop.trim()).filter(Boolean).join(',');
+  const jump = routeText(h.proxyJump);
+  // A text without any host (",") is kept: connecting must fail then, not go to the server directly
+  const proxyJump = jump.split(',').map((hop) => hop.trim()).filter(Boolean).join(',') || jump;
   if (proxyJump) {
     return { proxyJump };
   }

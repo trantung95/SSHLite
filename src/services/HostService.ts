@@ -191,7 +191,7 @@ export class HostService {
         const host = first(settings.HostName) || name;
         const port = parseInt(first(settings.Port) ?? '', 10) || 22;
         const username = first(settings.User) || os.userInfo().username;
-        const keys = [settings.IdentityFile ?? []].flat().filter((key) => key && key.toLowerCase() !== 'none').map(expandPath);
+        const keys = [...new Set([settings.IdentityFile ?? []].flat())].filter((key) => key && key.toLowerCase() !== 'none').map(expandPath);
         // As in OpenSSH, the first of the two in the file wins, also when it says "none"
         const via = Object.keys(settings).find((key) => key === 'ProxyJump' || key === 'ProxyCommand');
         const route = routeFields({
