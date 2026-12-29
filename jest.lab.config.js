@@ -8,6 +8,8 @@ const unit = require('./jest.config.js');
 
 module.exports = {
   ...unit,
+  // Private home and temp folder, no connections outside this computer
+  ...require('./scripts/test-isolation'),
   testMatch: ['**/lab-*.test.ts'],
   testPathIgnorePatterns: ['/node_modules/'],
   testTimeout: 60000,
