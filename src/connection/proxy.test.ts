@@ -11,6 +11,7 @@ import { setDiagOutputChannel } from '../utils/diagnosticLog';
 import { buildHostId, describeRoute, routeFields } from '../utils/hostId';
 import { parseProxyUrl, splitProxyPassword } from '../utils/proxyUrl';
 import { expandProxyCommand } from './proxyCommand';
+import { connectThroughProxy } from './proxyHandshake';
 import { saveProxyPassword, setProxyCommandApprovals } from './route';
 import { isPermanentRouteError, isRouteError } from './routeErrors';
 import { SSHConnection } from './SSHConnection';
@@ -87,7 +88,7 @@ function lead(socket: net.Socket, reply: Buffer, how: ProxyOptions['answer']): v
       if (how === 'bytes') {
         for (const byte of reply) {
           socket.write(Buffer.from([byte]));
-          await new Promise((r) => setTimeout(r, 2));
+          await new Promise((r) => setImmediate(r));
         }
         socket.write(first);
       } else {
@@ -268,6 +269,40 @@ describe.each([['socks5', socksProxy], ['http', httpProxy]] as const)('%s proxy'
 });
 
 describe('what a proxy answers', () => {
+  it.each(['socks5', 'http'] as const)('loses nothing however the bytes of %s are split', async (kind) => {
+    const text = 'SSH-2.0-first bytes of the server, then more';
+    const answers = kind === 'http'
+      ? ['HTTP/1.1 200 OK\r\nVia: a\r\n\r\n']
+      : ['\x05\x00', '\x05\x00\x00\x03\x04host\x00\x16'];
+    const port = await listen((socket) => {
+      socket.setNoDelay(true);
+      const left = [...answers];
+      socket.on('data', () => {
+        if (left.length === 0) { return; }
+        void (async () => {
+          let rest = Buffer.from(left.shift()! + (left.length === 0 ? text : ''), 'latin1');
+          while (rest.length > 0) {
+            const size = 1 + Math.floor(Math.random() * 9);
+            socket.write(rest.subarray(0, size));
+            rest = rest.subarray(size);
+            if (Math.random() < 0.7) { await new Promise((r) => setImmediate(r)); }
+          }
+        })();
+      });
+    });
+    for (let round = 0; round < 300; round++) {
+      const socket = await connectThroughProxy({ kind, host: '127.0.0.1', port }, { host: 'inner', port: 22 }, { timeoutMs: 5000 });
+      const got = await new Promise<string>((resolve) => {
+        let all = '';
+        const done = (): void => { clearTimeout(timer); resolve(all); };
+        const timer = setTimeout(done, 3000);
+        socket.on('data', (d) => { all += d; if (all.length >= text.length) { done(); } });
+      });
+      socket.destroy();
+      expect(got).toBe(text);
+    }
+  });
+
   it.each([[2, 'does not allow this connection'], [4, 'the server cannot be reached'], [99, 'error 99']])('SOCKS error %d', async (code, text) => {
     expect((await failure({ proxyUrl: `socks5://127.0.0.1:${await socksProxy({ socksError: code as number })}` })).message).toContain(text);
   });
@@ -335,6 +370,7 @@ describe('proxy command', () => {
     await c.connect();
     const [text, options] = window.showWarningMessage.mock.calls[0];
     expect(text).toContain(relay);
+    expect(text).toContain('all servers with this proxy command');
     expect(options).toEqual({ modal: true });
     await c.exec('hello');
     expect(target.requests).toContain('hello');
@@ -386,6 +422,28 @@ describe('proxy command', () => {
     expect(error.message).toContain('could be read as part of the command');
     expect(window.showWarningMessage).not.toHaveBeenCalled();
   });
+
+  it('shows the command as typed next to the one for this server', async () => {
+    window.showWarningMessage.mockResolvedValue(undefined);
+    await failure({ proxyCommand: 'nc -x gate %h %p' });
+    const [text] = window.showWarningMessage.mock.calls[0];
+    expect(text).toContain('nc -x gate inner 22');
+    expect(text).toContain('nc -x gate %h %p');
+  });
+
+  it.each([
+    '%h', '  %h 22', '"%h" 22', '/opt/%h/nc x', 'tools-%r x', '"C:\\my tools\\%n.exe" x', 'exec %h', 'A=1 %h', 'exec nc a | %h', 'x&&%h', 'x; "a"%h', 'echo $(%h)', 'echo `%h`',
+  ])('refuses a value in the place of a program: %s', async (proxyCommand) => {
+    const error = await failure({ proxyCommand });
+    expect(error.message).toContain('would choose which program runs');
+    expect(isPermanentRouteError(error)).toBe(true);
+    expect(window.showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['exec nc %h %p', 'exec nc inner 22'], ['"C:\\my tools\\nc.exe" %h', '"C:\\my tools\\nc.exe" inner'], ['%%h x', '%h x'],
+    ['A=%h nc x', 'A=inner nc x'], ['nc "a;%h"', 'nc "a;inner"'], ['a | nc %h', 'a | nc inner'],
+  ])('allows a value elsewhere: %s', (template, command) => expect(expandProxyCommand(template, host({}))).toBe(command));
 
   it('refuses a token it does not know', () => {
     expect(() => expandProxyCommand('nc %h %d', host({}))).toThrow('holds "%d". SSH Lite knows %h, %p, %r, %n and %%.');

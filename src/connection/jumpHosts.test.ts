@@ -81,16 +81,16 @@ describe('finding a jump host by name', () => {
   const via = (proxyJump: string) => resolveJumpHost(host({ proxyJump }));
 
   it('takes the user of the target for a typed address', () => {
-    expect(via('10.0.0.1:2222')).toMatchObject({ host: { host: '10.0.0.1', port: 2222, username: 'u' }, accountId: '10.0.0.1:2222:u' });
+    expect(via('10.0.0.1:2222')).toMatchObject({ host: '10.0.0.1', port: 2222, username: 'u', id: '10.0.0.1:2222:u' });
   });
 
   it('takes address, user, key and passwords of a saved host', () => {
     saved({ name: 'bastion', host: '10.0.0.1', port: 2222, username: 'me', privateKeyPath: '/key' });
     expect(via('bastion')).toMatchObject({
-      host: { host: '10.0.0.1', port: 2222, username: 'me', privateKeyPath: '/key' }, accountId: '10.0.0.1:2222:me' });
+      host: '10.0.0.1', port: 2222, username: 'me', privateKeyPath: '/key', id: '10.0.0.1:2222:me' });
     expect(via('other@bastion:23')).toMatchObject({
-      host: { host: '10.0.0.1', port: 23, username: 'other', privateKeyPath: '/key' }, accountId: '10.0.0.1:23:other' });
-    expect(via('me@10.0.0.1:2222').host.privateKeyPath).toBe('/key');
+      host: '10.0.0.1', port: 23, username: 'other', privateKeyPath: '/key', id: '10.0.0.1:23:other' });
+    expect(via('me@10.0.0.1:2222').privateKeyPath).toBe('/key');
   });
 
   it('prefers the account with the user of the target, and does not use FTP servers', () => {
@@ -98,25 +98,25 @@ describe('finding a jump host by name', () => {
       { name: 'files', host: 'f', port: 21, username: 'x', connectionType: 'ftp' },
       { name: 'bastion', host: 'b', port: 22, username: 'a' },
       { name: 'bastion', host: 'b', port: 22, username: 'u' });
-    expect(via('bastion').accountId).toBe('b:22:u');
-    expect(via('files').host.host).toBe('files');
+    expect(via('bastion').id).toBe('b:22:u');
+    expect(via('files').host).toBe('files');
   });
 
   it('uses the SSH config file, also for a name that only a pattern covers', () => {
     fs.mkdirSync(sshFolder, { recursive: true });
     fs.writeFileSync(path.join(sshFolder, 'config'),
       'Host gate\n  HostName 10.1.1.1\n  User jump\n  Port 2200\nHost *.lan\n  User lan\n  IdentityFile /lan\n  ProxyJump gate\n');
-    expect(via('gate').accountId).toBe('10.1.1.1:2200:jump');
-    const { host: hop } = via('web.lan');
+    expect(via('gate').id).toBe('10.1.1.1:2200:jump');
+    const hop = via('web.lan');
     expect(hop).toMatchObject({ host: 'web.lan', username: 'lan', privateKeyPath: '/lan', proxyJump: 'gate' });
   });
 
   it('goes through the hosts in front of it instead of its own route, and then does not use its password', () => {
     saved({ name: 'b', host: '10.0.0.2', port: 22, username: 'me', proxyJump: 'c' }, { name: 'd', host: '10.0.0.4', port: 22, username: 'me' });
-    expect(via('b')).toMatchObject({ host: { proxyJump: 'c' }, accountId: buildHostId({ host: '10.0.0.2', port: 22, username: 'me', proxyJump: 'c' }) });
+    expect(via('b')).toMatchObject({ proxyJump: 'c', id: buildHostId({ host: '10.0.0.2', port: 22, username: 'me', proxyJump: 'c' }) });
     const other = buildHostId({ host: '10.0.0.2', port: 22, username: 'me', proxyJump: 'a' });
-    expect(via('a,b')).toMatchObject({ host: { proxyJump: 'a', id: other }, accountId: other });
-    expect(via('a,d').accountId).toBe('10.0.0.4:22:me');
+    expect(via('a,b')).toMatchObject({ proxyJump: 'a', id: other });
+    expect(via('a,d').id).toBe(buildHostId({ host: '10.0.0.4', port: 22, username: 'me', proxyJump: 'a' }));
   });
 
   it('reports a loop, too many jump hosts, and a list without a name', () => {
@@ -176,6 +176,25 @@ describe('connecting', () => {
     expect([...first.requests, ...second.requests]).toEqual(['to second:22', 'to inner:22']);
     await c.disconnect();
     await settle(() => first.clients.size + second.clients.size + target.clients.size === 0);
+  });
+
+  it('never sends the saved password of a server to another one with the same address behind a jump host', async () => {
+    const passwords: string[] = [];
+    const impostor = await startTestServer({ auth: (ctx) => {
+      if (ctx.method === 'password') { passwords.push(ctx.password); }
+      return passwordOnly('s')(ctx);
+    }, leadsTo: { 'inner:22': target.port } });
+    const first = await startTestServer({ auth: passwordOnly('f'), leadsTo: { '127.0.0.1:2299': impostor.port } });
+    saved({ name: 'second', host: '127.0.0.1', port: 2299, username: 'u' });
+    await memory.creds.save('127.0.0.1:2299:u', 'password', 'secret of the direct one');
+    const asked = answer({ [`u@127.0.0.1 via`]: 's', 'u@127.0.0.1 (jump host)': 'f', 'u@inner': 't' });
+    const h = host({ proxyJump: `127.0.0.1:${first.port},second` });
+    await (await login(h)).disconnect();
+    expect(passwords).toEqual(['s']);
+    expect(asked).toHaveLength(3);
+    await login(h);
+    expect(asked).toHaveLength(3); // asked once
+    expect(await memory.creds.get('127.0.0.1:2299:u', 'password')).toBe('secret of the direct one');
   });
 
   it('names the jump host when its password is wrong, and keeps the password of the server', async () => {

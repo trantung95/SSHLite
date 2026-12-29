@@ -89,7 +89,8 @@ async function approveCommand(template: string, command: string, host: IHostConf
   }
   const choice = await askInTurn(() => vscode.window.showWarningMessage(
     `To connect to ${host.name}, SSH Lite has to run this program on your computer:\n\n${command}\n\n` +
-    'Run it only if you know where it comes from. SSH Lite will not ask about this command again.',
+    `The proxy command as typed:\n\n${template}\n\n` +
+    'Run it only if you know where it comes from. This allows it for all servers with this proxy command, and SSH Lite will not ask about it again.',
     { modal: true },
     'Run'
   ), token);

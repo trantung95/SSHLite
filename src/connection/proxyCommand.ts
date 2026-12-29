@@ -12,8 +12,34 @@ const MAX_ERROR_TEXT = 4096;
 /** Only what host names, addresses and user names are made of: nothing a shell gives a meaning to. */
 const SAFE_VALUE = /^[\p{L}\p{N}._:@+=,][\p{L}\p{N}._:@+=,-]*$/u;
 
+/** True when a value is part of the name of a program: at the start, after `|`, `;`, `&&` and the like, or after `exec`. */
+function choosesProgram(template: string): boolean {
+  let word = '';
+  let atProgram = true;
+  const ends = (): boolean => atProgram && /%[^%]/.test(word.replace(/%%/g, '')) && !/^\w+=/.test(word);
+  for (const [part] of template.matchAll(/"[^"]*"|'[^']*'|\s+|[|&;()`]+|[^\s"'|&;()`]+|["']/g)) {
+    const separator = /^[|&;()`]/.test(part) || /^\s*[\r\n]\s*$/.test(part);
+    if (!separator && part.trim()) {
+      word += part;
+      continue;
+    }
+    if (ends()) {
+      return true;
+    }
+    if (word && word !== 'exec' && !/^\w+=/.test(word)) {
+      atProgram = false;
+    }
+    atProgram = atProgram || separator;
+    word = '';
+  }
+  return ends();
+}
+
 /** The command with %h, %p, %r, %n and %% filled in for a server. */
 export function expandProxyCommand(template: string, server: IHostConfig): string {
+  if (choosesProgram(template)) {
+    throw routeError(`The proxy command of ${server.name} was not run: a value such as %h in the place of the program would choose which program runs.`, { permanent: true });
+  }
   const values: Record<string, string> = {
     h: server.host,
     p: String(server.port),

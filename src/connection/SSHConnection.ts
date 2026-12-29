@@ -368,7 +368,6 @@ export class SSHConnection implements ISSHConnection {
   private _credential: SavedCredential | undefined;
   private readonly _isJumpHost: boolean;
   /** The id its passwords and passphrases are saved under. */
-  private readonly _accountId: string;
   /** Jump host or proxy in use, null for a direct connection. */
   private _route: Route | null = null;
   private _capabilities: ServerCapabilities | null = null;
@@ -396,14 +395,12 @@ export class SSHConnection implements ISSHConnection {
   public readonly onFileChange = this._onFileChange.event;
 
   /**
-   * @param options.jumpHostAccount set for a jump host: it only passes on connections, no command
-   *   runs on it, and its saved passwords are those of this id
+   * @param options.isJumpHost it only passes on connections, no command runs on it
    */
-  constructor(public readonly host: IHostConfig, credential?: SavedCredential, options: { jumpHostAccount?: string } = {}) {
+  constructor(public readonly host: IHostConfig, credential?: SavedCredential, options: { isJumpHost?: boolean } = {}) {
     this.id = buildHostId(host);
     this._credential = credential;
-    this._isJumpHost = options.jumpHostAccount !== undefined;
-    this._accountId = options.jumpHostAccount ?? this.id;
+    this._isJumpHost = options.isJumpHost === true;
   }
 
   /** Server OS / watch-method capabilities (SSH-specific, detected after connect). */
@@ -791,9 +788,9 @@ export class SSHConnection implements ISSHConnection {
         // Same as the password asked for before a login: saved for next time, but only now it is known to work
         const creds = CredentialService.getInstance();
         try {
-          await creds.save(this._accountId, 'password', progress.typedPassword);
+          await creds.save(this.id, 'password', progress.typedPassword);
           // As with a password entered before the login: pinned folders are kept with this account
-          this._credential = creds.listCredentials(this._accountId).find((c) => c.type === 'password' && c.label === 'Default');
+          this._credential = creds.listCredentials(this.id).find((c) => c.type === 'password' && c.label === 'Default');
         } catch (err) {
           infoLog('ssh-connect', 'save-password-failed', { connectionId: this.id, errorMessage: (err as Error).message });
         }
@@ -939,13 +936,13 @@ export class SSHConnection implements ISSHConnection {
    */
   private async savedPassphrase(key: Buffer): Promise<{ value: string; savedAsPassword: boolean } | undefined> {
     const creds = CredentialService.getInstance();
-    const saved = await creds.get(this._accountId, 'passphrase');
+    const saved = await creds.get(this.id, 'passphrase');
     if (saved && opensPrivateKey(key, saved)) { return { value: saved, savedAsPassword: false }; }
-    const old = await creds.get(this._accountId, 'password');
+    const old = await creds.get(this.id, 'password');
     if (!old || !opensPrivateKey(key, old)) { return undefined; }
     if (!saved) {
-      await creds.save(this._accountId, 'passphrase', old);
-      await creds.forgetRejectedPassword(this._accountId, old);
+      await creds.save(this.id, 'passphrase', old);
+      await creds.forgetRejectedPassword(this.id, old);
     }
     return { value: old, savedAsPassword: true };
   }
@@ -975,7 +972,7 @@ export class SSHConnection implements ISSHConnection {
     const account = this._credential;
     return account?.type === 'password' && account.label === 'Default'
       && (!!this.host.privateKeyPath || !!findAgent() || readDefaultKeys().length > 0)
-      && !await CredentialService.getInstance().getCredentialSecret(this._accountId, account.id);
+      && !await CredentialService.getInstance().getCredentialSecret(this.id, account.id);
   }
 
   /** The passphrase of a default key, saved once it opens the key. Undefined: go on without this key. */
@@ -989,7 +986,7 @@ export class SSHConnection implements ISSHConnection {
       const passphrase = await ask(`${attempt === 0 ? '' : 'Wrong passphrase. '}Passphrase for ${key.path}`);
       if (!passphrase) { return undefined; }
       if (opensPrivateKey(key.data, passphrase)) {
-        await CredentialService.getInstance().save(this._accountId, 'passphrase', passphrase);
+        await CredentialService.getInstance().save(this.id, 'passphrase', passphrase);
         return passphrase;
       }
     }
@@ -1005,14 +1002,14 @@ export class SSHConnection implements ISSHConnection {
     const creds = CredentialService.getInstance();
     if (!this._credential && authConfig.passphrase && error.message.startsWith('Cannot parse privateKey')) {
       infoLog('ssh-connect', 'saved-passphrase-removed', { connectionId: this.id });
-      await creds.forgetPassphrase(this._accountId);
+      await creds.forgetPassphrase(this.id);
       return error;
     }
     // ssh2 uses the same level when a key could not sign: that says nothing about the password
     const cause = (error as SSHError).cause as (Error & { level?: string }) | undefined;
     const rejected = !!cause && ((cause.level === 'client-authentication' && !/\bsigning\b/.test(cause.message)) || isTooManyFailures(cause));
     if (!rejected || !progress.passwordSent || progress.userAnswered || typeof authConfig.password !== 'string') { return error; }
-    const removed = await creds.forgetRejectedPassword(this._accountId, authConfig.password, this._credential?.id);
+    const removed = await creds.forgetRejectedPassword(this.id, authConfig.password, this._credential?.id);
     infoLog('ssh-connect', 'login-rejected', { connectionId: this.id, savedPasswordRemoved: removed });
     return removed
       ? new AuthenticationError(
@@ -1097,7 +1094,7 @@ export class SSHConnection implements ISSHConnection {
     if (this._credential) {
       if (this._credential.type === 'password') {
         // Get password from credential storage
-        let password = await creds.getCredentialSecret(this._accountId, this._credential.id);
+        let password = await creds.getCredentialSecret(this.id, this._credential.id);
         if (!password) {
           // Password not found: ask for it, and in the same turn whether to keep it
           const { label } = this._credential;
@@ -1118,10 +1115,10 @@ export class SSHConnection implements ISSHConnection {
             throw this._isJumpHost ? this.cancelledError() : new AuthenticationError('Password is required');
           }
           if (entered?.save) {
-            await creds.updateCredentialPassword(this._accountId, this._credential.id, password);
+            await creds.updateCredentialPassword(this.id, this._credential.id, password);
           } else {
             // Store in session only
-            creds.setSessionCredential(this._accountId, this._credential.id, password);
+            creds.setSessionCredential(this.id, this._credential.id, password);
           }
         }
         authMethods.password = password;
@@ -1135,7 +1132,7 @@ export class SSHConnection implements ISSHConnection {
         if (fs.existsSync(keyPath)) {
           authMethods.privateKey = fs.readFileSync(keyPath);
           // Get passphrase if stored
-          const passphrase = await creds.getCredentialSecret(this._accountId, this._credential.id);
+          const passphrase = await creds.getCredentialSecret(this.id, this._credential.id);
           if (passphrase) {
             authMethods.passphrase = passphrase;
           }
@@ -1167,7 +1164,7 @@ export class SSHConnection implements ISSHConnection {
         if (isPrivateKeyEncrypted(key.data)) {
           const saved = await this.savedPassphrase(key.data);
           if (saved?.savedAsPassword) { notAPassword = saved.value; }
-          key.passphrase = saved?.value ?? await creds.getOrPrompt(this._accountId, 'passphrase', `Passphrase for ${this.host.privateKeyPath}`, this._questions?.token);
+          key.passphrase = saved?.value ?? await creds.getOrPrompt(this.id, 'passphrase', `Passphrase for ${this.host.privateKeyPath}`, this._questions?.token);
         }
       }
     }
@@ -1201,8 +1198,8 @@ export class SSHConnection implements ISSHConnection {
     // a genuine fallback if the key/agent is rejected, without bugging the user.
     const haveAgent = !!authMethods.agent;
     const password = haveKey || haveAgent
-      ? await creds.get(this._accountId, 'password')
-      : await creds.getOrPrompt(this._accountId, 'password', `Password for ${this.accountText}`, this._questions?.token);
+      ? await creds.get(this.id, 'password')
+      : await creds.getOrPrompt(this.id, 'password', `Password for ${this.accountText}`, this._questions?.token);
     if (password && password !== notAPassword) {
       authMethods.password = password;
     }
