@@ -265,26 +265,11 @@ Server backup rules (`FileService`):
 
 ---
 
-## Upload File To Server (`uploadFileTo`)
+## Upload Dialogs (`uploadFileTo`)
 
-Upload a local file to a remote directory via the tree context menu.
+**Upload Files...** and **Upload Folders...** of a folder row show the open dialog, which starts in the folder used last (kept in memory), and pass the chosen addresses to `UploadService`. The changed folders are refreshed with `refreshFolder(connectionId, folder)`.
 
-```
-1. (If on remote workspace host) warn the picker browses the server, offer Install in Local
-2. Show file picker dialog (defaultUri = last upload folder ?? home, remembered in-memory)
-3. Read selected file scheme-safely via readUserSelectedUri() → vscode.workspace.fs.{stat,readFile}
-4. Upload file via SFTP writeFile
-5. Targeted tree refresh: refreshFolder(connectionId, remoteFolderPath) clears cache + refreshes
-```
-
-**URI-scheme safety (v0.8.18)**: the selected file is read through `vscode.workspace.fs`
-(respects `file:`, `vscode-remote:`, `vscode-vfs:`, custom schemes) — never raw `fs.readFileSync(uri.fsPath)`,
-which breaks on a Remote-SSH workspace host. The leaf name comes from `decodeUriComponentSafe(path.posix.basename(uri.path))`
-(not `fsPath`), and the remembered parent folder uses `vscode.Uri.joinPath(uri, '..')`. A read failure surfaces
-via `showErrorMessage` and returns early. This mirrors the v0.8.17 download write fix (`writeUserSelectedUri`).
-When SSH Lite runs on the workspace (remote) extension host, file dialogs browse the *server*, not the user's
-machine — so `uploadFileTo` warns at the point of action and points to **Install in Local**
-(`FileService.onRemoteWorkspaceHost`, set from `activate()`; opt out via `sshLite.suppressLocalInstallHint`).
+On a remote workspace host the dialog shows the files of that server, not of the user's computer. So `uploadFileTo` first points to **Install in Local** (`FileService.onRemoteWorkspaceHost`, set from `activate()`; opt out via `sshLite.suppressLocalInstallHint`).
 
 Delete and create-folder commands also use `refreshFolder()` for targeted cache invalidation.
 
@@ -299,7 +284,7 @@ Delete and create-folder commands also use `refreshFolder()` for targeted cache 
 2. localUpload.ts: walk the local folders, skip links that lead back into themselves, collect problems
 3. List the folders of the server that exist, ask once: Overwrite All / Skip Existing
 4. Create folders, then send up to 4 files at a time (FTP: one connection)
-5. One notification with progress and Cancel, one activity, one audit entry per file
+5. One notification with progress and Cancel, one activity, one audit entry for each chosen file or folder
 ```
 
 A file gets its name only when it is complete, so a cancelled or cut upload leaves the old one. The same holds when the local file changes while it is read, and when the disk of the server is full.

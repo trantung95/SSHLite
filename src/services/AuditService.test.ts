@@ -122,6 +122,18 @@ describe('AuditService', () => {
         expect(fs.existsSync(`${logFile}.damaged`)).toBe(false);
       });
 
+    it('every damaged one is kept', () => {
+      const folder = path.dirname(logFile);
+      for (const text of ['[ first', '[ second', '[ third']) {
+        fs.writeFileSync(logFile, text);
+        service.log(upload('/new'));
+      }
+      expect(['', '-2', '-3'].map((n) => fs.readFileSync(`${logFile}.damaged${n}`, 'utf8'))).toEqual(['[ first', '[ second', '[ third']);
+      fs.writeFileSync(`${logFile}.damaged.txt`, 'of someone else');
+      service.clearLogs();
+      expect(fs.readdirSync(folder)).toEqual(['audit.json', 'audit.json.damaged.txt']);
+    });
+
     it('says that it cannot be exported when it cannot be read', async () => {
       fs.writeFileSync(logFile, '{"a": 1}');
       await expect(service.exportLogs(path.join(mockHome, 'export.json'))).rejects.toThrow('is not an audit log');
@@ -155,6 +167,66 @@ describe('AuditService', () => {
       expect(() => other.log(upload('/a'))).not.toThrow();
       expect(() => other.clearLogs()).toThrow(); // the command then says that it failed
     });
+  });
+
+  describe('while another window has the log', () => {
+    // A living process of this computer: the parent of the tests
+    const hold = (): void => fs.writeFileSync(`${logFile}.lock`, `${os.hostname()} ${process.platform}\n${process.ppid}\nx`);
+    const giveBack = (): void => fs.rmSync(`${logFile}.lock`);
+
+    beforeEach(() => {
+      service.log(upload('/1'));
+      hold();
+    });
+    afterEach(() => { clearTimeout((service as any).retry); });
+
+    it('entries wait in memory, no operation waits long, and the next one writes them all', () => {
+      const start = Date.now();
+      for (let i = 2; i <= 40; i++) { service.log(upload(`/${i}`)); }
+      expect(Date.now() - start).toBeLessThan(1500);
+      expect(names()).toEqual(['/1']);
+      expect(service.getRecentEntries()).toHaveLength(40);
+
+      giveBack();
+      service.log(upload('/41'));
+      expect(names()).toEqual(Array.from({ length: 41 }, (_, i) => `/${i + 1}`));
+      expect(service.getRecentEntries()).toHaveLength(41);
+      expect(fs.readdirSync(path.dirname(logFile))).toEqual(['audit.json']);
+    });
+
+    it('it is tried again without another operation', async () => {
+      service.log(upload('/2'));
+      giveBack();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      expect(names()).toEqual(['/1', '/2']);
+    });
+
+    it('nothing is lost when VS Code ends, or in an export', async () => {
+      service.log(upload('/2'));
+      const copy = await service.exportLogs(path.join(mockHome, 'export.json'));
+      expect(JSON.parse(fs.readFileSync(copy, 'utf8')).map((e: AuditEntry) => e.remotePath)).toEqual(['/1', '/2']);
+      expect(names()).toEqual(['/1']);
+      service.dispose();
+      expect(names()).toEqual(['/1', '/2']);
+    }, 20_000);
+
+    it('it is not cleared, and that is said', () => {
+      service.log(upload('/2'));
+      expect(() => service.clearLogs()).toThrow('Another VS Code window is writing to it');
+      expect(service.getRecentEntries()).toHaveLength(2);
+      giveBack();
+      service.clearLogs();
+      expect(service.getRecentEntries()).toEqual([]);
+    });
+  });
+
+  it('a log that cannot be written for a while gets its entries later', () => {
+    fs.mkdirSync(logFile); // in the way, as a program that has the file open is
+    service.log(upload('/1'));
+    service.log(upload('/2'));
+    fs.rmdirSync(logFile);
+    service.log(upload('/3'));
+    expect(names()).toEqual(['/1', '/2', '/3']);
   });
 
   describe('getInstance', () => {

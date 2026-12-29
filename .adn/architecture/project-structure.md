@@ -49,6 +49,7 @@ SSHLite/
       PortForwardService.test.ts          # Port forward tests
       AuditService.ts                     # Scheme-safe local JSON audit logging
       AuditService.test.ts                # Audit and Remote-SSH storage tests
+      AuditService.processes.test.ts      # Several real processes write one audit log, some are killed
       ActivityService.ts                  # Operation tracking, grouping
       ActivityService.test.ts             # Activity tests
       ServerMonitorService.ts             # Server diagnostics (quick status, watch)
@@ -113,6 +114,7 @@ SSHLite/
       nativeFeedback.ts                    # Native dialog titles, port validation, and recovery copy
       nativeFeedback.test.ts               # Native feedback helper tests
     utils/
+      fileLock.ts                         # Lock between VS Code windows, for the audit log
       helpers.ts                          # formatFileSize, formatRelativeTime, normalizeLocalPath
       helpers.test.ts                     # Helper tests
       connectionPrefix.ts                 # Connection ID prefix utilities
