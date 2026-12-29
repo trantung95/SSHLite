@@ -157,6 +157,47 @@ it('keeps an existing connection unless the file version is chosen, and then kee
   expect(stored['sshLite.hostGroups']).toEqual({ 'h1:22': 'Old' });
 });
 
+describe('the key file of a server that is saved already', () => {
+  const importKey = async (choose: (ids: string[]) => string[]): Promise<void> => {
+    openFile(write('key.xml', filezilla(site('theirs', 'h1', '<User>u</User><Keyfile>/k/theirs</Keyfile>'))));
+    picks = ['FileZilla'];
+    await importFrom(choose);
+  };
+  const logins = () => CredentialService.getInstance().listCredentials('h1:22:u').map(({ type, privateKeyPath }) => ({ type, privateKeyPath }));
+
+  it.each([
+    ['another key', 'privateKey', '/k/mine'],
+    ['a password', 'password', undefined],
+  ] as const)('is used from then on instead of %s, when its version is chosen', async (_what, type, keyPath) => {
+    stored['sshLite.hosts'] = [{ name: 'mine', host: 'h1', port: 22, username: 'u', ...(keyPath ? { privateKeyPath: keyPath } : {}) }];
+    await CredentialService.getInstance().addCredential('h1:22:u', 'Default', type, 'x', keyPath);
+
+    await importKey(() => []);
+    expect(logins()).toEqual([{ type, privateKeyPath: keyPath }]);
+
+    await importKey(all);
+    expect(saved()[0].privateKeyPath).toBe('/k/theirs');
+    expect(logins().filter((login) => login.privateKeyPath !== '/k/theirs')).toEqual([]);
+  });
+
+  it('leaves the saved login alone when the file names no key', async () => {
+    stored['sshLite.hosts'] = [{ name: 'mine', host: 'h1', port: 22, username: 'u' }];
+    await CredentialService.getInstance().addCredential('h1:22:u', 'Default', 'password', 'x');
+    openFile(write('nokey.xml', filezilla(site('theirs', 'h1'))));
+    picks = ['FileZilla'];
+    await importFrom(all);
+    expect(logins()).toEqual([{ type: 'password', privateKeyPath: undefined }]);
+  });
+});
+
+it('says that proxy commands are imported with everything typed in them', async () => {
+  openFile(write('cmd.reg', ['Windows Registry Editor Version 5.00', '', `[HKEY_CURRENT_USER\\${'Software\\SimonTatham\\PuTTY\\Sessions'}\\s]`,
+    '"HostName"="h"', '"UserName"="u"', '"ProxyMethod"=dword:00000005', '"ProxyTelnetCommand"="plink -pw typed %host"'].join('\r\n')));
+  picks = ['PuTTY', 'file'];
+  await importFrom(() => []);
+  expect(page()).toContain('Proxy commands are imported as they are, also with a password typed in them');
+});
+
 it('leaves out a server without user that is already listed, and names every left out entry', async () => {
   stored['sshLite.hosts'] = [{ name: 'mine', host: 'h1', port: 22, username: 'u' }];
   openFile(write('d.xml', filezilla(site('again', 'h1', ''), site('<b>bad</b>', 'two words'), site('new', 'h2'))));

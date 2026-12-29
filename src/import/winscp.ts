@@ -1,5 +1,5 @@
 /** WinSCP saved sites: WinSCP.ini or the registry. */
-import { Findings, unescapeName } from './common';
+import { Findings, titleOf, unescapeName } from './common';
 import { puttyRoute, PuttySession, skipSettings } from './putty';
 import { RegKey, SESSION_VALUES } from './regFile';
 
@@ -64,28 +64,29 @@ export function addWinscpSessions(sessions: readonly WinscpSession[], findings: 
     const folders = session.name.split('/').filter((part) => part.trim());
     const name = folders.pop() ?? session.name;
     const group = folders.join('/') || undefined;
+    const title = titleOf({ name, group });
     const text = (key: string): string => String(session.values.get(key) ?? '');
     const num = (key: string, fallback: number): number => (text(key) === '' ? fallback : Number(text(key)));
 
     if (num('IsWorkspace', 0) === 1) {
-      findings.leave(name, 'a saved workspace, not a server');
+      findings.leave(title, 'a saved workspace, not a server');
       continue;
     }
     const protocol = PROTOCOLS[num('FSProtocol', 1)] ?? 'a protocol';
     if (protocol !== 'ssh' && protocol !== 'ftp') {
-      findings.leave(name, `${protocol}, which SSH Lite does not support`);
+      findings.leave(title, `${protocol}, which SSH Lite does not support`);
       continue;
     }
     const ftp = protocol === 'ftp';
     const ftps = ftp ? num('Ftps', 0) : 0;
     if (ftps === 1) {
-      findings.leave(name, 'uses implicit FTPS, which SSH Lite does not support');
+      findings.leave(title, 'uses implicit FTPS, which SSH Lite does not support');
       continue;
     }
     const tunnel = num('Tunnel', 0) === 1;
     const proxy = num('ProxyMethod', 0) !== 0;
     if (ftp && (tunnel || proxy)) {
-      findings.leave(name, 'FTP through a proxy or tunnel, which SSH Lite does not support');
+      findings.leave(title, 'FTP through a proxy or tunnel, which SSH Lite does not support');
       continue;
     }
     // A WinSCP tunnel is a PuTTY "SSH to proxy" with its own value names
@@ -95,11 +96,11 @@ export function addWinscpSessions(sessions: readonly WinscpSession[], findings: 
         ? puttyRoute(tunnelSettings(session), new Map(), findings)
         : puttyRoute({ name, values: session.values }, new Map(), findings);
     if ('problem' in route) {
-      findings.leave(name, route.problem);
+      findings.leave(title, route.problem);
       continue;
     }
     if (tunnel && text('TunnelPublicKeyFile')) {
-      findings.jumpKey(name, {
+      findings.jumpKey(title, {
         host: text('TunnelHostName'),
         port: num('TunnelPortNumber', 22),
         username: text('TunnelUserName'),
@@ -107,9 +108,9 @@ export function addWinscpSessions(sessions: readonly WinscpSession[], findings: 
       });
     }
     if (tunnel && proxy) {
-      findings.warn(`"${name}": it also has a proxy setting, which is not imported; only the tunnel is.`);
+      findings.warn(`"${title}": it also has a proxy setting, which is not imported; only the tunnel is.`);
     }
-    skipSettings(session, findings, name);
+    skipSettings(session, findings, title);
     const anonymous = ftp && text('UserName') === 'anonymous';
     findings.add({
       name,

@@ -4,9 +4,9 @@ Groups in the Hosts panel, and commands that work on a whole group.
 
 ## Storage
 
-`sshLite.hostGroups` (application scope, user settings only) maps a server to a group name. The key is `host:port`, for File Transfer Protocol (FTP) servers `ftp/host:port` (`groupKey()` in `src/services/hostGroups.ts`). It is a setting of its own, not a field of `sshLite.hosts`, because servers from `~/.ssh/config` can be in groups too and SSH Lite does not store those.
+`sshLite.hostGroups` (application scope, user settings only) maps a server to a group name. The key is `host:port`, for File Transfer Protocol (FTP) servers `ftp/host:port`, and for servers behind a jump host or proxy `via=<route>/host:port` with the encoded route (`groupKey()` in `src/services/hostGroups.ts`). It is a setting of its own, not a field of `sshLite.hosts`, because servers from `~/.ssh/config` can be in groups too and SSH Lite does not store those.
 
-- A server with all its accounts is in one group at most. A route (jump host or proxy) is not part of the key, so two servers with the same address behind different jump hosts share their group.
+- A server with all its accounts is in one group at most. A route (jump host or proxy) is part of the key: two servers with the same address behind different jump hosts are two servers, each with its own group.
 - `readHostGroups()` reads the global value only: a workspace must not decide which servers a group command runs on.
 - Changes go through one queue, so two quick changes cannot overwrite each other.
 - `followHostGroups()` moves the entry when a host is edited, `forgetHostGroups()` drops it when the last account of a server is removed, `importHostGroups()` takes groups from an import: a new server gets the group of the file, a saved server keeps its own (or none) unless the version of the file is chosen for one of its accounts.

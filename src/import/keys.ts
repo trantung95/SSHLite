@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import { parsePrivateKey } from '../connection/keyEncryption';
 import { isPuttyKey } from '../connection/puttyKey';
-import { FoundConnection, Findings } from './common';
+import { FoundConnection, Findings, titleOf } from './common';
 
 const MAX_KEY_BYTES = 1024 * 1024;
 
@@ -52,7 +52,7 @@ export async function checkKeys(findings: Findings): Promise<void> {
   }
   for (const [keyPath, connections] of users) {
     const state = await judge(keyPath);
-    const names = connections.map((c) => `"${c.name}"`).join(', ');
+    const names = connections.map((c) => `"${titleOf(c)}"`).join(', ');
     if (state === 'missing') {
       findings.warn(`Key file not found on this computer: ${keyPath} (used by ${names}).`);
     } else if (state === 'share') {

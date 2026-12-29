@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { decodeText, Findings, MAX_IMPORT_BYTES } from '../import/common';
+import { decodeText, Findings, MAX_IMPORT_BYTES, titleOf } from '../import/common';
 import { addFilezillaSites } from '../import/filezilla';
 import { checkKeys } from '../import/keys';
 import { addPuttySessions, parseUnixSession, PuttySession, puttySessionsFromRegistry } from '../import/putty';
@@ -20,6 +20,7 @@ import { buildHostId } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
 import { ConnectionImportPanel, ImportDiffRow } from '../webviews/ConnectionImportPanel';
 import { addressOf, existingSides, routeSides } from './connectionSyncCommands';
+import { useKey } from './hostAccounts';
 import { unlinked } from '../utils/notificationText';
 
 /** Where to look on this computer; tests give their own. */
@@ -229,7 +230,7 @@ async function review(program: string, source: string, findings: Findings): Prom
   findings.connections = findings.connections.filter((c) => {
     const known = c.isEndpoint && servers.has(groupKey(c));
     if (known) {
-      findings.leave(c.name, 'the server is already in the Hosts panel');
+      findings.leave(titleOf(c), 'the server is already in the Hosts panel');
     }
     return !known;
   });
@@ -250,7 +251,14 @@ async function review(program: string, source: string, findings: Findings): Prom
     const old = byId.get(buildHostId(c));
     return old ? { ...c, tabLabel: old.tabLabel, privateKeyPath: c.privateKeyPath ?? old.privateKeyPath, group: c.group ?? old.group } : c;
   });
+  const newKeys = new Map(findings.connections.flatMap((c): Array<[string, string]> => {
+    const old = byId.get(buildHostId(c));
+    return old && c.privateKeyPath && c.privateKeyPath !== old.privateKeyPath ? [[old.id, c.privateKeyPath]] : [];
+  }));
   warnMixedGroups(records, findings);
+  if (records.some((c) => c.proxyCommand)) {
+    findings.warn('Proxy commands are imported as they are, also with a password typed in them. Look at them before you import.');
+  }
 
   const sides = existingSides();
   const rows: ImportDiffRow[] = records.map((c) => {
@@ -264,7 +272,7 @@ async function review(program: string, source: string, findings: Findings): Prom
         detail: addressOf(c),
         keyPath: c.privateKeyPath,
         ...routeSides(c),
-        // Saved passwords and pinned folders stay with the connection
+        // Saved logins and pinned folders stay with the connection
         credentialCount: current?.credentialCount ?? 0,
         pinnedCount: current?.pinnedCount ?? 0,
       },
@@ -297,6 +305,11 @@ async function review(program: string, source: string, findings: Findings): Prom
     },
     'merge'
   );
+  for (const [id, key] of newKeys) {
+    if (chosen.has(id)) {
+      await useKey(id, key);
+    }
+  }
   await vscode.commands.executeCommand('sshLite.refreshHosts');
   infoLog('program-import', 'done', { program, added: result.hosts.added, updated: result.hosts.updated });
   vscode.window.showInformationMessage(
@@ -308,11 +321,12 @@ async function review(program: string, source: string, findings: Findings): Prom
 /** A group holds a whole server: say so when its accounts come from different folders. */
 function warnMixedGroups(records: ReadonlyArray<{ name: string; group?: string } & Parameters<typeof groupKey>[0]>, findings: Findings): void {
   const first = new Map<string, { name: string; group: string }>();
-  for (const { group, name, ...server } of records) {
+  for (const { group, name: plainName, ...server } of records) {
     if (!group) {
       continue;
     }
     const key = groupKey(server);
+    const name = titleOf({ name: plainName, group });
     const other = first.get(key);
     if (other && other.group !== group) {
       findings.warn(`"${other.name}" and "${name}" are on one server but in different folders; the server can be in one group only.`);

@@ -1646,7 +1646,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Server groups of the Hosts panel: server (host:port, FTP servers as ftp/host:port) to group name. Set it with 'Move to Group...'."
+          "description": "Server groups of the Hosts panel: server (host:port, FTP servers as ftp/host:port, servers behind a jump host or proxy as via=<route>/host:port) to group name. Set it with 'Move to Group...'."
         },
         "sshLite.hosts": {
           "type": "array",

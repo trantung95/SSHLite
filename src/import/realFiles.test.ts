@@ -111,7 +111,7 @@ describe('WinSCP', () => {
     expect(warnings).toEqual([
       expect.stringMatching(/^"Tunnel and proxy".*only the tunnel/),
       expect.stringMatching(/^"Jump host gate.example" is added/),
-      'Not imported: the start folder of "Web 1", "Public files".',
+      'Not imported: the start folder of "Production/Web 1", "Public files".',
       'Not imported: the shell of "More settings".',
     ]);
   });
@@ -170,7 +170,7 @@ describe('FileZilla', () => {
   it('imports the export of its File menu, which also holds settings and a site without name and host', () => {
     const { connections, leftOut, warnings } = find((findings) => addFilezillaSites(read('filezilla/FileZilla-export.xml'), findings));
     expect(Object.fromEntries(connections)).toEqual(same);
-    expect(leftOut).toEqual({ 'Implicit TLS': expect.stringContaining('implicit FTPS'), 'A site without a name': 'no host name' });
+    expect(leftOut).toEqual({ 'Implicit TLS': expect.stringContaining('implicit FTPS'), 'Production/R&D / Đà Nẵng/A site without a name': 'no host name' });
     expect(warnings).toEqual(expect.arrayContaining(notImported));
   });
 });

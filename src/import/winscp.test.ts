@@ -60,7 +60,7 @@ describe('WinSCP sessions', () => {
     expect(found.leftOut.map((l) => `${l.name}: ${l.reason}`)).toEqual([
       'dav: WebDAV, which SSH Lite does not support',
       'bucket: Amazon S3, which SSH Lite does not support',
-      '0001: a saved workspace, not a server',
+      'ws/0001: a saved workspace, not a server',
       'nohost: no host name',
       'ftp-proxy: FTP through a proxy or tunnel, which SSH Lite does not support',
       'socks4: uses a SOCKS4 proxy, which SSH Lite does not support',
@@ -78,6 +78,21 @@ describe('WinSCP sessions', () => {
       '"tunnel": it also has a proxy setting, which is not imported; only the tunnel is.',
     ]);
     expect(found.finish().connections.at(-1)).toEqual({ name: 'Jump host gate', host: 'gate', port: 2200, username: 'g', privateKeyPath: 'C:\\g.ppk' });
+  });
+
+  it('names the folder in messages, because two folders can hold the same name', () => {
+    const found = read([
+      session('A/web', 'HostName=h1', 'UserName=u', 'RemoteDirectory=/srv'),
+      session('B/web', 'HostName=h2', 'UserName=u'),
+      session('C/web', 'HostName=h1', 'UserName=u'),
+      session('D/web', 'HostName=h3', 'UserName=u', 'Tunnel=1', 'TunnelHostName=gate', 'TunnelUserName=g', 'TunnelPublicKeyFile=k.ppk'),
+    ].join('')).finish();
+    expect(found.leftOut).toEqual([{ name: 'C/web', reason: 'same server and user as "A/web"' }]);
+    expect(found.warnings).toEqual([
+      '"Jump host gate" is added to the list because "D/web" goes through it with a key file.',
+      'Not imported: the start folder of "A/web".',
+    ]);
+    expect(found.connections.map((c) => c.name)).toEqual(['web', 'web', 'web', 'Jump host gate']);
   });
 
   it('reads the registry, where values are escaped as in the file', () => {

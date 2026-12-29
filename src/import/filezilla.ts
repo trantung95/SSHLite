@@ -1,5 +1,5 @@
 /** FileZilla's sitemanager.xml, or a site list exported from it. */
-import { Findings } from './common';
+import { Findings, titleOf } from './common';
 
 interface Element {
   name: string;
@@ -105,29 +105,31 @@ function addSite(server: Element, folders: string[], findings: Findings): void {
   const field = (tag: string): string => decodeEntities(server.children.find((e) => e.name === tag)?.text ?? '').trim();
   const host = field('Host');
   const name = field('Name') || decodeEntities(server.text).trim() || host || 'A site without a name';
+  const group = folders.join('/') || undefined;
+  const title = titleOf({ name, group });
   const protocol = Number(field('Protocol') || 0);
   if (protocol === 3) {
-    return findings.leave(name, 'uses implicit FTPS, which SSH Lite does not support');
+    return findings.leave(title, 'uses implicit FTPS, which SSH Lite does not support');
   }
   if (![0, 1, 4, 6].includes(protocol)) {
-    return findings.leave(name, 'uses a protocol SSH Lite does not support');
+    return findings.leave(title, 'uses a protocol SSH Lite does not support');
   }
   const ftp = protocol !== 1;
   const anonymous = ftp && field('Logontype') === '0';
   if (protocol === 0) {
     findings.warn(
-      `"${name}": FileZilla used TLS only if the server offered it; SSH Lite will require TLS. If the server has none, set it to plain FTP.`
+      `"${title}": FileZilla used TLS only if the server offered it; SSH Lite will require TLS. If the server has none, set it to plain FTP.`
     );
   }
   for (const [tag, what] of NOT_IMPORTED) {
     if (server.children.some((e) => e.name === tag && (e.text.trim() || e.children.length))) {
-      findings.skip(name, what);
+      findings.skip(title, what);
     }
   }
   const port = field('Port');
   findings.add({
     name,
-    group: folders.join('/') || undefined,
+    group,
     host,
     port: port === '' ? undefined : Number(port),
     username: anonymous ? 'anonymous' : field('User'),

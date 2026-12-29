@@ -11,12 +11,12 @@ A versioned envelope produced by `ConnectionPortabilityService`:
 ```jsonc
 {
   "schema": "sshlite-connections",      // format marker (validated on import)
-  "version": 1,                          // bumped only on breaking format changes
+  "version": 1,                          // 2 when a connection has a route: version 1.0.12 would drop it, so it refuses the file
   "exportedAt": "2026-06-10T12:34:56Z",
   "extensionVersion": "0.10.0",
   "hosts": [                             // ALL panel hosts: saved + ~/.ssh/config, deduped
     { "name": "Prod", "host": "10.0.0.1", "port": 22, "username": "admin",
-      "privateKeyPath": "~/.ssh/id_rsa", "tabLabel": "PRD" }
+      "privateKeyPath": "~/.ssh/id_rsa", "tabLabel": "PRD", "group": "Work" }   // group: see server-groups.md
   ],
   "credentials": {                       // from sshLite.credentialIndex (non-secret)
     "10.0.0.1:22:admin": [
@@ -39,7 +39,7 @@ A versioned envelope produced by `ConnectionPortabilityService`:
 - **No conflict** (nothing in the file matches an existing connection) → the file is merged in directly, no UI.
 - **At least one conflict** → the **import review UI** opens immediately (a webview panel, `ConnectionImportPanel`).
 
-**Import review UI — two labelled columns with a divider.** The panel is a grid table split by a vertical divider line: the left column header is **"Current (this extension)"**, the right is **"From file: &lt;filename&gt;"** (for Drive pull the label is `&lt;driveFileName&gt; (Google Drive)`). One row per connection in the file. **Conflicting connections sort to the top, alphabetically**, then the new ones (alphabetical). Each side shows name, `user@host:port`, key path, and credential/pinned chips; changed fields on the importing side are highlighted (`.chg`). The radio sits at the **start of its own half** (so header + radio + content line up per side). For a **conflict**, a radio on each side lets the user choose the file version or the current version (default: **file**). For a **new** connection the left column reads "Not currently saved" and the right-side radio is **always selected and locked** (a lone radio that can't be unticked — rendered checked, not greyed-out). Toolbar: **Use all from file** / **Keep all current** + a live "N of M will be imported" counter; **Import selected** and **Cancel**. The chosen connection ids (file-side radios that are checked) are applied as a merge; a conflict where the user kept the current version is skipped. Used by both file import and Drive pull. The panel posts `{type:'import', selectedIds}` / `{type:'cancel'}` back; all HTML (names + the source label) is escaped, and logs go through the webview `{type:'log'}` bridge. The current-side data comes from `existingSides()` (HostService.getAllHosts + CredentialService.listCredentials).
+**Import review UI — two labelled columns with a divider.** The panel is a grid table split by a vertical divider line: the left column header is **"Current (this extension)"**, the right is **"From file: &lt;filename&gt;"** (for Drive pull the label is `&lt;driveFileName&gt; (Google Drive)`). One row per connection in the file. **Conflicting connections sort to the top, alphabetically**, then the new ones (alphabetical). Each side shows name, `user@host:port`, key path, and credential/pinned chips; changed fields on the importing side are highlighted (`.chg`). The radio sits at the **start of its own half** (so header + radio + content line up per side). For a **conflict**, a radio on each side lets the user choose the file version or the current version (default: **file**). For a **new** connection the left column reads "Not currently saved" and the right side has a **checkbox**, ticked, which can be unticked to leave the connection out. Toolbar: **Use all from file** / **Keep all current** + a live "N of M will be imported" counter; **Import selected** and **Cancel**. The chosen connection ids (file-side radios and boxes that are checked) are applied as a merge; a conflict where the user kept the current version is skipped. Used by both file import and Drive pull. The panel posts `{type:'import', selectedIds}` / `{type:'cancel'}` back; all HTML (names + the source label) is escaped, and logs go through the webview `{type:'log'}` bridge. The current-side data comes from `existingSides()` (HostService.getAllHosts + CredentialService.listCredentials).
 
 After applying, the Hosts tree refreshes. An imported password credential has **no** stored secret, so the first connect prompts for the password (existing `SSHConnection.buildAuthConfig` behavior; proven end-to-end in `docker-ssh-import.test.ts`).
 
@@ -66,12 +66,13 @@ For a Desktop client the "client secret" is not confidential (it ships in the ex
 
 ## Commands & UI
 
-Six commands, grouped under a single **Import / Export / Sync** submenu (`$(sync)`) on the Hosts toolbar (`navigation@4`), and all in the Command Palette:
+Seven commands, grouped under a single **Import / Export / Sync** submenu (`$(sync)`) on the Hosts toolbar (`navigation@4`), and all in the Command Palette:
 
 | Command | Action |
 |---------|--------|
 | `sshLite.exportConnections` | Export to a chosen JSON file |
 | `sshLite.importConnections` | Import from a JSON file (Merge / Replace) |
+| `sshLite.importFromProgram` | Import from PuTTY, WinSCP or FileZilla (`src/import/`, `src/commands/programImportCommands.ts`) |
 | `sshLite.connectGoogleDrive` | OAuth sign-in |
 | `sshLite.disconnectGoogleDrive` | Revoke + clear tokens |
 | `sshLite.syncPushToDrive` | Upload the export to Drive |
@@ -85,7 +86,7 @@ Six commands, grouped under a single **Import / Export / Sync** submenu (`$(sync
 | `src/services/GoogleDriveSyncService.ts` | OAuth token lifecycle + Drive REST (`signIn`/`signOut`/`isSignedIn`/`push`/`pull`) |
 | `src/sync/googleOAuth.ts` | PKCE helpers, auth-URL/token-body builders, loopback callback server |
 | `src/sync/googleClient.ts` | Shipped client constants + `isDriveConfigured()` |
-| `src/commands/connectionSyncCommands.ts` | The six command handlers + Merge/Replace UX + conflict-gated `pickConnectionsToImport()` |
+| `src/commands/connectionSyncCommands.ts` | The command handlers + Merge/Replace UX + conflict-gated `pickConnectionsToImport()` |
 | `src/webviews/ConnectionImportPanel.ts` | Import review webview: per-connection checkboxes, conflict badges, Select all/none, returns chosen ids |
 | `src/services/HostService.ts` | `getAllHostsForExport()` (saved + ssh-config, deduped, portable `~`), `getSavedHostsForExport()`, `importSavedHosts(hosts, mode)` |
 | `src/services/CredentialService.ts` | `exportMetadata()`, `importCredentialMetadata(hostId, creds, mode)` (never touches SecretStorage) |

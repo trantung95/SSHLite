@@ -144,10 +144,10 @@ export async function applyHostEdit(edit: IHostEdit): Promise<void> {
 }
 
 /**
- * Make the saved credential follow a key chosen in Edit Host, because connecting uses the
+ * Make the saved credential follow a key chosen in Edit Host or in an import, because connecting uses the
  * credential and not the host record. '' means no key: the next connect asks for a password.
  */
-async function useKey(hostId: string, privateKeyPath: string): Promise<void> {
+export async function useKey(hostId: string, privateKeyPath: string): Promise<void> {
   const credentialService = CredentialService.getInstance();
   const [current, ...others] = credentialService.listCredentials(hostId);
   if (!current) {

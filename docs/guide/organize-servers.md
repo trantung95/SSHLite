@@ -8,8 +8,8 @@ Filter the list, group it, and mark the servers where you must be careful.
 
 ## Steps
 
-1. Click **Filter Hosts** in the **Hosts** toolbar and type part of a name, address or user. Click **Clear Host Filter** to see everything again.
-2. Click **View Hosts as List** for one flat list, or **View Hosts as Tree (group by protocol)** for groups.
+1. Click **Filter Hosts** in the **Hosts** toolbar and type part of a name, address, user or group. Click **Clear Host Filter** to see everything again.
+2. Click **View Hosts as List** for one flat list, or **View Hosts as Tree (group by protocol)** to divide it into SSH and FTP. Your own [server groups](server-groups.md) stay in both.
 3. Right-click a server and choose **Set Tab Label**. Type a short label such as `PRD`. It is shown on the editor tabs of files from that server.
 
 ## Good to know

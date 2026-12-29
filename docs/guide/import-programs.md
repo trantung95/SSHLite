@@ -26,8 +26,8 @@ Take over the servers that you saved in another program, instead of typing them 
 - PuTTY key files (`.ppk`) of version 2 and 3 work as they are, with or without a passphrase. A version 3 key with a passphrase takes one to three seconds to open.
 - A jump host that has its own key file is added to your list as a server of its own.
 - The page says what was left out and why, for example Telnet sessions or FTPS on its own port, which SSH Lite does not support. It also names settings that are not taken over, such as port forwardings and start folders.
-- A server that you already have keeps your version and its group unless you choose the other one.
-- If a session runs a program to connect, the page shows the command. Import it only if you know it.
+- A server that you already have keeps your version and its group unless you choose the other one. If you choose it and it has a key file, SSH Lite logs in with that key from then on.
+- If a session runs a program to connect, the page shows the command. It is imported as it is, also with a password typed in it. Import it only if you know it.
 
 ## See also
 

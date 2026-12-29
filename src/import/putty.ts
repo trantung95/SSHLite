@@ -104,7 +104,8 @@ function proxyMethod(session: PuttySession): number {
   if (type === 2) {
     return num(session, 'ProxySOCKSVersion') === 4 ? 1 : 2;
   }
-  return type === 3 ? 4 : type;
+  // The old numbers of a Telnet proxy and a local command
+  return type === 3 ? 4 : type === 4 ? 5 : type;
 }
 
 /** The route of a session, from PuTTY's proxy settings (WinSCP uses the same ones). */

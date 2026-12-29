@@ -123,6 +123,8 @@ describe('PuTTY sessions', () => {
       expect(one(dword('ProxyType', 1), ...proxy).connections[0].proxyUrl).toContain('http://');
       expect(one(dword('ProxyType', 2), dword('ProxySOCKSVersion', 5), ...proxy).connections[0].proxyUrl).toContain('socks5://');
       expect(one(dword('ProxyType', 2), dword('ProxySOCKSVersion', 4), ...proxy).leftOut[0].reason).toContain('SOCKS4');
+      expect(one(dword('ProxyType', 3), ...proxy).leftOut[0].reason).toContain('Telnet');
+      expect(one(dword('ProxyType', 4), text('ProxyTelnetCommand', 'nc %host %port')).connections[0].proxyCommand).toBe('nc %h %p');
     });
 
     it('turns "SSH to proxy and use port forwarding" into a jump host', () => {
