@@ -100,7 +100,7 @@ Singleton service for SSH port forwarding with **persistent saved rules**.
 - `src/connection/socksServer.ts`: SOCKS5 without login, SOCKS4 and SOCKS4a, CONNECT only, 127.0.0.1 only. Names are looked up by the server.
 - `src/connection/tunnelPipe.ts`: both directions with back-pressure and half-close.
 - `src/utils/portForwardRules.ts`: identity (`ruleKey`, `activeForwardId`) and row text. A local forward and a reverse one can use the same port number, so a port alone is never a key. Ids of local forwards are unchanged.
-- Rules saved before 1.1 have no `direction` and are local.
+- Rules saved by versions up to 1.0.12 have no `direction` and are local.
 
 ### Forward Creation
 
