@@ -1,9 +1,10 @@
 /**
  * The SSH config file and the known hosts files, compared with the real `ssh` of the container
- * lab. Throw-away servers are named sshlite-roadmap-conn-* and use the ports 23160-23169.
+ * lab, and servers that stop answering without a word. Throw-away servers are named sshlite-roadmap-conn-* and use the ports 23160-23169.
  */
 import { clearSshFolder, sshFolder } from '../__mocks__/testHome';
 import { execFileSync } from 'child_process';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as net from 'net';
 import * as os from 'os';
@@ -257,4 +258,110 @@ describe('known hosts files of OpenSSH', () => {
       expect(memory.state.get('sshLite.knownHosts')).toBeUndefined();
     });
   });
+});
+
+describe('a server that dies without a word', () => {
+  const MB = 1 << 20;
+  const pieces = (bytes: number) => async function* () { for (let i = 0; i < bytes; i += MB) { yield Buffer.alloc(MB, 'n'); } };
+  const folder = `/tmp/sshlite-conn-${process.pid}`;
+  afterAll(() => {
+    clean(lab('inner-a'));
+  });
+  const clean = (container: string): string => inside(container, `rm -rf ${folder}`);
+
+  /** Text of the failure and the seconds from now until then. */
+  const failing = (work: Promise<unknown>): Promise<{ seconds: number; message: string }> => {
+    const start = Date.now();
+    return work.then(() => { throw new Error('it worked'); }, (e: Error) => ({ seconds: (Date.now() - start) / 1000, message: e.message }));
+  };
+
+  /** Its files are in `files`; pausing `container` makes every packet disappear, and no connection is closed. */
+  const servers: Array<[string, string, number, () => Promise<{ container: string; files: string; host: IHostConfig }>]> = [
+    ['the jump host', 'jump', 23161, async () => {
+      const container = await throwAway('jump', 'bastion-a', 23161);
+      run('network', 'connect', 'sshlite-roadmap_inner-a', container);
+      return { container, files: lab('inner-a'), host: labHost(22, { host: 'inner', proxyJump: '127.0.0.1:23161' }) };
+    }],
+    ['the server itself', 'direct', 23162, async () => {
+      const container = await throwAway('direct', 'debian', 23162);
+      return { container, files: container, host: labHost(23162) };
+    }],
+  ];
+
+  it.each(servers)('%s: an upload and a save fail after 60 seconds, the rest with the keepalive', async (_name, _id, _port, start) => {
+    const { container, files, host } = await start();
+    const c = await login(host);
+    await c.exec(`mkdir -p ${folder} && cd ${folder} && echo old > up && echo old > save && head -c 300000000 /dev/zero > big`);
+    await c.listFiles(folder);
+    const work = [
+      c.uploadFile(`${folder}/up`, pieces(800 * MB), { overwrite: true }),
+      c.writeFile(`${folder}/save`, Buffer.alloc(400 * MB, 'n')),
+      c.readFile(`${folder}/big`),
+      c.exec('sleep 300'),
+    ].map(failing);
+    await new Promise((r) => setTimeout(r, 700));
+    run('pause', container);
+    try {
+      const [upload, save] = await Promise.all(work.slice(0, 2));
+      expect(upload.message).toMatch(/^The server did not answer for 60 seconds\. An unfinished file may be left on the server: \S+$/);
+      expect(save.message).toBe(`Failed to write file: The server did not answer for 60 seconds. "${folder}/save" on the server may be incomplete: save it again`);
+      for (const { seconds } of [upload, save]) {
+        expect(seconds).toBeGreaterThan(58);
+        expect(seconds).toBeLessThan(66);
+      }
+      // It comes back before the connection is given up: the unfinished file goes, the old one was never touched
+      run('unpause', container);
+      await new Promise((r) => setTimeout(r, 5000));
+      expect(inside(files, `cd ${folder}; ls -A; cat up`).split('\n')).toEqual(['big', 'save', 'up', 'old']);
+      await c.disconnect();
+      await Promise.all(work);
+    } finally {
+      try { run('unpause', container); } catch { /* it runs already */ }
+      clean(files);
+    }
+  }, 180000);
+
+  it('with a shorter keepalive everything ends after about four of its intervals, with a clear text', async () => {
+    const { container, host } = await servers[0][3]();
+    setMockConfig('sshLite.keepaliveInterval', 5000);
+    const c = await login(host);
+    await c.exec(`mkdir -p ${folder} && head -c 300000000 /dev/zero > ${folder}/big`);
+    await c.listFiles(folder);
+    const work = [
+      c.uploadFile(`${folder}/up`, pieces(800 * MB), { overwrite: true }), c.writeFile(`${folder}/save`, Buffer.alloc(400 * MB)),
+      c.readFile(`${folder}/big`), c.exec('sleep 300'),
+    ].map(failing);
+    await new Promise((r) => setTimeout(r, 700));
+    run('pause', container);
+    const results = await Promise.all([...work, failing(c.listFiles(folder)), failing(c.mkdir(`${folder}/new`))]);
+    for (const { seconds, message } of results) {
+      expect(message).toMatch(/connection to the server was lost|Connection lost to/i);
+      expect(seconds).toBeGreaterThan(14);
+      expect(seconds).toBeLessThan(26);
+    }
+  });
+
+  it('is told from a slow line: a save that takes more than a minute is finished', async () => {
+    const rate = 64 * 1024;
+    const line = net.createServer((near) => {
+      const far = net.connect(LAB.debian, '127.0.0.1');
+      for (const [from, to] of [[near, far], [far, near]]) {
+        from.on('data', (data) => { from.pause(); setTimeout(() => { to.write(data); from.resume(); }, data.length / rate * 1000); });
+        from.on('error', () => undefined).on('close', () => to.destroy());
+      }
+    });
+    await new Promise<void>((r) => line.listen(23163, '127.0.0.1', () => r()));
+    try {
+      const c = await login(labHost(23163));
+      const content = Buffer.alloc(4.5 * MB, 'slow ');
+      const start = Date.now();
+      await c.exec(`mkdir -p ${folder}`);
+      await Promise.all([c.writeFile(`${folder}/slow`, content), c.uploadFile(`${folder}/other`, pieces(MB), { overwrite: false })]);
+      expect(Date.now() - start).toBeGreaterThan(62000);
+      expect(inside(lab('debian'), `sha256sum < ${folder}/slow`)).toContain(createHash('sha256').update(content).digest('hex'));
+    } finally {
+      clean(lab('debian'));
+      line.close();
+    }
+  }, 180000);
 });

@@ -318,7 +318,8 @@ export class ConnectionError extends SSHError {
 
 export class SFTPError extends SSHError {
   constructor(message: string, cause?: Error) {
-    super(message, 'SFTP_ERROR', cause);
+    // What ssh2 says about the requests under way when the connection ends
+    super(message.replace('No response from server', 'The connection to the server was lost'), 'SFTP_ERROR', cause);
     this.name = 'SFTPError';
   }
 }

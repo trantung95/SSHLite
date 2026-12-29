@@ -372,12 +372,16 @@ describe('SSHConnection - Actual Class', () => {
 
   describe('writeFile (actual method with mocked SFTP)', () => {
     let mockSftp: any;
+    let written: Buffer | undefined;
 
     beforeEach(() => {
       jest.useFakeTimers();
-      mockSftp = {
-        writeFile: jest.fn(),
-      };
+      written = undefined;
+      mockSftp = Object.assign(new EventEmitter(), {
+        open: jest.fn((_path: string, _flags: string, _mode: number, cb: any) => cb(undefined, Buffer.from('h'))),
+        write: jest.fn((_h: Buffer, data: Buffer, _off: number, _length: number, _at: number, cb: any) => { written = data; cb(); }),
+        close: jest.fn((_h: Buffer, cb: any) => cb()),
+      });
       // Inject mocked SFTP into the connection
       (connection as any)._sftp = mockSftp;
       (connection as any).state = ConnectionState.Connected;
@@ -389,46 +393,28 @@ describe('SSHConnection - Actual Class', () => {
     });
 
     it('should resolve when SFTP write succeeds', async () => {
-      mockSftp.writeFile.mockImplementation(
-        (_path: string, _content: Buffer, cb: (err?: Error) => void) => cb()
-      );
-
       const promise = connection.writeFile('/test.ts', Buffer.from('data'));
       await expect(promise).resolves.toBeUndefined();
     });
 
     it('should reject when SFTP write fails', async () => {
-      mockSftp.writeFile.mockImplementation(
-        (_path: string, _content: Buffer, cb: (err?: Error) => void) => cb(new Error('Permission denied'))
-      );
+      mockSftp.open.mockImplementation((...args: any[]) => args[3](new Error('Permission denied')));
 
       await expect(
         connection.writeFile('/test.ts', Buffer.from('data'))
-      ).rejects.toThrow('Permission denied');
+      ).rejects.toThrow('Failed to write file: Permission denied');
     });
 
     it('should reject with timeout when write takes too long', async () => {
-      mockSftp.writeFile.mockImplementation(
-        (_path: string, _content: Buffer, _cb: (err?: Error) => void) => {
-          // Never calls callback
-        }
-      );
+      mockSftp.write.mockImplementation(() => undefined); // Never calls callback
 
       const promise = connection.writeFile('/test.ts', Buffer.from('data'));
-      // Flush microtask queue so getSFTP() await resolves and setTimeout is registered
-      await Promise.resolve();
-      jest.advanceTimersByTime(60_001);
-      await expect(promise).rejects.toThrow('timed out');
+      const failed = expect(promise).rejects.toThrow('Failed to write file: The server did not answer for 60 seconds');
+      await jest.advanceTimersByTimeAsync(60_001);
+      await failed;
     });
 
     it('should not double-settle when timeout fires after callback', async () => {
-      mockSftp.writeFile.mockImplementation(
-        (_path: string, _content: Buffer, cb: (err?: Error) => void) => {
-          // Succeed immediately
-          cb();
-        }
-      );
-
       const result = await connection.writeFile('/test.ts', Buffer.from('data'));
       expect(result).toBeUndefined();
 
@@ -437,18 +423,12 @@ describe('SSHConnection - Actual Class', () => {
     });
 
     it('should pass correct path and content to SFTP', async () => {
-      mockSftp.writeFile.mockImplementation(
-        (_path: string, _content: Buffer, cb: (err?: Error) => void) => cb()
-      );
-
       const content = Buffer.from('hello world');
       await connection.writeFile('/home/user/file.ts', content);
 
-      expect(mockSftp.writeFile).toHaveBeenCalledWith(
-        '/home/user/file.ts',
-        content,
-        expect.any(Function)
-      );
+      expect(mockSftp.open).toHaveBeenCalledWith('/home/user/file.ts', 'w', 0o666, expect.any(Function));
+      expect(written).toEqual(content);
+      expect(mockSftp.close).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -461,8 +441,15 @@ describe('SSHConnection - Actual Class', () => {
       }
       return fn;
     };
+    const opens = (...errors: Array<string | undefined>) => {
+      const fn = jest.fn();
+      for (const message of errors) {
+        fn.mockImplementationOnce((...args: any[]) => args[3](message ? new Error(message) : undefined, Buffer.from('h')));
+      }
+      return fn;
+    };
     beforeEach(() => {
-      sftp = {};
+      sftp = new EventEmitter();
       Object.assign(connection as any, { _sftp: sftp, state: ConnectionState.Connected, _client: {}, _isWindowsServer: true });
     });
 
@@ -515,28 +502,34 @@ describe('SSHConnection - Actual Class', () => {
       await expect(connection.mkdir('/C:/NUL')).rejects.toThrow('Windows reserves the name NUL');
       await expect(connection.rename('/C:/a', '/C:/b.')).rejects.toThrow('end with a dot');
       (connection as any)._isWindowsServer = false;
-      sftp.writeFile = answer(undefined);
+      sftp.open = opens(undefined);
+      sftp.write = sftp.close = answer(undefined, undefined);
       await expect(connection.writeFile('/tmp/a:b', Buffer.from('x'))).resolves.toBeUndefined();
     });
 
     it('writes a hidden file in place and cuts off the rest of the old text', async () => {
-      sftp.writeFile = answer('Permission denied', undefined);
-      sftp.setstat = answer(undefined);
+      sftp.open = opens('Permission denied', undefined);
+      sftp.write = answer(undefined);
+      sftp.fsetstat = answer(undefined);
+      sftp.close = answer(undefined);
       await connection.writeFile('/C:/h.txt', Buffer.from('new'));
-      expect(sftp.writeFile.mock.calls[1][2]).toEqual({ flag: 'r+' });
-      expect(sftp.setstat.mock.calls[0].slice(0, 2)).toEqual(['/C:/h.txt', { size: 3 }]);
+      expect(sftp.open.mock.calls.map((c: any[]) => c.slice(0, 2))).toEqual([['/C:/h.txt', 'w'], ['/C:/h.txt', 'r+']]);
+      expect(sftp.write.mock.calls[0][1]).toEqual(Buffer.from('new'));
+      expect(sftp.fsetstat.mock.calls[0][1]).toEqual({ size: 3 });
     });
 
     it('reports the first error when that is refused too, or when the rest cannot be cut off', async () => {
-      sftp.writeFile = answer('Permission denied', 'No such file');
+      sftp.open = opens('Permission denied', 'No such file');
       await expect(connection.writeFile('/C:/h.txt', Buffer.from('new'))).rejects.toThrow('Permission denied');
-      sftp.writeFile = answer('Permission denied', undefined);
-      sftp.setstat = answer('Failure');
+      sftp.open = opens('Permission denied', undefined);
+      sftp.write = answer(undefined);
+      sftp.close = answer(undefined);
+      sftp.fsetstat = answer('Failure');
       await expect(connection.writeFile('/C:/h.txt', Buffer.from('new'))).rejects.toThrow('Failure');
       (connection as any)._isWindowsServer = false;
-      sftp.writeFile = answer('Permission denied');
+      sftp.open = opens('Permission denied');
       await expect(connection.writeFile('/h.txt', Buffer.from('new'))).rejects.toThrow('Permission denied');
-      expect(sftp.writeFile).toHaveBeenCalledTimes(1);
+      expect(sftp.open).toHaveBeenCalledTimes(1);
     });
   });
 

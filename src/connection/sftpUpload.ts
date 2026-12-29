@@ -1,7 +1,7 @@
 /**
- * Puts one file on a server over SFTP. The content goes to a temporary file next to the real one
+ * sftpUpload() puts one file on a server over SFTP. The content goes to a temporary file next to the real one
  * and gets the real name when it is complete, so a cancelled or failed upload leaves nothing under
- * that name and an existing file is replaced in one step or not at all.
+ * that name and an existing file is replaced in one step or not at all. sftpSave() writes a file itself.
  */
 import * as crypto from 'crypto';
 import * as path from 'path';
@@ -44,14 +44,24 @@ const SFTP_NO_SUCH_FILE = 2;
 const SFTP_PERMISSION_DENIED = 3;
 const SFTP_FAILURE = 4;
 
-/** What to tell the requests under way when an SFTP session closes: ssh2 leaves later ones without an answer. */
-const sessions = new WeakMap<SFTPWrapper, { closed: boolean; waiting: Set<(error: Error) => void> }>();
-const lost = (): Error => new SFTPError('The connection to the server was lost');
+/** Nothing more comes from this server: it makes no sense to wait for it to clean up. */
+class NoAnswerError extends SFTPError {}
+const lost = (): Error => new NoAnswerError('The connection to the server was lost');
+const isGone = (error: unknown): boolean => error instanceof NoAnswerError || (error as SFTPError).cause instanceof NoAnswerError;
 
-function sessionOf(sftp: SFTPWrapper): { closed: boolean; waiting: Set<(error: Error) => void> } {
+interface Session {
+  closed: boolean;
+  /** When the server last answered anything. */
+  answered: number;
+  /** What to tell the requests under way when the session closes: ssh2 leaves later ones without an answer. */
+  waiting: Set<(error: Error) => void>;
+}
+const sessions = new WeakMap<SFTPWrapper, Session>();
+
+function sessionOf(sftp: SFTPWrapper): Session {
   let session = sessions.get(sftp);
   if (!session) {
-    const created = { closed: false, waiting: new Set<(error: Error) => void>() };
+    const created: Session = { closed: false, answered: 0, waiting: new Set() };
     session = created;
     sessions.set(sftp, created);
     sftp.once('close', () => {
@@ -62,7 +72,10 @@ function sessionOf(sftp: SFTPWrapper): { closed: boolean; waiting: Set<(error: E
   return session;
 }
 
-/** One SFTP request as a promise; a server that stops answering does not hold the upload forever. */
+/**
+ * One SFTP request as a promise; a server that stops answering does not hold the upload forever. On a slow
+ * line a request may take longer, as long as the server answers the ones before it (of other files too).
+ */
 function request<T = void>(
   sftp: SFTPWrapper,
   run: (callback: (error?: Error | null, value?: T) => void) => unknown
@@ -70,16 +83,30 @@ function request<T = void>(
   const session = sessionOf(sftp);
   if (session.closed) { return Promise.reject(lost()); }
   return new Promise<T>((resolve, reject) => {
+    const started = Date.now();
+    let timer: NodeJS.Timeout;
     const settle = (action: () => void): void => {
       clearTimeout(timer);
       session.waiting.delete(fail);
       action();
     };
     const fail = (error: Error): void => settle(() => reject(error));
-    const timer = setTimeout(() => fail(new SFTPError('The server did not answer for 60 seconds')), STALLED_MS);
+    const wait = (ms: number): void => {
+      timer = setTimeout(() => {
+        const left = Math.max(started, session.answered) + STALLED_MS - Date.now();
+        if (left > 0) { return wait(left); }
+        fail(new NoAnswerError('The server did not answer for 60 seconds'));
+      }, ms);
+    };
+    wait(STALLED_MS);
     session.waiting.add(fail);
     try {
-      run((error, value) => (error ? fail(error) : settle(() => resolve(value as T))));
+      run((error, value) => {
+        // How ssh2 ends the requests under way when the session closes
+        if (error?.message === 'No response from server') { return fail(lost()); }
+        session.answered = Date.now();
+        if (error) { fail(error); } else { settle(() => resolve(value as T)); }
+      });
     } catch (error) {
       fail(error as Error);
     }
@@ -116,23 +143,59 @@ async function send(sftp: SFTPWrapper, handle: Buffer, source: UploadSource, opt
 const incomplete = (error: unknown, target: string): SFTPError =>
   new SFTPError(`${(error as Error).message}. "${target}" on the server may be incomplete: upload it again`, error as Error);
 
+/** Close or delete after a failure. Only asked for, not waited for, when the server does not answer any more. */
+async function cleanUp(error: unknown, action: Promise<unknown>): Promise<void> {
+  if (isGone(error)) {
+    action.catch(() => undefined);
+  } else {
+    await action;
+  }
+}
+
 /**
  * Write over the file itself, for a file of another owner or in a folder that takes no new files.
  * Stopping halfway would leave half a file, so this one is always finished.
  */
 async function writeInPlace(sftp: SFTPWrapper, target: string, source: UploadSource, options: UploadOptions): Promise<void> {
   const handle = await request<Buffer>(sftp, (done) => sftp.open(target, 'r+', done));
-  let written = false;
+  const close = (): Promise<void> => request(sftp, (done) => sftp.close(handle, done));
   try {
     const size = await send(sftp, handle, source, { ...options, isCancelled: undefined });
     await request(sftp, (done) => sftp.fsetstat(handle, { size }, done));
-    written = true;
   } catch (error) {
+    await cleanUp(error, close()).catch(() => undefined);
     throw incomplete(error, target);
-  } finally {
-    await request(sftp, (done) => sftp.close(handle, done)).catch((error) => {
-      if (written) { throw error; }
-    });
+  }
+  await close();
+}
+
+/**
+ * Save a file by writing over it, so that it stays the same file for links, for its access list and for a
+ * container that has it mounted. The price: a save that is cut leaves half a file, which the error says.
+ */
+export async function sftpSave(sftp: SFTPWrapper, remotePath: string, content: Buffer, windows = false): Promise<void> {
+  const write = async (flags: 'w' | 'r+'): Promise<void> => {
+    const handle = await request<Buffer>(sftp, (done) => sftp.open(remotePath, flags, 0o666, done));
+    const close = (): Promise<void> => request(sftp, (done) => sftp.close(handle, done));
+    let closing = false;
+    try {
+      await send(sftp, handle, async function* () { yield content; }, { overwrite: true });
+      if (flags === 'r+') { // the rest of a longer old version
+        await request(sftp, (done) => sftp.fsetstat(handle, { size: content.length }, done));
+      }
+      closing = true;
+      await close();
+    } catch (error) {
+      if (!closing) { await cleanUp(error, close()).catch(() => undefined); }
+      throw new SFTPError(`${(error as Error).message}. "${remotePath}" on the server may be incomplete: save it again`, error as Error);
+    }
+  };
+  try {
+    await write('w');
+  } catch (error) {
+    if (!windows || !/permission denied/i.test((error as Error).message)) { throw error; }
+    // Windows refuses to create a file over a hidden or system file, but lets it be written in place
+    await write('r+').catch((inPlace) => { throw inPlace.cause ? inPlace : error; });
   }
 }
 
@@ -142,6 +205,7 @@ async function replace(sftp: SFTPWrapper, temp: string, target: string, options:
     await request(sftp, (done) => sftp.ext_openssh_rename(temp, target, done));
     return;
   } catch (error) {
+    if (isGone(error)) { throw error; }
     infoLog('sftp-upload', 'replace-in-two-steps', { target, error: (error as Error).message });
   }
   // Not an OpenSSH server: the old file keeps another name until the new one is in place
@@ -150,10 +214,9 @@ async function replace(sftp: SFTPWrapper, temp: string, target: string, options:
   try {
     await request(sftp, (done) => sftp.rename(temp, target, done));
   } catch (error) {
-    await request(sftp, (done) => sftp.rename(old, target, done)).catch(() => {
-      throw new SFTPError(`${(error as Error).message}. The old file is now named "${old}"`, error as Error);
-    });
-    throw error;
+    const renamed = (verb: string): Error => new SFTPError(`${(error as Error).message}. The old file ${verb} "${old}"`, error as Error);
+    await cleanUp(error, request(sftp, (done) => sftp.rename(old, target, done))).catch(() => { throw renamed('is now named'); });
+    throw isGone(error) ? renamed('may now be named') : error;
   }
   await request(sftp, (done) => sftp.unlink(old, done)).catch((error) => {
     infoLog('sftp-upload', 'old-file-left', { old, error: (error as Error).message });
@@ -196,12 +259,25 @@ export async function sftpUpload(
     await request(sftp, (done) => sftp.unlink(temp, done));
   };
 
-  try {
-    const keep = old && !windows ? old : undefined;
-    if (keep && !await takeOver(sftp, open, keep)) {
-      await removeTemp();
-      return await writeInPlace(sftp, target, source, options);
+  const failed = async (error: unknown): Promise<never> => {
+    // "No such file": it has the name of the real one already
+    const left = await cleanUp(error, removeTemp()).then(() => isGone(error), (e) => !failedWith(e, SFTP_NO_SUCH_FILE));
+    if (left) {
+      infoLog('sftp-upload', 'temp-left-behind', { temp, error: (error as Error).message });
+      throw new SFTPError(`${(error as Error).message}. An unfinished file may be left on the server: ${temp}`, error as Error);
     }
+    throw error;
+  };
+
+  const keep = old && !windows ? old : undefined;
+  if (keep) {
+    const mine = await takeOver(sftp, open, keep).catch((error) => failed(error));
+    if (!mine) {
+      await removeTemp().catch((error) => failed(error));
+      return writeInPlace(sftp, target, source, options);
+    }
+  }
+  try {
     await send(sftp, open, source, options);
     if (keep) {
       await request(sftp, (done) => sftp.fchmod(open, keep.mode & 0o7777, done)); // writing clears set user / set group
@@ -212,18 +288,13 @@ export async function sftpUpload(
       await replace(sftp, temp, target, options);
     } else {
       await request(sftp, (done) => sftp.rename(temp, target, done)).catch(async (error) => {
+        if (isGone(error)) { throw error; }
         const taken = await request<Stats>(sftp, (done) => sftp.lstat(target, done)).then(() => true, () => false);
         throw taken ? new SFTPError(NAME_TAKEN) : error;
       });
     }
   } catch (error) {
-    // "No such file" when it was removed before writing in place
-    const left = await removeTemp().then(() => false, (e) => !failedWith(e, SFTP_NO_SUCH_FILE));
-    if (left) {
-      infoLog('sftp-upload', 'temp-left-behind', { temp, error: (error as Error).message });
-      throw new SFTPError(`${(error as Error).message}. An unfinished file may be left on the server: ${temp}`, error as Error);
-    }
-    throw error;
+    await failed(error);
   }
 }
 
@@ -237,6 +308,7 @@ async function takeOver(sftp: SFTPWrapper, handle: Buffer, old: Stats): Promise<
     await request(sftp, (done) => sftp.fchmod(handle, old.mode & 0o777, done));
     return true;
   } catch (error) {
+    if (isGone(error)) { throw error; }
     infoLog('sftp-upload', 'not-the-owner', { error: (error as Error).message });
     return false;
   }
