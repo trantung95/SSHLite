@@ -81,8 +81,10 @@ function resolveOne(text: string, before: string, target: IHostConfig): IHostCon
     port: typed.port ?? known.port,
   };
   own.id = buildHostId(own);
-  // Typed as an address: the host in the list with that address brings its key
-  const listed = service.getAllHosts().find((h) => h.id === own.id && getConnectionType(h) === 'ssh');
+  // Typed as an address: the host in the list with that address, reached the same way or directly, brings its key
+  const ids = [...(before ? [buildHostId({ ...own, proxyJump: before })] : []), own.id];
+  const all = service.getAllHosts().filter((h) => getConnectionType(h) === 'ssh');
+  const listed = ids.map((id) => all.find((h) => h.id === id)).find(Boolean);
   const host: IHostConfig = {
     ...own,
     ...(listed && !own.privateKeyPath ? { privateKeyPath: listed.privateKeyPath, privateKeyPaths: listed.privateKeyPaths } : {}),

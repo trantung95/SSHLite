@@ -11,7 +11,8 @@ Not published yet. The version number is set at the release.
 - **`~/.ssh/config`**: hosts in `Include` files are listed, every `IdentityFile` line is tried, and `%h` and the other tokens in `HostName` and `IdentityFile` are filled in.
 - **`~/.ssh/known_hosts`** is read, so a server that you trust already is not asked about again. The system-wide file, `UserKnownHostsFile` and `GlobalKnownHostsFile` count too. The files are never changed. A config file that an opened folder chooses cannot say which keys are trusted.
 - **Server groups**: move servers into groups, run a command or search on a whole group.
-- **Import from PuTTY, WinSCP and FileZilla**. Passwords are not imported.
+- **Import from PuTTY, WinSCP and FileZilla**. Passwords are not imported. Settings that are not taken over are named.
+- **PuTTY key files** (`.ppk`) of version 2 and 3 can be used to log in, with or without a passphrase: RSA, DSA, ECDSA and Ed25519.
 - An exported list that contains a jump host or proxy cannot be read by 1.0.12 and older; they say that the file needs a newer version.
 - A server from `~/.ssh/config` that has a jump host or proxy command asks for its password once more, and its pinned folders and forward rules must be made again.
 

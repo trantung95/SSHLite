@@ -10,8 +10,8 @@ import { decodeText, Findings, MAX_IMPORT_BYTES } from '../import/common';
 import { addFilezillaSites } from '../import/filezilla';
 import { checkKeys } from '../import/keys';
 import { addPuttySessions, parseUnixSession, PuttySession, puttySessionsFromRegistry } from '../import/putty';
-import { parseRegFile } from '../import/regFile';
-import { PUTTY_KEY, queryRegistry, WINSCP_KEY } from '../import/registry';
+import { isRegFile, parseRegFile } from '../import/regFile';
+import { PUTTY_KEY, queryRegistry, windowsCodePage, WINSCP_KEY } from '../import/registry';
 import { addWinscpSessions, winscpSessionsFromIni, winscpSessionsFromRegistry } from '../import/winscp';
 import { ConnectionPortabilityService } from '../services/ConnectionPortabilityService';
 import { groupKey } from '../services/hostGroups';
@@ -43,20 +43,24 @@ interface Source {
   read(findings: Findings): Promise<void>;
 }
 
+/** What a file from this kind of computer is written in, when it does not say so itself. */
+const codePageOf = async (places: ProgramPlaces): Promise<string | undefined> =>
+  places.platform === 'win32' ? windowsCodePage(places.registry) : undefined;
+
 interface Program {
   label: 'PuTTY' | 'WinSCP' | 'FileZilla';
   description: string;
   find(places: ProgramPlaces): Promise<Source[]>;
   filters: Record<string, string[]>;
   many?: boolean;
-  readFile(uri: vscode.Uri, findings: Findings): Promise<void>;
+  readFile(uri: vscode.Uri, findings: Findings, codePage?: string): Promise<void>;
 }
 
-async function readText(uri: vscode.Uri): Promise<string> {
+async function readText(uri: vscode.Uri, codePage?: string): Promise<string> {
   if ((await vscode.workspace.fs.stat(uri)).size > MAX_IMPORT_BYTES) {
     throw new Error('This file is too large to be a list of connections (more than 20 MB).');
   }
-  return decodeText(await vscode.workspace.fs.readFile(uri));
+  return decodeText(await vscode.workspace.fs.readFile(uri), codePage);
 }
 
 async function existing(files: string[]): Promise<string[]> {
@@ -76,7 +80,8 @@ async function registrySource(
     return [];
   }
   try {
-    const found = sessions((await places.registry(key)) ?? []).filter((s) => s.name !== 'Default Settings');
+    const keys = (await places.registry(key)) ?? [];
+    const found = keys.length ? sessions(keys, await codePageOf(places)).filter((s) => s.name !== 'Default Settings') : [];
     return found.length
       ? [{ label, description: `${found.length} saved`, read: async (findings) => add(found, findings) }]
       : [];
@@ -115,11 +120,11 @@ const PROGRAMS: Program[] = [
           }]
         : [];
     },
-    async readFile(uri, findings) {
-      const content = await readText(uri);
+    async readFile(uri, findings, codePage) {
+      const content = await readText(uri, codePage);
       let sessions: PuttySession[] = [];
-      if (/^(Windows Registry Editor|REGEDIT4)/.test(content)) {
-        sessions = puttySessionsFromRegistry(parseRegFile(content));
+      if (isRegFile(content)) {
+        sessions = puttySessionsFromRegistry(parseRegFile(content), codePage);
       } else if (/^HostName=/m.test(content)) {
         sessions = [parseUnixSession(path.basename(uri.fsPath), content)];
       }
@@ -131,8 +136,8 @@ const PROGRAMS: Program[] = [
   },
   {
     label: 'WinSCP',
-    description: 'saved sites, or WinSCP.ini',
-    filters: { 'WinSCP settings': ['ini'], 'All files': ['*'] },
+    description: 'saved sites, WinSCP.ini, or a .reg export',
+    filters: { 'WinSCP settings': ['ini', 'reg'], 'All files': ['*'] },
     async find(places) {
       const registry = await registrySource(places, WINSCP_KEY, 'WinSCP sites of this computer', winscpSessionsFromRegistry, addWinscpSessions);
       const files = await existing([path.join(places.appData, 'WinSCP.ini')]);
@@ -141,12 +146,19 @@ const PROGRAMS: Program[] = [
         ...files.map((file) => ({
           label: path.basename(file),
           description: file,
-          read: (findings: Findings) => this.readFile(vscode.Uri.file(file), findings),
+          read: async (findings: Findings) => this.readFile(vscode.Uri.file(file), findings, await codePageOf(places)),
         })),
       ];
     },
-    async readFile(uri, findings) {
-      addWinscpSessions(winscpSessionsFromIni(await readText(uri)), findings);
+    async readFile(uri, findings, codePage) {
+      const content = await readText(uri, codePage);
+      const sessions = isRegFile(content)
+        ? winscpSessionsFromRegistry(parseRegFile(content), codePage)
+        : winscpSessionsFromIni(content, codePage);
+      if (sessions.length === 0) {
+        throw new Error('This file holds no WinSCP sites.');
+      }
+      addWinscpSessions(sessions, findings);
     },
   },
   {
@@ -201,8 +213,9 @@ async function collect(program: Program, places: ProgramPlaces): Promise<{ sourc
   if (!files?.length) {
     return undefined;
   }
+  const codePage = await codePageOf(places);
   for (const file of files) {
-    await program.readFile(file, findings);
+    await program.readFile(file, findings, codePage);
   }
   return { source: files.length === 1 ? path.basename(files[0].fsPath) : `${files.length} files`, findings };
 }

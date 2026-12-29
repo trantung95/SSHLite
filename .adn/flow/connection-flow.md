@@ -139,8 +139,9 @@ a fallback in case the key/agent is rejected.
 
 **Passphrase prompt is shown ONLY when the key is actually encrypted.** Every
 key-credential setup flow decides this via `isPrivateKeyEncrypted()`
-(`src/connection/keyEncryption.ts`), which delegates to ssh2's own
-`utils.parseKey` — the exact parser the live connection uses. The three sites:
+(`src/connection/keyEncryption.ts`), which delegates to
+`parsePrivateKey()` — the parser the live connection uses: ssh2's own `utils.parseKey`, and
+`puttyKey.ts` for PuTTY keys (`.ppk`). The three sites:
 the legacy `buildAuthConfig` path (`sshLite.connect`), the `connectWithCredential`
 first-connect setup, and `promptPrivateKeyAuth` (the "add user with key"
 command). `connectToPinnedFolder` and auto-reconnect reuse an existing saved

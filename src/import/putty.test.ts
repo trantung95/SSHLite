@@ -136,7 +136,29 @@ describe('PuTTY sessions', () => {
         session(dword('ProxyMethod', 6), text('ProxyHost', 'the gate'), dword('ProxyPort', 22)),
       ]));
       expect(found.connections[1].proxyJump).toBe('g@gate.example:2201');
-      expect(found.warnings.join(' ')).toContain('key file of the jump host');
+      // The gate is in the list with its key: nothing to say
+      expect(found.finish().connections.map((c) => c.name)).toEqual(['the gate', 's']);
+      expect(found.warnings).toEqual([]);
+    });
+
+    it('adds the jump host with its key when the list has no entry for that user', () => {
+      const found = read(reg([
+        ['gate', [text('HostName', 'gate.example'), text('UserName', 'g'), text('PublicKeyFile', 'C:\\g.ppk')]],
+        session(dword('ProxyMethod', 6), text('ProxyHost', 'gate'), text('ProxyUsername', 'other')),
+      ])).finish();
+      expect(found.connections.slice(1)).toEqual([
+        { name: 's', host: 'inner', port: 22, username: 'u', proxyJump: 'other@gate.example' },
+        { name: 'Jump host gate.example', host: 'gate.example', port: 22, username: 'other', privateKeyPath: 'C:\\g.ppk' },
+      ]);
+      expect(found.warnings).toEqual(['"Jump host gate.example" is added to the list because "s" goes through it with a key file.']);
+    });
+
+    it('follows a jump host that has a jump host itself, but not in a circle', () => {
+      const via = (name: string, gate: string): [string, string[]] =>
+        [name, [text('HostName', `${name}.example`), text('UserName', name), dword('ProxyMethod', 6), text('ProxyHost', gate)]];
+      const found = read(reg([via('c', 'b'), via('b', 'a'), ['a', [text('HostName', 'a.example'), text('UserName', 'a')]], via('x', 'y'), via('y', 'x')]));
+      expect(found.connections.map((c) => [c.name, c.proxyJump])).toEqual([['c', 'a@a.example,b@b.example'], ['b', 'a@a.example'], ['a', undefined]]);
+      expect(found.leftOut).toEqual(['x', 'y'].map((name) => ({ name, reason: 'its jump hosts lead back to each other' })));
     });
 
     it('turns a local proxy command into a proxy command with %h %p %r', () => {

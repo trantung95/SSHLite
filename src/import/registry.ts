@@ -6,6 +6,18 @@ import { RegKey, SESSION_VALUES } from './regFile';
 export const PUTTY_KEY = 'HKCU\\Software\\SimonTatham\\PuTTY\\Sessions';
 export const WINSCP_KEY = 'HKCU\\Software\\Martin Prikryl\\WinSCP 2\\Sessions';
 
+const CODE_PAGE_KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage';
+
+/** Windows code pages by the names TextDecoder knows; the others are windows-NNNN. */
+const CODE_PAGES = new Map([[932, 'shift_jis'], [936, 'gb18030'], [949, 'euc-kr'], [950, 'big5'], [65001, 'utf-8']]);
+
+/** The code page PuTTY writes its session names in, or undefined when it is not known. */
+export async function windowsCodePage(registry: typeof queryRegistry): Promise<string | undefined> {
+  const keys = (await registry(CODE_PAGE_KEY).catch(() => undefined)) ?? [];
+  const number = Number(keys.map((key) => key.values.get('ACP')).find((value) => value !== undefined));
+  return CODE_PAGES.get(number) ?? (number === 874 || (number >= 1250 && number <= 1258) ? `windows-${number}` : undefined);
+}
+
 export function parseRegQuery(output: string): RegKey[] {
   const keys: RegKey[] = [];
   let current: RegKey | undefined;

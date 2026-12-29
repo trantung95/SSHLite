@@ -1,12 +1,14 @@
 /** Can SSH Lite use the key files an imported connection names? */
 import * as fs from 'fs';
 import * as os from 'os';
-import { utils } from 'ssh2';
+import { parsePrivateKey } from '../connection/keyEncryption';
+import { isPuttyKey } from '../connection/puttyKey';
 import { FoundConnection, Findings } from './common';
 
 const MAX_KEY_BYTES = 1024 * 1024;
 
-type KeyState = 'usable' | 'missing' | 'share' | { unusable: string };
+/** `reason` is a sentence of its own that says what to do. */
+type KeyState = 'usable' | 'missing' | 'share' | { unusable: string } | { reason: string };
 
 async function judge(keyPath: string): Promise<KeyState> {
   // Opening a network path can hang, and sends the Windows login to that server
@@ -24,16 +26,14 @@ async function judge(keyPath: string): Promise<KeyState> {
   } catch {
     return 'missing';
   }
-  const parsed = utils.parseKey(content);
-  if (parsed instanceof Error) {
+  const key = parsePrivateKey(content);
+  if (key instanceof Error) {
     // A passphrase is asked for when connecting
-    if (/passphrase|encrypted/i.test(parsed.message)) {
+    if (/passphrase|encrypted/i.test(key.message)) {
       return 'usable';
     }
-    const version = /^PuTTY-User-Key-File-(\d+)/.exec(content.subarray(0, 40).toString('latin1'))?.[1];
-    return { unusable: version ? `PuTTY key of version ${version}` : 'not a private key SSH Lite can read' };
+    return isPuttyKey(content) ? { reason: key.message } : { unusable: 'not a private key SSH Lite can read' };
   }
-  const key = Array.isArray(parsed) ? parsed[0] : parsed;
   return key.isPrivateKey() ? 'usable' : { unusable: 'a public key, not a private one' };
 }
 
@@ -62,6 +62,10 @@ export async function checkKeys(findings: Findings): Promise<void> {
       );
     } else if (state !== 'usable') {
       connections.forEach((c) => delete c.privateKeyPath);
+      if ('reason' in state) {
+        findings.warn(`The key file ${keyPath} is not set for ${names}. ${state.reason}.`);
+        continue;
+      }
       findings.warn(
         `The key file ${keyPath} (${state.unusable}) cannot be used by SSH Lite and is not set for ${names}. ` +
           'Open it in PuTTYgen, choose Conversions > Export OpenSSH key, and set the new file with Edit Host.'

@@ -71,19 +71,19 @@ describe('WinSCP sessions', () => {
     const found = read([
       session('tunnel', 'HostName=in', 'UserName=u', 'Tunnel=1', 'TunnelHostName=gate', 'TunnelPortNumber=2200', 'TunnelUserName=g', 'TunnelPublicKeyFile=C:%5Cg.ppk', 'ProxyMethod=2', 'ProxyHost=p'),
       session('socks', 'HostName=in2', 'UserName=u', 'ProxyMethod=2', 'ProxyHost=p', 'ProxyPort=1080', 'ProxyUsername=me', 'ProxyPassword=x'),
-      session('local', 'HostName=in3', 'UserName=u', 'ProxyMethod=5', 'ProxyTelnetCommand=nc%20%25host%20%25port'),
+      session('local', 'HostName=in3', 'UserName=u', 'ProxyMethod=5', 'ProxyTelnetCommand=nc %host %port'),
     ].join(''));
     expect(found.connections.map((c) => c.proxyJump ?? c.proxyUrl ?? c.proxyCommand)).toEqual(['g@gate:2200', 'socks5://me@p:1080', 'nc %h %p']);
     expect(found.warnings).toEqual([
-      '"tunnel": the key file of the tunnel is not imported.',
       '"tunnel": it also has a proxy setting, which is not imported; only the tunnel is.',
     ]);
+    expect(found.finish().connections.at(-1)).toEqual({ name: 'Jump host gate', host: 'gate', port: 2200, username: 'g', privateKeyPath: 'C:\\g.ppk' });
   });
 
-  it('reads the registry, where values are not escaped', () => {
+  it('reads the registry, where values are escaped as in the file', () => {
     const reg = ['Windows Registry Editor Version 5.00', '',
       '[HKEY_CURRENT_USER\\Software\\Martin Prikryl\\WinSCP 2\\Sessions\\Lab/box%201]',
-      '"HostName"="h"', '"UserName"="100%41"', '"PortNumber"=dword:00000016'].join('\r\n');
+      '"HostName"="h"', '"UserName"="100%2541"', '"PortNumber"=dword:00000016'].join('\r\n');
     const findings = new Findings();
     addWinscpSessions(winscpSessionsFromRegistry(parseRegFile(reg)), findings);
     expect(findings.connections).toEqual([{ name: 'box 1', group: 'Lab', host: 'h', port: 22, username: '100%41' }]);

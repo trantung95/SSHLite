@@ -10,11 +10,19 @@ export const SESSION_VALUES: ReadonlySet<string> = new Set([
   'HostName', 'PortNumber', 'UserName', 'Protocol', 'PublicKeyFile', 'IsWorkspace', 'FSProtocol', 'Ftps',
   'ProxyMethod', 'ProxyType', 'ProxySOCKSVersion', 'ProxyHost', 'ProxyPort', 'ProxyUsername', 'ProxyTelnetCommand',
   'Tunnel', 'TunnelHostName', 'TunnelPortNumber', 'TunnelUserName', 'TunnelPublicKeyFile',
+  // Not imported, but named in the message
+  'PortForwardings', 'RemoteCommand', 'DetachedCertificate', 'ProxyExcludeList', 'AgentFwd', 'X11Forward',
+  'RemoteDirectory', 'PostLoginCommands', 'Shell',
+  'ACP', // the code page of this Windows, see registry.ts
 ]);
+
+const HEADER = /^(Windows Registry Editor|REGEDIT4)/;
+
+export const isRegFile = (content: string): boolean => HEADER.test(content);
 
 export function parseRegFile(content: string): RegKey[] {
   const lines = content.replace(/^\uFEFF/, '').split(/\r?\n/);
-  if (!/^(Windows Registry Editor|REGEDIT4)/.test(lines[0] ?? '')) {
+  if (!isRegFile(lines[0] ?? '')) {
     throw new Error('This file is not a Windows registry export.');
   }
   const keys: RegKey[] = [];

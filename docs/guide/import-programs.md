@@ -14,7 +14,7 @@ Take over the servers that you saved in another program, instead of typing them 
    | Program | File |
    |---|---|
    | PuTTY | A registry export (`.reg`), or session files on Linux and macOS |
-   | WinSCP | `WinSCP.ini` |
+   | WinSCP | `WinSCP.ini`, or a registry export (`.reg`) |
    | FileZilla | `sitemanager.xml`, or a file from **File › Export** |
 
 3. A page lists what was found. Untick what you do not want, then click **Import selected**.
@@ -23,7 +23,9 @@ Take over the servers that you saved in another program, instead of typing them 
 
 - Passwords are not imported. You enter them when you first connect.
 - Folders become [server groups](server-groups.md). Jump hosts, tunnels and proxies are taken over as the [route](jump-host.md) of the server.
-- The page says what was left out and why, for example Telnet sessions or FTPS on its own port, which SSH Lite does not support.
+- PuTTY key files (`.ppk`) of version 2 and 3 work as they are, with or without a passphrase. A version 3 key with a passphrase takes one to three seconds to open.
+- A jump host that has its own key file is added to your list as a server of its own.
+- The page says what was left out and why, for example Telnet sessions or FTPS on its own port, which SSH Lite does not support. It also names settings that are not taken over, such as port forwardings and start folders.
 - A server that you already have keeps your version and its group unless you choose the other one.
 - If a session runs a program to connect, the page shows the command. Import it only if you know it.
 

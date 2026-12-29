@@ -24,7 +24,7 @@ import { deleteOnWindows, moveOnWindows } from '../services/windowsFiles';
 import { quoteForAnyShell } from '../utils/remoteShell';
 import { windowsPathProblem } from '../utils/windowsServer';
 import { buildHostId, buildServerKey, describeRoute } from '../utils/hostId';
-import { isPrivateKeyEncrypted, opensPrivateKey } from './keyEncryption';
+import { isPrivateKeyEncrypted, keyForSsh2, opensPrivateKey, parsePrivateKey } from './keyEncryption';
 import { checkKnownHosts, knownHostsPath, preferListedKeys } from './knownHostsFile';
 import { prepareRoute, type Route, type RouteOptions } from './route';
 import { isRouteError } from './routeErrors';
@@ -254,7 +254,7 @@ function readKeys(paths: readonly string[]): DefaultKey[] {
     try {
       const data = fs.readFileSync(file);
       const encrypted = isPrivateKeyEncrypted(data);
-      const parsed = encrypted ? undefined : ssh2Utils.parseKey(data);
+      const parsed = encrypted ? undefined : parsePrivateKey(data);
       if (parsed instanceof Error) { throw parsed; }
       keys.push({ path, data, encrypted });
     } catch (err) {
@@ -748,6 +748,9 @@ export class SSHConnection implements ISSHConnection {
 
         // Only for a server without a stored fingerprint: another key type would look like a changed key
         const algorithms = getKnownHosts()[buildServerKey(this.host)] ? undefined : preferListedKeys(this.host.host, this.host.port, this.host.knownHostsFiles);
+        const key = authConfig.privateKey
+          ? keyForSsh2(authConfig.privateKey as Buffer, authConfig.passphrase as string | undefined)
+          : undefined;
         client.connect({
           ...(algorithms ? { algorithms } : {}),
           ...(sock ? { sock } : {}),
@@ -757,6 +760,7 @@ export class SSHConnection implements ISSHConnection {
           keepaliveInterval,
           readyTimeout: 0, // our own timer above: ssh2's would also run while the user is asked something
           ...authConfig,
+          ...(key ? { privateKey: key.key, passphrase: key.passphrase } : {}),
           authHandler: this.loginOrder(authConfig, moreKeys, progress, {
             ask: (prompt) => whileAsking(() => this.askLoginQuestion(prompt, true)),
             isCurrent: () => this._client === client,
@@ -917,7 +921,7 @@ export class SSHConnection implements ISSHConnection {
         }
         if (!key.encrypted || key.passphrase !== undefined) {
           current = 'publickey';
-          next({ type: 'publickey', username, key: key.data, passphrase: key.passphrase });
+          next({ type: 'publickey', username, ...keyForSsh2(key.data, key.passphrase) });
           return;
         }
       }

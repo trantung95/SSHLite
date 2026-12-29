@@ -5,6 +5,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { registerProgramImportCommands, ProgramPlaces } from './programImportCommands';
 import { PUTTY_KEY, WINSCP_KEY } from '../import/registry';
+import { RegKey } from '../import/regFile';
 import { HostService } from '../services/HostService';
 import { CredentialService } from '../services/CredentialService';
 import { ConnectionPortabilityService } from '../services/ConnectionPortabilityService';
@@ -195,6 +196,30 @@ it('reads PuTTY session files on Linux, from the usual folder or chosen ones', a
   picks = ['PuTTY'];
   await importFrom(all);
   expect(saved().map((s) => s.name)).toEqual(['one', 'two']);
+});
+
+/** Files the programs wrote themselves, see src/import/fixtures/README.md. */
+const real = (name: string) => path.join(__dirname, '..', 'import', 'fixtures', name);
+
+it('reads names in the code page of this Windows, from the registry and from a file', async () => {
+  const sessions: RegKey[] = [{ path: `${PUTTY_KEY}\\%D1%E5%F0%E2%E5%F0`, values: new Map([['HostName', 'ru.example'], ['UserName', 'u']]) }];
+  (places.registry as jest.Mock).mockImplementation(async (key: string) =>
+    key.includes('CodePage') ? [{ path: key, values: new Map([['ACP', '1251']]) }] : key === PUTTY_KEY ? sessions : undefined);
+  picks = ['PuTTY', 'sessions of this computer'];
+  await importFrom(all);
+  openFile(real('putty/putty-ru.reg'));
+  picks = ['PuTTY', 'Choose a file'];
+  await importFrom(all);
+  expect(saved().map((s) => s.name)).toEqual(['Сервер', 'Сервер в Москве']);
+});
+
+it('imports a .reg export of WinSCP and says what is not taken over', async () => {
+  openFile(real('winscp/winscp.reg'));
+  picks = ['WinSCP'];
+  await importFrom(all);
+  expect(saved().map((s) => s.name)).toEqual(expect.arrayContaining(['Web 1', 'Tên Đà Nẵng 日本', 'Through tunnel']));
+  expect(page()).toContain('Not imported: ');
+  expect(page()).toContain('Percent signs: ');
 });
 
 it('goes on with a file when the registry cannot be read, and says why', async () => {

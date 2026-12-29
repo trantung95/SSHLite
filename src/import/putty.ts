@@ -9,10 +9,10 @@ export interface PuttySession {
 
 const SESSION_KEY = /\\software\\simontatham\\putty\\sessions\\([^\\]+)$/i;
 
-export function puttySessionsFromRegistry(keys: readonly RegKey[]): PuttySession[] {
+export function puttySessionsFromRegistry(keys: readonly RegKey[], codePage?: string): PuttySession[] {
   return keys.flatMap((key) => {
     const found = SESSION_KEY.exec(key.path);
-    return found ? [{ name: unescapeName(found[1]), values: key.values }] : [];
+    return found ? [{ name: unescapeName(found[1], codePage), values: key.values }] : [];
   });
 }
 
@@ -39,6 +39,27 @@ function num(session: PuttySession, name: string): number | undefined {
   return value === undefined || value === '' ? undefined : Number(value);
 }
 
+/** Settings with an effect on the work with a server that have no place in SSH Lite's list. */
+const NOT_IMPORTED: ReadonlyArray<[value: string, what: string]> = [
+  ['PortForwardings', 'the port forwardings'],
+  ['RemoteCommand', 'the command that runs after the login'],
+  ['DetachedCertificate', 'the certificate file'],
+  ['ProxyExcludeList', 'the list of hosts that need no proxy'],
+  ['AgentFwd', 'the agent forwarding'],
+  ['X11Forward', 'the X11 forwarding'],
+  ['RemoteDirectory', 'the start folder'],
+  ['PostLoginCommands', 'the commands that run after the login'],
+  ['Shell', 'the shell'],
+];
+
+export function skipSettings(session: PuttySession, findings: Findings, name = session.name): void {
+  for (const [value, what] of NOT_IMPORTED) {
+    if (!['', '0'].includes(String(session.values.get(value) ?? ''))) {
+      findings.skip(name, what);
+    }
+  }
+}
+
 export function addPuttySessions(sessions: readonly PuttySession[], findings: Findings): void {
   const byName = new Map(sessions.map((s) => [s.name, s]));
   for (const session of sessions) {
@@ -56,6 +77,7 @@ export function addPuttySessions(sessions: readonly PuttySession[], findings: Fi
       findings.leave(session.name, route.problem);
       continue;
     }
+    skipSettings(session, findings);
     findings.add({
       name: session.name,
       host,
@@ -114,26 +136,39 @@ export function puttyRoute(session: PuttySession, byName: ReadonlyMap<string, Pu
   }
 }
 
-/** "SSH to proxy and use port forwarding". The proxy host may name another saved session. */
-function jumpRoute(session: PuttySession, byName: ReadonlyMap<string, PuttySession>, findings: Findings): Route {
+/** "SSH to proxy and use port forwarding". The proxy host may name another saved session, which may have a jump host too. */
+function jumpRoute(session: PuttySession, byName: ReadonlyMap<string, PuttySession>, findings: Findings, seen: readonly string[] = []): Route {
   const proxyHost = text(session, 'ProxyHost').trim();
   const proxyUser = text(session, 'ProxyUsername');
   const gate = byName.get(proxyHost);
   let jump: string | undefined;
   if (gate && text(gate, 'HostName').trim()) {
-    if (proxyMethod(gate) !== 0) {
+    if (gate === session || seen.includes(gate.name)) {
+      return { problem: 'its jump hosts lead back to each other' };
+    }
+    const method = proxyMethod(gate);
+    if (method !== 0 && method !== 6) {
       return { problem: 'its jump host is a saved session that uses a proxy itself' };
     }
+    const before = method === 6 ? jumpRoute(gate, byName, findings, [...seen, session.name]) : {};
+    if ('problem' in before) {
+      return before;
+    }
     const typed = splitUserHost(text(gate, 'HostName'));
-    jump = jumpHost(proxyUser || typed.user || text(gate, 'UserName'), typed.host, num(gate, 'PortNumber') ?? 22);
-    if (text(gate, 'PublicKeyFile')) {
-      findings.warn(`"${session.name}": the key file of the jump host "${gate.name}" is not imported.`);
+    const username = proxyUser || typed.user || text(gate, 'UserName');
+    const port = num(gate, 'PortNumber') ?? 22;
+    jump = jumpHost(username, typed.host, port);
+    if (jump && text(gate, 'PublicKeyFile')) {
+      findings.jumpKey(session.name, { ...before, host: typed.host, port, username, privateKeyPath: text(gate, 'PublicKeyFile') });
+    }
+    if (jump && before.proxyJump) {
+      jump = `${before.proxyJump},${jump}`;
     }
   } else {
     const typed = splitUserHost(proxyHost);
     jump = jumpHost(proxyUser || typed.user, typed.host, num(session, 'ProxyPort') ?? 22);
   }
-  return jump ? { proxyJump: jump } : { problem: 'uses a jump host name SSH Lite cannot use' };
+  return jump ? { proxyJump: jump } : { problem: 'uses a jump host or user name SSH Lite cannot use' };
 }
 
 const ESCAPES: Record<string, string> = { r: '\r', n: '\n', t: '\t', '%': '%%', '\\': '\\' };
@@ -185,7 +220,7 @@ function localCommand(session: PuttySession): Route {
     return { problem: 'its proxy command needs a proxy host, which is not set' };
   }
   if (/[\r\n]/.test(command)) {
-    return { problem: 'its proxy command has several lines' };
+    return { problem: 'its proxy command has several lines (\\n in it means a new line, a backslash is written \\\\)' };
   }
   return command ? { proxyCommand: command } : { problem: 'its proxy command is empty' };
 }
