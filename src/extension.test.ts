@@ -290,6 +290,17 @@ describe('native command feedback', () => {
       expect(service.deleteSavedRule).toHaveBeenCalledWith(item.hostId, item.rule.id);
     });
 
+    it.each([
+      [{ direction: 'remote' as const }, 'Production:3000 → localhost:8080'],
+      [{ direction: 'dynamic' as const, remoteHost: '', remotePort: 0 }, 'localhost:8080 → SOCKS proxy through Production'],
+    ])('names the kind of rule %j in the confirmation', async (change, label) => {
+      (vscode.window.showWarningMessage as jest.Mock).mockResolvedValue(undefined);
+
+      await handleDeleteSavedForward({ ...item, rule: { ...item.rule, ...change } }, { deleteSavedRule: jest.fn() });
+
+      expect((vscode.window.showWarningMessage as jest.Mock).mock.calls[0][0]).toContain(`Delete saved rule ${label}?`);
+    });
+
     it('names a custom destination host in the confirmation', async () => {
       const service = { deleteSavedRule: jest.fn().mockResolvedValue(undefined) };
       const customTargetItem = {
