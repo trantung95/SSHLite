@@ -15,8 +15,9 @@ export function groupKey(server: HostIdParts): string {
 
 export function readHostGroups(): Map<string, string> {
   const config = vscode.workspace.getConfiguration('sshLite');
-  // Only the user settings are written, so only they are read back before a write
-  const value: unknown = config.inspect?.('hostGroups')?.globalValue ?? config.get('hostGroups');
+  // User settings only: a workspace must not decide which servers a group command runs on
+  const setting = config.inspect?.('hostGroups');
+  const value: unknown = setting ? setting.globalValue : config.get('hostGroups');
   const groups = new Map<string, string>();
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     for (const [key, name] of Object.entries(value)) {

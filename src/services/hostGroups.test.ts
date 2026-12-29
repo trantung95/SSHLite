@@ -65,6 +65,24 @@ describe('hostGroups', () => {
     expect([...readHostGroups()]).toEqual([]);
   });
 
+  it('takes no groups from a workspace when the user has none, and never copies them', async () => {
+    const workspace = { 'h1:22': 'From the workspace' };
+    jest.spyOn(vscode.workspace, 'getConfiguration').mockImplementation(
+      () =>
+        ({
+          // What VS Code merges: the workspace value shows where the user has none
+          get: (key: string, fallback?: unknown) => stored[key] ?? (key === 'hostGroups' ? workspace : fallback),
+          inspect: (key: string) => ({ key, globalValue: stored[key], workspaceValue: workspace }),
+          update: jest.fn(async (key: string, value: unknown) => { stored[key] = value; }),
+        }) as unknown as vscode.WorkspaceConfiguration
+    );
+    expect([...readHostGroups()]).toEqual([]);
+    expect(withGroups([host()])[0].group).toBeUndefined();
+
+    await setHostGroup([host({ host: 'h2' })], 'Mine');
+    expect(stored.hostGroups).toEqual({ 'h2:22': 'Mine' });
+  });
+
   it('does not change host objects that have no group', () => {
     const a = host();
     expect(withGroups([a])[0]).toBe(a);

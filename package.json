@@ -1576,6 +1576,7 @@
         "sshLite.hostGroups": {
           "type": "object",
           "default": {},
+          "scope": "application",
           "additionalProperties": {
             "type": "string"
           },
