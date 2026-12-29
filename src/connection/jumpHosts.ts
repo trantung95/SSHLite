@@ -1,3 +1,4 @@
+import * as os from 'os';
 import type { ClientChannel } from 'ssh2';
 import type * as vscode from 'vscode';
 import { CredentialService, type SavedCredential } from '../services/CredentialService';
@@ -39,14 +40,16 @@ function hostNamed(name: string, wanted: { username?: string; targetUser: string
 
 function resolveOne(text: string, before: string, target: IHostConfig): IHostConfig {
   const service = HostService.getInstance();
-  let known = hostNamed(text, { targetUser: target.username });
+  // OpenSSH logs in to a jump host without a user as the user of this computer
+  const targetUser = target.source === 'ssh-config' ? os.userInfo().username : target.username;
+  let known = hostNamed(text, { targetUser });
   let typed: { username?: string; port?: number } = {};
   if (!known) {
     const parsed = parseJumpHost(text);
     typed = parsed;
     // A saved host with the same address as an SSH config host hides it in the list, not here
-    known = hostNamed(parsed.host, { username: parsed.username, targetUser: target.username })
-      ?? service.getSSHConfigHost(parsed.host, target.username);
+    known = hostNamed(parsed.host, { username: parsed.username, targetUser })
+      ?? service.getSSHConfigHost(parsed.host, targetUser);
   }
   const own = {
     ...known,
@@ -60,7 +63,7 @@ function resolveOne(text: string, before: string, target: IHostConfig): IHostCon
     ...own,
     ...(listed && !own.privateKeyPath ? { privateKeyPath: listed.privateKeyPath, privateKeyPaths: listed.privateKeyPaths } : {}),
     name: text,
-    ...(before ? { proxyJump: before, proxyUrl: undefined, proxyCommand: undefined } : {}),
+    ...(before ? { source: target.source, proxyJump: before, proxyUrl: undefined, proxyCommand: undefined } : {}),
   };
   // Behind another jump host the same address can be another server: its id, and so its passwords, are its own
   return { ...host, id: buildHostId(host) };

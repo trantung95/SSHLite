@@ -149,6 +149,22 @@ describe('reverse forwards', () => {
     }
   });
 
+  it('start does not wait for ever either, and closes a port that is opened too late', async () => {
+    jest.useFakeTimers();
+    try {
+      let answer!: (err?: Error) => void;
+      client.forwardIn.mockImplementationOnce((_addr, _port, cb) => { answer = cb; });
+      const started = expect(reverse.start(9000, 'localhost', 3000)).rejects.toThrow('did not answer the request to open port 9000');
+      await jest.advanceTimersByTimeAsync(10_000);
+      await started;
+      expect(reverse.ports()).toEqual([]);
+      answer();
+      expect(client.cancelled).toEqual([9000]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('fails a start that the disconnect overtakes', async () => {
     const started = reverse.start(9000, 'localhost', 3000);
     reverse.close();

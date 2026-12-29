@@ -132,6 +132,16 @@ describe('connecting', () => {
     expect(stored(port)).toBe(fingerprint(ed));
   });
 
+  it('warns when the file lists the key but another one is stored for this server', async () => {
+    const { port } = await startTestServer({ hostKeys: [ed.private] });
+    memory.state.set('sshLite.knownHosts', { [`127.0.0.1:${port}`]: fingerprint(otherEd) });
+    given(`[127.0.0.1]:${port} ${text(ed)}`);
+    window.showWarningMessage.mockResolvedValue('Reject');
+    await expect(connect(port)).rejects.toThrow('Host denied');
+    expect(window.showWarningMessage.mock.calls[0][0]).toContain('HOST KEY CHANGED');
+    expect(stored(port)).toBe(fingerprint(otherEd));
+  });
+
   it('asks as for a new server when only another key type is listed that the server does not have', async () => {
     const { port } = await startTestServer({ hostKeys: [ed.private] });
     given(`[127.0.0.1]:${port} ${text(ecdsa)}`);

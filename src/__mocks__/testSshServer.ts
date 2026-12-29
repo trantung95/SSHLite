@@ -67,8 +67,10 @@ export async function startTestServer(o: TestServerOptions = {}): Promise<TestSe
         const channel = accept();
         channel.on('error', () => undefined);
         channel.on('close', () => socket.destroy());
-        socket.on('close', () => channel.end());
-        socket.pipe(channel).pipe(socket);
+        // As OpenSSH: says that no more data comes, and closes only once the client has said so too
+        socket.on('close', () => channel.eof());
+        channel.on('end', () => channel.close());
+        socket.pipe(channel, { end: false }).pipe(socket);
       });
       socket.on('error', () => reject());
     });

@@ -1,6 +1,7 @@
 /** Jump hosts, against SSH servers inside this test that lead to each other. */
 import { clearSshFolder, sshFolder } from '../__mocks__/testHome';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { passwordOnly, startTestServer, stopTestServers, useMemory, type TestServer } from '../__mocks__/testSshServer';
 import { newKeyPair } from '../__mocks__/testHelpers';
@@ -109,6 +110,18 @@ describe('finding a jump host by name', () => {
     expect(via('gate').id).toBe('10.1.1.1:2200:jump');
     const hop = via('web.lan');
     expect(hop).toMatchObject({ host: 'web.lan', username: 'lan', privateKeyPath: '/lan', proxyJump: 'gate' });
+  });
+
+  it('logs in as the user of this computer when a server of the SSH config file names no user for it', () => {
+    fs.mkdirSync(sshFolder, { recursive: true });
+    fs.writeFileSync(path.join(sshFolder, 'config'),
+      'Host web\n  User deploy\n  Port 2022\n  ProxyJump bastion.example.com,%r@gw-%h:%p\nHost gate\n  User jump\nHost db\n  User deploy\n  ProxyJump gate\n');
+    const own = os.userInfo().username;
+    const [web, db] = ['web', 'db'].map((name) => HostService.getInstance().getAllHosts().find((h) => h.name === name)!);
+    const last = resolveJumpHost(web);
+    expect(last).toMatchObject({ host: 'gw-web', port: 2022, username: 'deploy', proxyJump: 'bastion.example.com' });
+    expect(resolveJumpHost(last)).toMatchObject({ host: 'bastion.example.com', username: own });
+    expect(resolveJumpHost(db)).toMatchObject({ host: 'gate', username: 'jump' });
   });
 
   it('goes through the hosts in front of it instead of its own route, and then does not use its password', () => {
@@ -287,6 +300,14 @@ describe('connecting', () => {
     expect(error.message).toMatch(/^Jump host 127\.0\.0\.1:\d+: .*Host denied/);
     expect(isPermanentRouteError(error)).toBe(true);
     expect(target.requests).toEqual([]);
+  });
+
+  it('notices that the server is gone while the jump host only reports the end of its data', async () => {
+    answer({ '(jump host)': 'b', 'u@': 't' });
+    const c = await login(host({ proxyJump: jump }));
+    await new Promise((r) => setTimeout(r, 500)); // nothing on the way any more that would fail and show it
+    target.clients.forEach((client) => (client as any)._sock.destroy());
+    await settle(() => c.state === ConnectionState.Disconnected && bastion.clients.size === 0);
   });
 
   it('knows two servers with the same address apart', async () => {

@@ -12,6 +12,7 @@ import { pipeTunnel } from './tunnelPipe';
 /** Asked for, so that only the server's own programs reach the port; `GatewayPorts yes` overrides it. */
 const BIND_ADDRESS = '127.0.0.1';
 const UNFORWARD_TIMEOUT_MS = 5000;
+const FORWARD_TIMEOUT_MS = 10000;
 
 interface Entry {
   targetHost: string;
@@ -45,17 +46,30 @@ export class ReverseForwards {
     const entry: Entry = { targetHost: targetHost.replace(/^\[(.*)\]$/, '$1'), targetPort, sockets: new Set(), warned: false };
     this.entries.set(serverPort, entry);
     return new Promise((resolve, reject) => {
+      let gaveUp = false;
       const fail = (error: Error): void => {
+        clearTimeout(timer);
         this.entries.delete(serverPort);
         reject(error);
       };
+      const timer = setTimeout(() => {
+        gaveUp = true;
+        infoLog('port-forward', 'reverse/no-answer', { connectionId: this.connectionId, serverPort });
+        fail(new SFTPError(`The server did not answer the request to open port ${serverPort}`));
+      }, FORWARD_TIMEOUT_MS);
       const done = (error: Error | undefined): void => {
-        if (this.closed) {
+        if (gaveUp) {
+          // Too late: nobody shows this port any more, so it must not stay open. A newer attempt keeps it.
+          if (!error && !this.closed && !this.entries.has(serverPort)) {
+            try { this.client.unforwardIn(BIND_ADDRESS, serverPort); } catch { /* connection lost */ }
+          }
+        } else if (this.closed) {
           fail(new ConnectionError('Disconnected while the port was being opened'));
         } else if (error) {
           infoLog('port-forward', 'reverse/refused', { connectionId: this.connectionId, serverPort, errorMessage: error.message });
           fail(new SFTPError(refusal(serverPort), error));
         } else {
+          clearTimeout(timer);
           infoLog('port-forward', 'reverse/listening', { connectionId: this.connectionId, serverPort, targetPort });
           resolve();
         }

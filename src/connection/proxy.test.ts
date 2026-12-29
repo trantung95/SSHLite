@@ -6,7 +6,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { startTestServer, stopTestServers, useMemory, type TestServer } from '../__mocks__/testSshServer';
 import { setMockConfig, window } from '../__mocks__/vscode';
-import type { IHostConfig } from '../types';
+import { ConnectionState, type IHostConfig } from '../types';
 import { setDiagOutputChannel } from '../utils/diagnosticLog';
 import { buildHostId, describeRoute, routeFields } from '../utils/hostId';
 import { parseProxyUrl, splitProxyPassword } from '../utils/proxyUrl';
@@ -183,6 +183,14 @@ describe.each([['socks5', socksProxy], ['http', httpProxy]] as const)('%s proxy'
     expect(target.requests).toContain('hello');
     expect(asked[0]).toContain(kind === 'http' ? 'CONNECT inner:22 HTTP/1.1' : Buffer.from('inner').toString('hex'));
     await c.disconnect();
+    await settle(() => sockets.size === 0);
+  });
+
+  it('closes the way to the server when the private key cannot be read', async () => {
+    const port = await start();
+    const c = connection({ proxyUrl: `${kind}://127.0.0.1:${port}` });
+    jest.spyOn(c as any, 'buildAuthConfig').mockResolvedValue({ privateKey: Buffer.from('no key') });
+    await expect(c.connect()).rejects.toThrow(/privateKey/);
     await settle(() => sockets.size === 0);
   });
 
@@ -390,6 +398,19 @@ describe('proxy command', () => {
     await connection({ proxyCommand: relay, host: 'other' }).connect();
     expect(window.showWarningMessage).toHaveBeenCalledTimes(1);
     expect(logged.join('\n') + JSON.stringify([...memory.state])).not.toContain('relay.js');
+  });
+
+  it('notices that the server is gone when the program ends as if all were well', async () => {
+    const script = path.join(folder, 'plain.js');
+    fs.writeFileSync(script, `
+      const s = require('net').connect(+process.argv[2], '127.0.0.1');
+      process.stdin.pipe(s).pipe(process.stdout);
+      s.on('close', () => process.exit(0));`);
+    const c = connection({ proxyCommand: `node "${script}" ${target.port}` });
+    await c.connect();
+    await new Promise((r) => setTimeout(r, 500)); // nothing on the way any more that would fail and show it
+    target.clients.forEach((client) => (client as any)._sock.destroy());
+    await settle(() => c.state === ConnectionState.Disconnected);
   });
 
   it('does not run it, nor connect directly, when the user says no', async () => {

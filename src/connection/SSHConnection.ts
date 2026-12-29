@@ -1,6 +1,7 @@
 import { AuthenticationType, AuthHandlerMiddleware, Client, ClientChannel, createAgent, SFTPWrapper, utils as ssh2Utils } from 'ssh2';
 import * as fs from 'fs';
 import * as net from 'net';
+import type { Duplex } from 'stream';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
@@ -146,7 +147,8 @@ async function verifyHostKey(
     // Known host, fingerprint matches
     return true;
   }
-  if (listed.kind === 'match') {
+  // Another stored key still leads to the warning: known_hosts does not know which jump host leads to an address
+  if (listed.kind === 'match' && !knownHosts[hostIdentifier]) {
     await saveKnownHost(hostIdentifier, fingerprint);
     return true;
   }
@@ -546,6 +548,7 @@ export class SSHConnection implements ISSHConnection {
     });
 
     let authConfig: Record<string, unknown> = {};
+    let sock: Duplex | undefined;
     const moreKeys: DefaultKey[] = untriedKeys ?? [];
     const progress: LoginProgress = { passwordSent: false, passwordAsked: false, userAnswered: false, keyAccepted: false };
     // Closes the open question once the login has ended, so that its answer is not awaited in vain
@@ -584,7 +587,7 @@ export class SSHConnection implements ISSHConnection {
       if (this._client !== client) {
         throw new ConnectionError('Disconnected while connecting');
       }
-      const sock = await this._route?.open();
+      sock = await this._route?.open();
       if (this._client !== client) {
         sock?.destroy();
         throw new ConnectionError('Disconnected while connecting');
@@ -678,10 +681,12 @@ export class SSHConnection implements ISSHConnection {
           }
         });
 
-        // ssh2 'end' fires when remote sends SSH_MSG_DISCONNECT
+        // The server has closed its side. A stream of a jump host or a proxy command stays half open then,
+        // and 'close' would never come.
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (client as any).on('end', () => {
           diagLog('ssh-connect', 'end', { connectionId: this.id });
+          this.closeClient(client);
         });
 
         client.on('change password', () => {
@@ -816,6 +821,7 @@ export class SSHConnection implements ISSHConnection {
       this._client = null;
       this.setState(ConnectionState.Error);
       this.closeClient(client);
+      sock?.destroy(); // a key ssh2 cannot read stops it before it takes the stream
       this.releaseRoute();
       throw routeProblem ?? await this.forgetRejectedSecret(error as Error, authConfig, progress);
     } finally {

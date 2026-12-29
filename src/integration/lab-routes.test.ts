@@ -388,6 +388,19 @@ describe('round 3: what goes wrong', () => {
     }
   });
 
+  it.each([
+    ['a jump host', { proxyJump: A }],
+    ['a proxy', { proxyUrl: `socks5://127.0.0.1:${LAB.socks}` }],
+  ])('notices behind %s that the server ended the connection without a goodbye', async (_way, route) => {
+    window.showWarningMessage.mockResolvedValue('Run');
+    const before = sessions('bastion-a');
+    const c = await login(inner(route));
+    await new Promise((r) => setTimeout(r, 2000)); // nothing on the way any more that would fail and show it
+    await c.exec('(sleep 2; kill -9 $PPID) >/dev/null 2>&1 &');
+    await settle(() => c.state === ConnectionState.Disconnected);
+    await settle(() => sessions('bastion-a') === before);
+  });
+
   it('never uses the direct way when the route cannot be used', async () => {
     const reachable = (route: Partial<IHostConfig>): IHostConfig => labHost(LAB.bastionA, route);
     window.showWarningMessage.mockResolvedValue(undefined);
