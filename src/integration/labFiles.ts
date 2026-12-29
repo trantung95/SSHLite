@@ -44,7 +44,8 @@ export async function shownFiles(provider: FileTreeProvider, connectionId: strin
 
 /**
  * A container of its own for tests that fill the disk, change accounts or cut the connection.
- * Returns its name for asRoot(). Ports 23150-23199 are free for this.
+ * Returns its name for asRoot(). Ports 23150-23199 are free for this, each for one
+ * container only: the suites can run at the same time.
  */
 export async function throwAway(name: string, service: string, port: number, ...options: string[]): Promise<string> {
   const container = `sshlite-roadmap-files-${name}`;
@@ -53,7 +54,7 @@ export async function throwAway(name: string, service: string, port: number, ...
   const ftp = service === 'ftp';
   const ports = ftp ? ['-p', `127.0.0.1:${port}:21`, '-p', `127.0.0.1:${port + 1}-${port + 9}:${port + 1}-${port + 9}`] : ['-p', `127.0.0.1:${port}:22`];
   const command = ftp ? ['vsftpd', '/etc/vsftpd.lab.conf', `-opasv_min_port=${port + 1}`, `-opasv_max_port=${port + 9}`] : [];
-  execFileSync('docker', ['run', '-d', '--name', container, ...ports, ...options, `sshlite-roadmap-${service}:latest`, ...command], { stdio: 'ignore' });
+  execFileSync('docker', ['run', '-d', '--name', container, ...ports, ...options, `sshlite-roadmap-${service}:latest`, ...command], { stdio: ['ignore', 'ignore', 'pipe'] });
   for (let i = 0; i < 100; i++) {
     const greeting = await new Promise<string>((resolve) => {
       const socket = net.connect(port, '127.0.0.1');

@@ -1,6 +1,7 @@
 /** "Compress..." and "Extract Here" with the programs of real servers. */
 import * as vscode from 'vscode';
 import { compress, extractHere } from '../services/archives';
+import { runServerJob } from '../services/serverJob';
 import { tarGzOf, tarOf, zipOf } from './archiveFixtures';
 import { asRoot, choose, removeThrowAway, throwAway } from './labFiles';
 import { DISTRIBUTIONS, LAB, connectLab, useMemoryState } from './labServers';
@@ -162,6 +163,22 @@ describe.each(DISTRIBUTIONS)('%s', (name) => {
     expect(await sh('ls -A')).toBe('big.gz\n');
   });
 });
+
+// dash lost the signal that ends a process it had only just started, and the job never came back
+it.each(['ubuntu', 'debian', 'alpineBare'] as const)('%s: jobs end when the server is busy', async (name) => {
+  const connection = await connectLab(LAB[name]);
+  try {
+    const exec = jest.spyOn(connection as any, 'execWithExitCode');
+    const token = new vscode.CancellationTokenSource().token;
+    expect(await runServerJob(connection as any, 'run true', [], token)).toMatchObject({ done: true });
+    const job = exec.mock.calls[0][0] as string;
+    const ends = await connection.exec(
+      'd=$(mktemp -d); mkfifo $d/in; sleep 50 > $d/in & hold=$!; r=0; while [ $r -lt 4 ]; do r=$((r+1)); i=0; ' +
+      `while [ $i -lt 100 ]; do i=$((i+1)); { timeout 8 ${job} < $d/in > /dev/null 2>&1; echo $? >> $d/ends; } & done; ` +
+      'while [ $(wc -l < $d/ends) -lt $((r*100)) ]; do sleep 0.2; done; done; kill $hold; sort $d/ends | uniq -c; rm -rf $d');
+    expect(ends.trim()).toBe('400 0');
+  } finally { await connection.disconnect(); }
+}, 90_000);
 
 describe('a server of its own', () => {
   let container: string;

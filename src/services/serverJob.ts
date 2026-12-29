@@ -13,13 +13,16 @@ const STOP_WAIT_MS = 15_000;
  *
  * A script starts its commands with `run`, one program each, defines `cleanup` for what must not stay
  * behind, and ends with `finish 1` when it fails.
+ *
+ * KILL and not TERM for its own processes: dash loses a TERM that reaches a process it has only just
+ * started, and the "wait" after it then never ends. Seen on a busy Ubuntu server.
  */
 const FRAME = [
   'exec 3<&0',
   'busy=',
   'cleanup() { :; }',
-  'stop() { trap "" TERM HUP; if [ -n "$busy" ]; then kill "$!"; wait "$!"; fi 2>/dev/null; cleanup; exit 143; }',
-  'finish() { trap "" TERM HUP; { kill "$k"; wait "$k"; } 2>/dev/null; [ "$1" = 0 ] || cleanup; exit "$1"; }',
+  'stop() { trap "" TERM HUP; if [ -n "$busy" ]; then kill -KILL "$!"; wait "$!"; fi 2>/dev/null; cleanup; exit 143; }',
+  'finish() { trap "" TERM HUP; { kill -KILL "$k"; wait "$k"; } 2>/dev/null; [ "$1" = 0 ] || cleanup; exit "$1"; }',
   'run() { busy=1; "$@" </dev/null 3<&- & wait "$!"; code=$?; busy=; return "$code"; }',
   'trap stop TERM HUP',
   '(read -r line <&3; kill -TERM "$$") >/dev/null 2>&1 & k=$!',
