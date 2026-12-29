@@ -19,13 +19,13 @@ const calm: Record<string, string> = {
   SELF: '900', HOST: 'web', OS: 'Linux 6.1\nPRETTY_NAME="Debian GNU/Linux 12"', UNIT: '100\n4096', LOAD: '0.10 0.20 0.30 1/80 900',
   MEM: 'MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 600 kB\nBuffers: 10 kB\nCached: 400 kB\nSwapTotal: 50 kB\nSwapFree: 40 kB',
   PSI: 'cpu some avg10=1.50 avg60=0.00 avg300=0.00 total=1\nmemory some avg10=0.25 avg60=0 avg300=0 total=1\nio some avg10=3.00 avg60=0 avg300=0 total=1',
-  LIMIT: 'cpu.max max 100000\nmemory.max max\nmemory.current 5000', MEMBER: '', BLOCK: 'sda\ndm-0\nloop0',
+  LIMIT: 'cpu.max max 100000\nmemory.max max\nmemory.current 5000', MEMBER: '', BLOCK: 'sda\ndm-0\nloop0\nzd0',
   ARGS: '  PID USER COMMAND\n    1 root /sbin/init\n   50 www /usr/bin/php worker.php',
-  AT1: '1000.00 5', NET1: 'Inter-| Receive\n lo: 5 0 0 0 0 0 0 0 5 0\neth0: 1000 1 0 0 0 0 0 0 2000 1', IO1: '8 0 sda 10 0 100 50 20 0 200 70 0 100 9\n253 0 dm-0 10 0 100 50 20 0 200 70 0 100 9',
+  AT1: '1000.00 5', NET1: 'Inter-| Receive\n lo: 5 0 0 0 0 0 0 0 5 0\neth0: 1000 1 0 0 0 0 0 0 2000 1', IO1: '8 0 sda 10 0 100 50 20 0 200 70 0 100 9\n230 0 zd0 0 0 0 0 0 0 0 0 0 0 0\n253 0 dm-0 10 0 100 50 20 0 200 70 0 100 9',
   VM1: 'pswpin 10\noom_kill 1', PS1: '1 S 0 5 5 1 100 init\n50 R 1 100 20 5000 200 php',
   UP1: '1000.10 5', STAT1: 'cpu 100 0 100 1000 10 0 0 0 0 0\ncpu0 1\ncpu1 1\nprocs_running 4', CGROUP1: '',
   UP2: '1001.10 5', STAT2: 'cpu 180 10 130 1060 30 0 0 0 0 0\ncpu0 1\ncpu1 1\nprocs_running 3', CGROUP2: '',
-  AT2: '1002.00 5', NET2: 'Inter-| Receive\n lo: 9 0 0 0 0 0 0 0 9 0\neth0: 3000 1 0 0 0 0 0 0 2400 1', IO2: '8 0 sda 14 0 300 90 26 0 600 230 0 1100 9\n253 0 dm-0 99 0 999 99 99 0 999 99 0 1900 9',
+  AT2: '1002.00 5', NET2: 'Inter-| Receive\n lo: 9 0 0 0 0 0 0 0 9 0\neth0: 3000 1 0 0 0 0 0 0 2400 1', IO2: '8 0 sda 14 0 300 90 26 0 600 230 0 1100 9\n230 0 zd0 9 0 9999 9 9 0 9999 9 0 999 9\n253 0 dm-0 99 0 999 99 99 0 999 99 0 1900 9',
   VM2: 'pswpin 20\noom_kill 1', PS2: '1 S 0 5 5 1 100 init\n50 R 1 270 30 5000 200 php', END: '',
 };
 const quick = { RUNNING: 'a.service loaded', FAILED: '', BOOTED: '1001 5', SYSTEMD: '', MOUNTS: '/dev/sda1 / ext4 rw 0 0', DF: '/dev/sda1 1000 900 50 95% /', INODES: '/dev/sda1 100 5 95 5% /', REMOTE: '', END: '' };
@@ -106,6 +106,20 @@ describe('memory', () => {
     expect(check({ ARC: 'c_min 4 102400\nsize 4 204800' }).memory!.available).toBe(700 * 1024);
   });
 
+  it('more free swap than there is: not known, instead of less than nothing', () => {
+    const swap = (total: number) => check({ MEM: `MemTotal: 1000 kB\nMemFree: 100 kB\nSwapTotal: ${total} kB\nSwapFree: 18446744073709551360 kB` }).memory!.swapUsed;
+    expect(swap(50)).toBeNull();
+    expect(swap(0)).toBe(0);
+  });
+
+  it('a container with its own /proc/meminfo: without the cache and the ended processes of its host', () => {
+    const LXCFS = 'lxcfs /proc/meminfo fuse.lxcfs rw 0 0\nlxcfs /proc/uptime fuse.lxcfs rw 0 0';
+    const ARC = 'c_min 4 102400\nsize 4 204800';
+    expect(check({ LXCFS, ARC }).memory).toMatchObject({ available: 600 * 1024, killed: null });
+    expect(check({ LXCFS, LIMIT: `memory.limit_in_bytes ${1000 * 1024}\nmemory.usage_in_bytes ${900 * 1024}\ninactive_file 5\ntotal_inactive_file ${100 * 1024}\noom_kill 2` }).memory)
+      .toMatchObject({ total: 1000 * 1024, available: 200 * 1024, killed: 2 });
+  });
+
   it.each([
     ['version 2', 'memory.max 1000\nmemory.current 700\ninactive_file 200\noom_kill 3'],
     ['version 1', 'memory.limit_in_bytes 1000\nmemory.usage_in_bytes 700\ntotal_inactive_file 200\noom_kill 3'],
@@ -148,6 +162,15 @@ describe('processes', () => {
     expect(s.uptimeSeconds).toBe(1001.1);
     // Rounding is not a wrong clock
     expect(check({ PS2: '1 S 0 5 5 100201 100 init' }).processes![0].seconds).toBe(0);
+  });
+
+  it('a container of lxcfs: its processes and services are as old as they are', () => {
+    // The host runs for 500 seconds more than the container.
+    const PS = '1 S 0 5 5 50000 100 init\n50 S 1 5 5 60000 100 php';
+    const FAILED = 'Id=web.service\nResult=exit-code\nExecMainStatus=1\nStateChangeTimestampMonotonic=1401000000';
+    const s = check({ PS1: PS, PS2: PS, LXCFS: 'lxcfs /proc/uptime fuse.lxcfs rw 0 0' }, { ...quick, FAILED });
+    expect(s.processes!.map((p) => p.seconds)).toEqual([1002, 902]);
+    expect(s.services!.failed![0].secondsAgo).toBe(100);
   });
 
   it('says that other accounts are hidden, and counts zombies', () => {
@@ -209,16 +232,16 @@ describe('disks', () => {
   });
 
   it.each([
-    ['GNU', "df: /root/vol: Permission denied\ndf: '/root/my vol': Permission denied\ndf: /root/data: Permission denied"],
-    ['busybox', "df: /root/vol: can't find mount point\ndf: /root/my vol: can't find mount point\ndf: /root/data: can't find mount point"],
-  ])('a disk that this account may not enter is not a silent disk: %s', (_name, refused) => {
+    ['GNU', 'no access', "df: /root/vol: Permission denied\ndf: '/root/my vol': Permission denied\ndf: /root/data: Permission denied"],
+    ['busybox', 'could not be read', "df: /root/vol: can't find mount point\ndf: /root/my vol: can't find mount point\ndf: /root/data: can't find mount point"],
+  ])('a disk that this account may not enter is not a silent disk: %s', (_name, why, refused) => {
     const lines = refused.split('\n');
     const s = check({}, {
       ...quick, MOUNTS: '/dev/sda1 / ext4 rw 0 0\nnas:/v /root/vol nfs4 rw 0 0\nnas:/v /vol nfs4 rw 0 0\nme@nas: /root/my\\040vol fuse.sshfs rw 0 0\n/dev/sdb1 /root/data xfs rw 0 0',
       DF: `/dev/sda1 1000 900 50 95% /\n${lines[2]}`, REMOTE: lines.slice(0, 2).join('\n'),
     });
     expect(s.disks!.map((d) => [d.mount, d.usedPercent])).toEqual([['/', 95], ['/vol', null]]);
-    expect(s.missing).toEqual(['/root/vol (no access)', '/root/my vol (no access)', '/root/data (no access)']);
+    expect(s.missing).toEqual([`/root/vol (${why})`, `/root/my vol (${why})`, `/root/data (${why})`]);
   });
 
   it('a network disk that is broken is still reported', () => {
@@ -237,15 +260,27 @@ describe('disks', () => {
     expect(hangs.missing).toEqual(['/ (no answer)', '/var/bind (no answer)', '/data (no answer)']);
   });
 
-  it('the parts of a ZFS pool are one disk, a part with a quota is its own', () => {
-    expect(disksOf({
+  describe('ZFS', () => {
+    const M = 1024;
+    const pool = {
       MOUNTS: 'tank/ROOT/u / zfs rw 0 0\ntank/home /home zfs rw 0 0\ntank/home /mnt/home zfs rw 0 0\ntank/small /srv/small zfs rw 0 0\nfast /fast zfs rw 0 0',
-      DF: 'tank/ROOT/u 1100 100 1000 10% /\ntank/home 9800 8800 1000 90% /home\ntank/home 9800 8800 1000 90% /mnt/home\ntank/small 50 50 0 100% /srv/small\nfast 2000 1000 1000 50% /fast', INODES: '',
-    })).toEqual([
-      { mount: '/', size: 9900 * 1024, free: 1000 * 1024, usedPercent: expect.closeTo(89.9), inodesUsedPercent: null, network: false },
-      expect.objectContaining({ mount: '/srv/small', usedPercent: 100 }),
-      expect.objectContaining({ mount: '/fast', usedPercent: 50 }),
-    ]);
+      // What is free is rounded to the record size of each part.
+      DF: `tank/ROOT/u ${1100 * M} ${100 * M} ${1000 * M} 10% /\ntank/home ${9800 * M} ${8800 * M} ${1000 * M - 896} 90% /home\ntank/home ${9800 * M} ${8800 * M} ${1000 * M - 896} 90% /mnt/home\n`
+        + `tank/small ${50 * M} ${50 * M} 0 100% /srv/small\nfast ${2000 * M} ${1000 * M} ${1000 * M} 50% /fast`, INODES: '',
+    };
+    const others = [expect.objectContaining({ mount: '/srv/small', usedPercent: 100 }), expect.objectContaining({ mount: '/fast', usedPercent: 50 })];
+
+    it('the parts of a pool are one disk, a part with a quota is its own', () => {
+      const [first, ...rest] = disksOf(pool)!;
+      expect(first).toMatchObject({ mount: '/', free: 1000 * M * 1024, usedPercent: expect.closeTo(89.9), network: false });
+      expect(rest).toEqual(others);
+    });
+
+    it('a pool is as full as ZFS says, with its volumes and what is not mounted', () => {
+      const [first, ...rest] = disksOf({ ...pool, ZFS: `tank\t${19000 * M * 1024}\t${1000 * M * 1024}\nempty\t0\t0\nodd` })!;
+      expect(first).toMatchObject({ mount: '/', size: 20000 * M * 1024, free: 1000 * M * 1024, usedPercent: 95 });
+      expect(rest).toEqual(others);
+    });
   });
 
   it('an answer that was cut off keeps what had arrived', () => {

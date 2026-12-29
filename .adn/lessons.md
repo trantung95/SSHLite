@@ -22,6 +22,16 @@ LESSONS:
 12. A build in the background that ends with `; echo "exit $?"` always reports success. Read the printed code, not the state of the task.
 13. Two sessions share the test servers: container names and ports are fixed (2201-2216, 2230-2234), and 2207 and 2208 are used by both the FTP and the search servers. When one port is taken, `compose up` fails as a whole and no test runs. Agree with the other session who uses which servers. Chaos needs all eight: with the five of `docker-compose.multios.yml` stopped it fails with "sessions that checked nothing", which is not a fault of the product.
 14. Look at the recordings of a new screen as a user would. They showed that the folders and ports a click asks for appeared below the window; no test had noticed.
+15. `kill -9` does not end a process in state D, for example `df` on an sshfs or rclone disk whose program no longer answers. A shell that then runs `wait` hangs with it, and each new check adds one more. Let a trapped signal interrupt the `wait`, look for the stuck process before asking that disk again, and test with a real one (`test-docker/monitor/stuck-disk.py`).
+16. An SSH channel stays open while any process on the server still holds its output. When the answer has a known last line, stop at that line instead of waiting for the channel to close.
+17. Two Jest runs in one folder lock its files on Windows, and an edit during that time fails with `OSError 22`. One run per folder.
+18. `systemd` in a test container works without `privileged`: `SYS_ADMIN`, a private cgroup that is mounted writable again, and `/dev/fuse` when the test needs a FUSE disk.
+19. Do not search for a process with `ps` in a script for unknown servers: slim images have none, and under `LC_ALL=C` it prints `?` for letters that are not ASCII. `/proc/PID/stat` and `/proc/PID/cmdline` have both. Look only at the names you want: reading the command line of any stuck process can hang too.
+20. Marks between parts of an answer need a random word in every script, not only where a name is printed today. `===SCANNED===` could be the name of a folder, and a login banner moved the first mark.
+21. `du` separates entries with line breaks, and names can hold line breaks and digits. A name cannot hold a slash, so only a line with the folder in front is a new entry.
+22. A container with lxcfs has its own `/proc/uptime` and `/proc/meminfo` while `/proc/PID/stat` still counts from the start of the host. Never subtract one from the other without the shift between the two clocks.
+23. `df` does not know how full a ZFS pool is: volumes and datasets without a mount are missing. A kernel without the feature is no reason to skip the test: a virtual machine in a container (`/dev/kvm`, not privileged) found nine faults that recorded answers had not.
+24. The servers of `docker-compose.ci.yml` need `bash test-docker/generate-test-keys.sh` first, also in a new worktree. Without it Docker makes an empty key folder, the key tests are skipped and copying a public key fails with `Permission denied`.
 
 ## 2026-12-23 - Hosts panel sweep: every feature, real servers, several operating systems
 

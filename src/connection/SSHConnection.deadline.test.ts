@@ -57,6 +57,32 @@ describe('a command that finishes', () => {
     expect(exec).toHaveBeenCalledWith('df', expect.any(Function));
   });
 
+  it('is complete with its last line, also when something on the server keeps the channel open', async () => {
+    const result = connection.execWithDeadline('df', 5000, undefined, '===END===');
+    await settle();
+    channel.emit('data', Buffer.from('one\n===EN'));
+    channel.emit('data', Buffer.from('D===\n'));
+    channel.stderr.emit('data', Buffer.from('late'));
+    await jest.advanceTimersByTimeAsync(400);
+    expect(await result).toEqual({ stdout: 'one\n===END===\n', stderr: 'late', code: null, finished: true });
+    expect(channel.told).toEqual(['signal TERM', 'close']);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('a last line in the middle of the output ends nothing', async () => {
+    const result = connection.execWithDeadline('du', 5000, undefined, '===END===');
+    await settle();
+    channel.emit('data', Buffer.from('a\n===END===\n'));
+    channel.emit('data', Buffer.from('b\n'));
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(channel.told).toEqual([]);
+    channel.emit('data', Buffer.from('===END===\n'));
+    channel.emit('close', 0);
+    expect(await result).toMatchObject({ stdout: 'a\n===END===\nb\n===END===\n', code: 0, finished: true });
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(channel.told).toEqual([]);
+  });
+
   it('ended by a signal on the server: finished, without a code', async () => {
     const { result } = await run();
     channel.emit('close', null, 'KILL');

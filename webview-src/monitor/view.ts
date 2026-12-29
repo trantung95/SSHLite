@@ -320,6 +320,11 @@ function folderScan(view: ServerView, state: PageState, scan: FolderScan): HTMLE
       h('span', null, `This folder could not be measured. ${scan.error ?? ''} `, button({ act: 'scan', arg: scan.path, disabled: lost }, 'Try again'))),
     scan.status === 'done' && scan.partial && h('p', { class: 'warn alert' }, icon('warn'),
       h('span', null, 'Not everything was measured before the time was up. Folders can be missing here.')),
+    scan.status === 'done' && (scan.otherDisks.length > 0 || scan.subvolumes) && h('p', { class: 'split', 'data-key': 'other disks' },
+      scan.otherDisks.length > 0 && ['Not counted, because each is a disk of its own: ',
+        limited(state, `other disks ${scan.path}`, scan.otherDisks, 'disks').shown.flatMap((path, i): Child[] => [i > 0 && ', ', button({ act: 'scan', arg: path, disabled: lost }, path)]), '. '],
+      scan.subvolumes && 'Subvolumes of btrfs that are not mounted are not counted.'),
+    scan.status === 'done' && limited(state, `other disks ${scan.path}`, scan.otherDisks, 'disks').more,
     (scan.children.length > 0 || scan.status === 'done') && table(['Folder', 'Share', { title: 'Size', class: 'n' }, ACTION], [
       ...shown.map((c) => h('tr', { 'data-key': c.path },
         cell('path', button({ act: 'scan', arg: c.path, disabled: lost }, `${c.name}/`)),

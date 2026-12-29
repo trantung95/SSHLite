@@ -17,6 +17,7 @@ Go from the full disk to the folder that uses the space. Instead of `df` and `du
 ## Good to know
 
 - Measuring a large disk can take a minute. **Stop** ends it.
+- Another disk that is mounted inside the folder is not counted. It is named above the list; click it to measure it.
 - Folders that your account may not read are counted and shown as a number. Their size is not included.
 
 ## See also

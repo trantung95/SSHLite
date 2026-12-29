@@ -469,7 +469,7 @@ export class MonitorPanel implements PageOwner {
     return [
       ...(this.snapshot?.disks ?? []).map((d) => d.mount),
       ...this.findings.flatMap((f) => f.folder ?? []),
-      ...(this.scan ? [...this.scan.trail, ...this.scan.children.map((c) => c.path)] : []),
+      ...(this.scan ? [...this.scan.trail, ...this.scan.children.map((c) => c.path), ...this.scan.otherDisks] : []),
     ];
   }
 
@@ -485,7 +485,7 @@ export class MonitorPanel implements PageOwner {
     const show = (change: Partial<FolderScan>) => {
       this.scan = {
         path, trail, status: 'done', error: null, seconds: Math.round((Date.now() - start) / 1000),
-        total: null, children: [], files: null, denied: 0, partial: false, ...change,
+        total: null, children: [], files: null, denied: 0, partial: false, otherDisks: [], subvolumes: false, ...change,
       };
       this.page.update();
     };

@@ -1502,11 +1502,14 @@ export class SSHConnection implements ISSHConnection {
    * gone. After `ms` milliseconds, or when `signal` is aborted, the channel is closed.
    * At the deadline this resolves with what has arrived so far and `finished: false`; it
    * rejects when it was aborted or when the connection was lost.
+   * Output that ends with `lastLine` is complete, also when a process that cannot be ended
+   * still holds the channel open.
    */
   async execWithDeadline(
     command: string,
     ms: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    lastLine?: string
   ): Promise<{ stdout: string; stderr: string; code: number | null; finished: boolean }> {
     if (!this._client || this.state !== ConnectionState.Connected) {
       throw new ConnectionError('Not connected');
@@ -1555,7 +1558,15 @@ export class SSHConnection implements ISSHConnection {
         opened.on('error', (err: Error) => { if (end()) { reject(new SFTPError(`Failed to execute command: ${err.message}`, err)); } });
         opened.stderr.on('error', () => { /* reported by the channel itself */ });
         if (ended) { closeChannel(); return; }
-        opened.on('data', (data: Buffer) => { stdoutChunks.push(data); });
+        let tail = '';
+        opened.on('data', (data: Buffer) => {
+          stdoutChunks.push(data);
+          if (!lastLine) { return; }
+          tail = (tail + data.subarray(-lastLine.length - 2).toString('latin1')).slice(-lastLine.length - 2);
+          // What the command wrote to stderr can still be on its way, or this was only the end of a packet.
+          const isComplete = () => tail.endsWith(`\n${lastLine}\n`);
+          if (isComplete()) { setTimeout(() => { if (isComplete() && end()) { closeChannel(); resolve(result(true)); } }, 300); }
+        });
         opened.stderr.on('data', (data: Buffer) => { stderrChunks.push(data); });
         opened.on('close', (code: number | null | undefined, exitSignal?: string) => {
           const cutOff = this.hasNoResult(code, exitSignal);

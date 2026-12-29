@@ -291,7 +291,8 @@ export class CommandGuard {
     connection: SSHConnection,
     command: string,
     ms: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    lastLine?: string
   ): Promise<{ stdout: string; stderr: string; code: number | null; finished: boolean }> {
     assertCapability(connection, 'supportsExec');
     const semaphore = this.getSemaphore(connection.id);
@@ -304,7 +305,7 @@ export class CommandGuard {
       throw error;
     });
     try {
-      const result = await connection.execWithDeadline(command, Math.max(1, ms - (Date.now() - start)), signal);
+      const result = await connection.execWithDeadline(command, Math.max(1, ms - (Date.now() - start)), signal, lastLine);
       semaphore.recordSuccess();
       diagLog('command-guard', 'execWithDeadline/done', {
         connectionId: connection.id, finished: result.finished, totalMs: Date.now() - start, bytes: result.stdout.length,

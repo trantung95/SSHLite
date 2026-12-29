@@ -2,7 +2,7 @@ import type { SSHConnection } from '../../connection/SSHConnection';
 import { diagLog, infoLog } from '../../utils/diagnosticLog';
 import { shCommand } from '../../utils/remoteShell';
 import { CommandGuard } from '../CommandGuard';
-import { linesOf, makeNonce, readSections, WATCHDOG, withSections, type Sections } from './script';
+import { linesOf, makeNonce, readSections, WAITING, WATCHDOG, withSections, type Sections } from './script';
 import type { CpuUse, DiskActivity, DiskUse, FailedService, MemoryUse, NetworkUse, ProcessUse, Snapshot } from './types';
 
 export const CHECK_DEADLINE_MS = 10_000;
@@ -33,11 +33,12 @@ const LINUX_CHECK = `
   E LOAD; cat /proc/loadavg;
   E MEM; cat /proc/meminfo;
   E ARC; grep -E "^(size|c_min) " /proc/spl/kstat/zfs/arcstats 2>/dev/null;
+  E LXCFS; grep "^lxcfs /proc/" /proc/mounts;
   E PSI; for r in cpu memory io; do echo "$r $(grep "^some" /proc/pressure/$r 2>/dev/null)"; done;
   E LIMIT; for f in cpuset.cpus.effective cpuset/cpuset.cpus cpu.max memory.max memory.current cpu/cpu.cfs_quota_us cpu/cpu.cfs_period_us memory/memory.limit_in_bytes memory/memory.usage_in_bytes;
   do [ -r "/sys/fs/cgroup/$f" ] && echo "\${f##*/} $(cat "/sys/fs/cgroup/$f")"; done;
   grep -hE "^(total_)?inactive_file " /sys/fs/cgroup/memory.stat /sys/fs/cgroup/memory/memory.stat 2>/dev/null;
-  grep -h "^oom_kill " /sys/fs/cgroup/memory.events 2>/dev/null;
+  grep -h "^oom_kill " /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null;
   E MEMBER; for i in /sys/class/net/*; do [ -e "$i/master" ] && echo "\${i##*/}"; done;
   E CARD; for i in /sys/class/net/*; do [ -e "$i/device" ] && [ ! -e "$i/master/device" ] && echo "\${i##*/}"; done;
   E BLOCK; ls /sys/block 2>/dev/null;
@@ -65,27 +66,34 @@ const NOT_DISKS = 'proc|sysfs|devtmpfs|devpts|cgroup*|pstore|bpf|tracefs|debugfs
   + '|devfs|fdescfs|procfs|linprocfs|linsysfs';
 /** Answered by another computer or another program, so perhaps never */
 const REMOTE_DISKS = 'nfs|nfs4|cifs|smb3|smbfs|ceph|glusterfs|lustre|beegfs|gpfs|afs|ncpfs|davfs|9p|fuse|fuse.*';
+/** Asked one by one, so that one that never answers hides nothing else. NTFS and exFAT can be a fuseblk. */
+const ASKED_ALONE = `${REMOTE_DISKS}|fuseblk|virtiofs`;
 
 /**
  * What can hang for ever, on a channel of its own. Every part gets three seconds on the server.
- * The remote disks come last and one by one, so that one that is gone hides nothing else.
+ * The disks of ASKED_ALONE come last.
  * What df says about a disk that it could not read goes into the section, see NO_ACCESS.
+ * A df that cannot be ended stays on the server until its disk is back, so a disk with two of
+ * them is not asked again: there would be one more after every check. One is not enough to stop,
+ * because another disk may have taken the place of the one it waits for. The same goes for zfs.
  */
 export const slowScript = (nonce: string): string => withSections(nonce, `
   ${WATCHDOG}
-  T() { "$@" & p=$!; W 3 $p; wait $p; c=$?; kill $w 2>/dev/null; return $c; };
-  set -f;
+  T() { "$@" & p=$!; W 3 $p; wait $p; c=$?; kill $w 2>/dev/null; wait $w; return $c; };
+  ${WAITING}
   if [ -d /run/systemd/system ]; then E SYSTEMD;
   R=$(T systemctl list-units --type=service --state=running --no-legend --no-pager --plain) && E RUNNING && echo "$R";
   F=$(T systemctl list-units --state=failed,auto-restart,auto-restart-queued --no-legend --no-pager --plain) && { E FAILED; F=$(echo "$F" | awk 'NF{print ($1=="*"||$1=="●")?$2:$1}');
   [ -n "$F" ] && T systemctl show --no-pager -p Id -p Description -p SubState -p Result -p ExecMainStatus -p StateChangeTimestampMonotonic -- $F; E BOOTED; cat /proc/uptime; };
   fi;
+  if { cat /proc/mounts 2>/dev/null || mount; } | grep -qE " zfs |[(]zfs,"; then PATH=$PATH:/usr/sbin:/sbin;
+  case "$D" in *"zfs list "*"zfs list "*) ;; *) E ZFS; T zfs list -Hp -d 0 -o name,used,avail 2>/dev/null;; esac; fi;
   if [ -r /proc/mounts ]; then E MOUNTS; cat /proc/mounts; set --;
-  while read -r d m t o; do case "$t" in ${NOT_DISKS}|${REMOTE_DISKS}) continue;; overlay) [ "$m" = / ] || continue;; esac; set -- "$@" "$(printf %b "$m")"; done < /proc/mounts;
+  while read -r d m t o; do case "$t" in ${NOT_DISKS}|${ASKED_ALONE}) continue;; overlay) [ "$m" = / ] || continue;; esac; set -- "$@" "$(printf %b "$m")"; done < /proc/mounts;
   [ $# -gt 0 ] && { E DF; T df -kP "$@" 2>&1; E INODES; T df -iP "$@"; };
-  set --; while read -r d m t o; do case "$t" in ${NOT_DISKS}) continue;; ${REMOTE_DISKS}) set -- "$@" "$(printf %b "$m")";; esac; done < /proc/mounts;
-  E REMOTE; P=; for m in "$@"; do df -kP "$m" 2>&1 & P="$P $!"; done;
-  [ -n "$P" ] && { W 3 $P; wait $P; kill $w 2>/dev/null; };
+  set --; while read -r d m t o; do case "$t" in ${NOT_DISKS}) continue;; ${ASKED_ALONE}) set -- "$@" "$(printf %b "$m")";; esac; done < /proc/mounts;
+  E REMOTE; P=; for m in "$@"; do case "$D" in *"df -kP $m ]"*"df -kP $m ]"*) continue;; esac; df -kP "$m" 2>&1 & P="$P $!"; done;
+  [ -n "$P" ] && { W 3 $P; wait $P; kill $w 2>/dev/null; wait $w; };
   else E MOUNTED; mount; E DF; T df -kPl 2>/dev/null || T df -kP; fi;
   E END;`);
 
@@ -100,6 +108,18 @@ function table(lines: string[]): Map<string, string> {
     const match = /^([^\s:]+):?\s+(.*)$/.exec(line.trim());
     return match ? [match[1], match[2].trim()] : [line, ''];
   }));
+}
+
+/**
+ * lxcfs gives a container some files of /proc with its own numbers; all others are still those of
+ * the host.
+ */
+const isOwn = (s: Sections, file: string) => linesOf(s, 'LXCFS').some((line) => line.split(' ')[1] === `/proc/${file}`);
+
+/** From the start of the host, which start times count from, to the start of the uptime */
+function clockShift(s: Sections): number {
+  const first = isOwn(s, 'uptime') ? rawProcesses(linesOf(s, 'PS2')).find((p) => p.pid === 1) : undefined;
+  return first ? Number(first.start) / Number(linesOf(s, 'UNIT')[0]) : 0;
 }
 
 const clampPercent = (value: number) => Math.min(100, Math.max(0, value));
@@ -193,7 +213,7 @@ function readMemory(s: Sections, seconds: number, page: number, limit: number | 
   if (limit !== null) {
     const current = toNumber(limits.get('memory.current') ?? limits.get('memory.usage_in_bytes'));
     if (current === null) { return null; }
-    const cache = Math.min(current, toNumber(limits.get('inactive_file') ?? limits.get('total_inactive_file')) ?? 0);
+    const cache = Math.min(current, toNumber(limits.get('total_inactive_file') ?? limits.get('inactive_file')) ?? 0);
     return {
       total: limit, available: Math.max(0, limit - current + cache), cache, swapTotal: null, swapUsed: null,
       swapIn: null, pressure: null, killed: toNumber(limits.get('oom_kill')),
@@ -204,12 +224,15 @@ function readMemory(s: Sections, seconds: number, page: number, limit: number | 
   // The cache of ZFS counts as used memory there, although it shrinks when a program needs room.
   const arc = table(linesOf(s, 'ARC').map((line) => line.replace(/^(\S+)\s+\d+\s+/, '$1 ')));
   const spare = Math.max(0, (toNumber(arc.get('size')) ?? 0) - (toNumber(arc.get('c_min')) ?? 0));
-  const usable = Math.min(total, available + spare);
+  const own = isOwn(s, 'meminfo');
+  const usable = Math.min(total, available + (own ? 0 : spare));
   const swapTotal = bytes('SwapTotal');
   const swapFree = bytes('SwapFree');
+  // While memory is in motion, lxcfs can report more free swap than there is.
+  const swapUsed = swapTotal === 0 ? 0 : swapTotal === null || swapFree === null || swapFree > swapTotal ? null : swapTotal - swapFree;
   return {
     total, available: usable, cache: Math.max(0, usable - free), swapTotal,
-    swapUsed: swapTotal === null || swapFree === null ? null : swapTotal - swapFree, ...rest, killed: toNumber(vm[1].get('oom_kill')),
+    swapUsed, ...rest, killed: own ? toNumber(limits.get('oom_kill')) : toNumber(vm[1].get('oom_kill')),
   };
 }
 
@@ -236,7 +259,7 @@ function readNetwork(s: Sections, seconds: number): NetworkUse[] | null {
 }
 
 function readDiskActivity(s: Sections, seconds: number): DiskActivity | null {
-  const disks = new Set(linesOf(s, 'BLOCK').map((l) => l.trim()).filter((name) => !/^(loop|ram|zram|dm-|md|sr|fd)/.test(name)));
+  const disks = new Set(linesOf(s, 'BLOCK').map((l) => l.trim()).filter((name) => !/^(loop|ram|zram|dm-|md|sr|fd|zd)/.test(name)));
   const sample = (n: number) => new Map(linesOf(s, `IO${n}`).flatMap((line) => {
     const v = line.trim().split(/\s+/);
     return disks.has(v[2]) ? [[v[2], v.slice(3).map(Number)] as const] : [];
@@ -261,13 +284,13 @@ function readDiskActivity(s: Sections, seconds: number): DiskActivity | null {
   return activity;
 }
 
-interface Mount { device: string; mount: string; type: string; readOnly?: boolean }
+interface Mount { device: string; mount: string; type: string; readOnly?: boolean; subvolume?: string }
 
 function readMounts(s: Sections): Mount[] {
   const plain = (text: string) => text.replace(/\\([0-7]{3})/g, (_, code) => String.fromCharCode(parseInt(code, 8)));
   const linux = linesOf(s, 'MOUNTS').flatMap((line) => {
-    const [device, mount, type] = line.split(' ');
-    return type ? [{ device: plain(device), mount: plain(mount), type }] : [];
+    const [device, mount, type, options] = line.split(' ');
+    return type ? [{ device: plain(device), mount: plain(mount), type, subvolume: /subvolid=\d+/.exec(options)?.[0] }] : [];
   });
   // "/dev/disk5s1 on /Volumes/App (hfs, local, read-only)"; OpenBSD writes "on / type ffs (local)"
   const others = linesOf(s, 'MOUNTED').flatMap((line) => {
@@ -288,18 +311,37 @@ function readDf(lines: string[]): Array<{ device: string; mount: string; size: n
 
 const matches = (list: string, type: string) => list.split('|').some((p) => (p.endsWith('*') ? type.startsWith(p.slice(0, -1)) : p === type));
 
-/** Why df could not look, when the disk itself may be fine. busybox has one text for every reason. */
+/** Why df could not look, when the disk itself may be fine */
 const NO_ACCESS = /Permission denied|Operation not permitted|Required key not available|No such file or directory|can't find mount point/;
+/** busybox has this one text for every reason, also for a network disk that is gone */
+const NO_REASON = /can't find mount point/;
+
+const isNetwork = (type: string) => matches(REMOTE_DISKS, type);
+
+/** Files that a container gets from its host, the inner parts of macOS, and disk images, which are always full */
+const isHidden = ({ mount, type, readOnly }: Mount) => matches(NOT_DISKS, type) || /^\/etc\/(hosts|hostname|resolv\.conf)$/.test(mount)
+  || /^\/System\/Volumes\/(?!Data$)/.test(mount) || (mount !== '/' && (readOnly || type === 'overlay' || type === 'nullfs'));
+
+/** What "du -x" leaves out of a folder, because it is a disk of its own */
+export function disksInside(folder: string, s: Sections): { disks: string[]; subvolumes: boolean } {
+  const mounts = new Map(readMounts(s).map((m) => [m.mount, m]));
+  const isIn = (path: string, parent: string) => path !== parent && path.startsWith(parent.replace(/\/?$/, '/'));
+  const [own] = [...mounts.values()].filter((m) => m.mount === folder || isIn(folder, m.mount)).sort((a, b) => b.mount.length - a.mount.length);
+  const isSame = (m: Mount) => m.device.startsWith('/') && m.device === own?.device && m.subvolume === own.subvolume;
+  // With a slash at the end, whatever is inside a folder follows directly after it.
+  const others = [...mounts.values()].filter((m) => isIn(m.mount, folder) && m.type !== 'tmpfs' && !isHidden(m) && !isSame(m)).map((m) => `${m.mount}/`).sort();
+  const disks: string[] = [];
+  for (const disk of others) {
+    if (!disks.length || !disk.startsWith(disks[disks.length - 1])) { disks.push(disk); }
+  }
+  return { disks: disks.map((d) => d.slice(0, -1)), subvolumes: own?.type === 'btrfs' };
+}
 
 function readDisks(s: Sections): { disks: DiskUse[] | null; missing: string[] } {
   const mounts = new Map(readMounts(s).map((m) => [m.mount, m]));
   const inodes = new Map(readDf(linesOf(s, 'INODES')).map((d) => [d.mount, d.percent]));
   const lines = [...linesOf(s, 'DF'), ...linesOf(s, 'REMOTE')];
   const rows = readDf(lines);
-  const isNetwork = (type: string) => matches(REMOTE_DISKS, type);
-  // Files that a container gets from its host, the inner parts of macOS, and disk images, which are always full
-  const isHidden = ({ mount, type, readOnly }: Mount) => matches(NOT_DISKS, type) || /^\/etc\/(hosts|hostname|resolv\.conf)$/.test(mount)
-    || /^\/System\/Volumes\/(?!Data$)/.test(mount) || (mount !== '/' && (readOnly || type === 'overlay' || type === 'nullfs'));
   // One disk can be mounted in several places
   const keyOf = ({ device, mount, type }: Mount) => (type === 'zfs' ? `zfs ${device}` : device.startsWith('/') && !isNetwork(type) ? `device ${device}` : `mount ${mount}`);
   const seen = new Map<string, DiskUse>();
@@ -318,18 +360,37 @@ function readDisks(s: Sections): { disks: DiskUse[] | null; missing: string[] } 
   }
 
   const disks: DiskUse[] = [];
+  const poolOf = (key: string) => (key.startsWith('zfs ') ? key.slice(4).split('/')[0] : null);
+  // Volumes and what is not mounted use space that df does not know about.
+  const wholes = new Map(linesOf(s, 'ZFS').flatMap((line) => {
+    const [name, used, free] = line.split('\t');
+    return Number(used) + Number(free) > 0 ? [[name, { used: Number(used), free: Number(free) }] as const] : [];
+  }));
+  const mostFree = new Map<string, number>();
+  for (const [key, { free }] of seen) {
+    const pool = poolOf(key);
+    if (pool) { mostFree.set(pool, Math.max(free!, mostFree.get(pool) ?? 0)); }
+  }
   const pools = new Map<string, DiskUse>();
   for (const [key, disk] of seen) {
     // The parts of a ZFS pool share what is free, so they are one disk. A part with a quota has less.
-    const pool = key.startsWith('zfs ') ? `${key.split('/')[0]} ${disk.free}` : null;
-    const other = pool && pools.get(pool);
+    // df rounds to the record size of each part, which is rarely more than 1 MB.
+    const pool = poolOf(key);
+    const whole = pool === null ? undefined : wholes.get(pool);
+    const shared = pool !== null && Math.abs((whole?.free ?? mostFree.get(pool)!) - disk.free!) <= 1024 ** 2;
+    const other = shared ? pools.get(pool) : undefined;
     if (other) {
-      other.size! += disk.size! - disk.free!;
-      other.usedPercent = (other.size! - other.free!) * 100 / other.size!;
+      if (!whole) {
+        other.size! += disk.size! - disk.free!;
+        other.usedPercent = (other.size! - other.free!) * 100 / other.size!;
+      }
       if (disk.mount.length < other.mount.length) { other.mount = disk.mount; }
       continue;
     }
-    if (pool) { pools.set(pool, disk); }
+    if (shared) {
+      pools.set(pool, disk);
+      if (whole) { Object.assign(disk, { size: whole.used + whole.free, free: whole.free, usedPercent: whole.used * 100 / (whole.used + whole.free) }); }
+    }
     disks.push(disk);
   }
 
@@ -339,8 +400,9 @@ function readDisks(s: Sections): { disks: DiskUse[] | null; missing: string[] } 
   for (const from of mounts.values()) {
     const { mount, type } = from;
     if (answered.has(mount) || isHidden(from) || type === 'tmpfs' || seen.has(keyOf(from))) { continue; }
-    if (refused.some((line) => [` ${mount}: `, `'${mount}': `, `\`${mount}': `].some((name) => line.includes(name)))) {
-      missing.push(`${mount} (no access)`);
+    const why = refused.find((line) => [` ${mount}: `, `'${mount}': `, `\`${mount}': `].some((name) => line.includes(name)));
+    if (why) {
+      missing.push(`${mount} (${NO_REASON.test(why) ? 'could not be read' : 'no access'})`);
     } else if (isNetwork(type) && s.has('REMOTE')) {
       disks.push({ mount, size: null, free: null, usedPercent: null, inodesUsedPercent: null, network: true });
     } else {
@@ -355,9 +417,9 @@ const RESULTS: Record<string, string> = {
   'start-limit-hit': 'started too often', 'oom-kill': 'lack of memory', resources: 'not enough resources', protocol: 'did not report that it was ready',
 };
 
-function readServices(s: Sections): Snapshot['services'] {
+function readServices(s: Sections, shift: number): Snapshot['services'] {
   if (!s.has('RUNNING') || !s.has('FAILED') || !s.has('BOOTED')) { return null; }
-  const uptime = Number(linesOf(s, 'BOOTED')[0]?.split(' ')[0]);
+  const uptime = Number(linesOf(s, 'BOOTED')[0]?.split(' ')[0]) + shift;
   const failed = (s.get('FAILED') ?? '').split(/\n\s*\n/).flatMap((block): FailedService[] => {
     const value = new Map(block.split('\n').map((line) => { const at = line.indexOf('='); return [line.slice(0, at), line.slice(at + 1)] as const; }));
     const name = value.get('Id');
@@ -390,13 +452,14 @@ function readLinuxProcesses(s: Sections, nonce: string, processors: number | nul
   const commands = new Map([...args].map(([pid, a]) => [pid, a.command]));
   const own = ownProcesses([...before, ...now], commands, nonce, toNumber(linesOf(s, 'SELF')[0]));
   const seconds = to - from;
+  const shift = clockShift(s);
   return now.filter((p) => !own.has(p.pid)).map((p) => {
     const known = args.get(p.pid);
     const command = known?.command || p.name;
     // Started since the first sample: all of its time was used in between.
-    const spent = p.ticks - (old.get(`${p.pid}@${p.start}`) ?? (Number(p.start) / tick >= from ? 0 : p.ticks));
+    const spent = p.ticks - (old.get(`${p.pid}@${p.start}`) ?? (Number(p.start) / tick >= from + shift ? 0 : p.ticks));
     const cpu = seconds > 0 ? Math.max(0, spent) / tick / seconds * 100 : null;
-    const age = to - Number(p.start) / tick;
+    const age = to + shift - Number(p.start) / tick;
     return {
       pid: p.pid, user: known?.user ?? null, name: known?.command ? programName(command) : p.name, command,
       cpu: cpu === null ? null : Math.min(cpu, 100 * Math.max(1, Math.ceil(processors ?? 4096))),
@@ -421,7 +484,7 @@ function parseLinux(s: Sections, nonce: string): Partial<Snapshot> {
   const cpuLimit = allowed < (real ?? Infinity) ? allowed : null;
   const memoryTotal = Number(/MemTotal:\s+(\d+)/.exec(s.get('MEM') ?? '')?.[1]) * 1024;
   const allowedMemory = toNumber(limit.get('memory.max') ?? limit.get('memory.limit_in_bytes'));
-  const memoryLimit = allowedMemory !== null && allowedMemory > 0 && !(allowedMemory >= memoryTotal) ? allowedMemory : null;
+  const memoryLimit = allowedMemory !== null && allowedMemory > 0 && !(allowedMemory > memoryTotal) ? allowedMemory : null;
   const processors = cpuLimit ?? real;
   const [kernel, ...release] = linesOf(s, 'OS');
   const processes = readLinuxProcesses(s, nonce, processors);
@@ -511,7 +574,7 @@ export function parseCheck(output: string, slow: string | null, nonce: string, a
   const missing = [...main.missing!];
   const { disks, missing: missingDisks } = readDisks(rest);
   missing.push(...missingDisks);
-  const services = readServices(rest);
+  const services = readServices(rest, clockShift(s));
   if (linux && !services) {
     missing.push(!rest.size || rest.has('SYSTEMD') ? 'services (no answer)' : 'services (this server does not use systemd)');
   }
@@ -528,7 +591,7 @@ export async function collectUnix(connection: SSHConnection, signal?: AbortSigna
   // With one free channel the second command waits for the first, so the numbers go before the disks.
   const mainly = guard.execWithDeadline(connection, shCommand(checkScript(nonce)), CHECK_DEADLINE_MS, signal);
   // Settled on its own: when the first command fails, nobody waits for this one any more.
-  const slowly = guard.execWithDeadline(connection, shCommand(slowScript(nonce)), DISKS_DEADLINE_MS, signal).then(
+  const slowly = guard.execWithDeadline(connection, shCommand(slowScript(nonce)), DISKS_DEADLINE_MS, signal, `===END:${nonce}===`).then(
     ({ stdout, finished }) => {
       if (!finished) { infoLog('monitor-collect', 'slow/deadline', { connectionId: connection.id, bytes: stdout.length }); }
       return stdout;

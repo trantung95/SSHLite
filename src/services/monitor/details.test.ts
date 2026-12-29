@@ -11,6 +11,15 @@ var guard = { execWithDeadline: jest.fn() };
 const unix = { id: 'u', host: { name: 'web' } } as unknown as SSHConnection;
 const windows = { id: 'w', host: { name: 'win' }, isWindowsServer: true } as unknown as SSHConnection;
 const answer = (over: object) => guard.execWithDeadline.mockResolvedValue({ stdout: '', stderr: '', code: 0, finished: true, ...over });
+/** What the server sends back for a scan: the disks it has, and what du wrote */
+const scanned = (sizes: string, { mounts = '', section = 'MOUNTS', before = '', cutOff = false, stderr = '' } = {}) =>
+  guard.execWithDeadline.mockImplementation(async (_connection: unknown, command: string) => {
+    const mark = (name: string) => `\n===${name}:${/M=:([0-9a-f]{24})/.exec(command)![1]}===\n`;
+    return {
+      stdout: `${before}${mark(section)}${mounts}${mark('SIZES')}${sizes}${cutOff ? '' : mark('END')}`,
+      stderr, code: cutOff ? null : 0, finished: !cutOff,
+    };
+  });
 const sentCommand = (): string => guard.execWithDeadline.mock.calls[0][1];
 
 /** The words a POSIX shell makes of a command. Fails when anything outside quotes could mean something to it. */
@@ -32,7 +41,8 @@ beforeEach(() => guard.execWithDeadline.mockReset());
 
 describe('parseDu', () => {
   const END = '===SCANNED===\n';
-  const du = (stdout: string, stderr = '', folder = '/srv') => parseDu(folder, stdout, stderr);
+  const du = (stdout: string, stderr = '', folder = '/srv') =>
+    parseDu(folder, stdout.replace(new RegExp(`${END}$`), '').replace(/\n$/, ''), stderr, stdout.endsWith(END));
 
   it('sorts by size and tells the folder itself from what is in it', () => {
     expect(du(`4\t/srv/small\n3000\t/srv/large\n20\t/srv/middle\n3100\t/srv\n${END}`)).toEqual({
@@ -46,7 +56,7 @@ describe('parseDu', () => {
   });
 
   it.each([
-    ['spaces', ' my  files '], ['a tab', 'a\tb'], ['a number and a tab', '5\t6'], ['a line break', 'two\nlines'], ['several line breaks', 'a\n\nb\n'],
+    ['spaces', ' my  files '], ['a tab', 'a\tb'], ['a number and a tab', '5\t6'], ['what looks like another entry', 'x\n9\tsrv\n7\t'], ['a line break', 'two\nlines'], ['several line breaks', 'a\n\nb\n'],
     ['quotes', `it's "a" $(id) \`id\``], ['the end mark', 'x\n===SCANNED===\ny'], ['other letters', 'Ünï 文件'],
   ])('a name with %s', (_what, name) => {
     const sizes = du(`8\t/srv/${name}\n4\t/srv/other\n12\t/srv\n${END}`);
@@ -268,7 +278,7 @@ const STRANGE = [`it's`, 'a "b"', '$(id) `id` $HOME', 'back\\slash\\', '-rf', '-
 describe('scanFolder', () => {
   it.each(STRANGE)('passes on the folder /srv/%s as one word', async (name) => {
     const folder = `/srv/${name}`;
-    answer({ stdout: `4\t${folder}\n===SCANNED===\n` });
+    scanned(`4\t${folder}\n`);
     expect(await scanFolder(unix, folder)).toMatchObject({ total: 4096, partial: false });
     const sent = words(sentCommand());
     expect(sent).toEqual(['sh', '-c', expect.any(String), 'sh', folder]);
@@ -278,16 +288,62 @@ describe('scanFolder', () => {
   });
 
   it('a folder that starts with a dash', async () => {
-    answer({ stdout: '4\t-rf\n===SCANNED===\n' });
+    scanned('4\t-rf\n');
     await scanFolder(unix, '-rf');
     expect(words(sentCommand()).pop()).toBe('-rf');
   });
 
   it('shows what was measured until the deadline', async () => {
-    answer({ stdout: '9\t/srv/a\n30\t/srv/b\n', stderr: "du: cannot read directory '/srv/c': Permission denied\n", code: null, finished: false });
+    scanned('9\t/srv/a\n30\t/srv/b\n', { stderr: "du: cannot read directory '/srv/c': Permission denied\n", cutOff: true });
     expect(await scanFolder(unix, '/srv')).toEqual({
-      total: null, files: null, denied: 1, partial: true, children: [{ path: '/srv/b', name: 'b', size: 30720 }, { path: '/srv/a', name: 'a', size: 9216 }],
+      total: null, files: null, denied: 1, partial: true, otherDisks: [], subvolumes: false, children: [{ path: '/srv/b', name: 'b', size: 30720 }, { path: '/srv/a', name: 'a', size: 9216 }],
     });
+  });
+
+  it.each([
+    ['disks of their own, the outer one only', '/', '/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 /home xfs rw 0 0\nnas:/a /home/me/nas nfs4 rw 0 0\nnas:/b /mnt/my\\040files nfs4 rw 0 0', ['/home', '/mnt/my files'], false],
+    ['only what is inside the folder', '/home', '/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 /home xfs rw 0 0\n/dev/sdc1 /home2 xfs rw 0 0\n/dev/sdd1 /home/a xfs rw 0 0', ['/home/a'], false],
+    ['not the same disk in a second place', '/', '/dev/sda1 / ext4 rw 0 0\n/dev/sda1 /var/bind ext4 rw 0 0', [], false],
+    ['not memory, parts of the system and layers of containers', '/', '/dev/sda1 / ext4 rw 0 0\nproc /proc proc rw 0 0\ntmpfs /run tmpfs rw 0 0\noverlay /var/lib/docker/overlay2/x/merged overlay rw 0 0\n/dev/loop1 /snap/a squashfs ro 0 0', [], false],
+    ['subvolumes of btrfs', '/', '/dev/sda2 / btrfs rw,subvolid=256,subvol=/@ 0 0\n/dev/sda2 /home btrfs rw,subvolid=257,subvol=/@home 0 0\n/dev/sda2 /bind btrfs rw,subvolid=256,subvol=/@/x 0 0', ['/home'], true],
+    ['parts of a ZFS pool', '/tank', 'rpool/ROOT / zfs rw 0 0\ntank /tank zfs rw 0 0\ntank/a /tank/a zfs rw 0 0', ['/tank/a'], false],
+  ])('names what is not counted: %s', async (_name, folder, mounts, otherDisks, subvolumes) => {
+    scanned(`8\t${folder}\n`, { mounts: `${mounts}\n` });
+    expect(await scanFolder(unix, folder)).toMatchObject({ total: 8192, partial: false, otherDisks, subvolumes });
+  });
+
+  it('names the disks inside a folder of macOS', async () => {
+    scanned('8\t/\n', { section: 'MOUNTED', mounts: '/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\ndevfs on /dev (devfs, local, nobrowse)\n/dev/disk3s6 on /System/Volumes/VM (apfs, local)\n/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled)\n' });
+    expect(await scanFolder(unix, '/')).toMatchObject({ total: 8192, otherDisks: ['/System/Volumes/Data'], subvolumes: false });
+  });
+
+  it('a login banner hides nothing', async () => {
+    scanned('8\t/srv\n', { before: 'Welcome to web\n===SIZES===\n9\t/srv/no\n', mounts: '/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 /srv/disk xfs rw 0 0\n' });
+    expect(await scanFolder(unix, '/srv')).toMatchObject({ total: 8192, partial: false, children: [], otherDisks: ['/srv/disk'] });
+  });
+
+  it('the name of a folder cannot end the scan or start another part of it', async () => {
+    const name = 'a\n===SCANNED===\n===END:0123456789abcdef01234567===\n===SIZES===\n9\tb';
+    scanned(`4\t/srv/${name}\n8\t/srv\n`);
+    expect(await scanFolder(unix, '/srv')).toMatchObject({ total: 8192, partial: false, children: [{ path: `/srv/${name}`, size: 4096 }] });
+    const [, command, , , lastLine] = guard.execWithDeadline.mock.calls[0];
+    const end = /^===END:([0-9a-f]{24})===$/.exec(lastLine)![1];
+    expect(command).toContain(`M=:${end};`);
+    await scanFolder(unix, '/srv');
+    expect(guard.execWithDeadline.mock.calls[1][4]).not.toBe(lastLine);
+  });
+
+  it('a folder whose earlier scans still wait for a disk is an error with that reason', async () => {
+    scanned('', { section: 'STUCK' });
+    await expect(scanFolder(unix, '/mnt')).rejects.toThrow('two earlier scans of this folder still wait for a disk that does not answer');
+  });
+
+  it('thousands of disks inside a folder take no time', async () => {
+    const datasets = Array.from({ length: 20_000 }, (_, i) => `tank/d${i} /tank/d${i} zfs rw 0 0\ntank/d${i}/x /tank/d${i}/x zfs rw 0 0`);
+    scanned('8\t/tank\n', { mounts: `tank /tank zfs rw 0 0\n${datasets.join('\n')}\n` });
+    const start = Date.now();
+    expect((await scanFolder(unix, '/tank')).otherDisks).toHaveLength(20_000);
+    expect(Date.now() - start).toBeLessThan(1500);
   });
 
   it('can be stopped', async () => {
@@ -299,28 +355,28 @@ describe('scanFolder', () => {
   });
 
   it('a folder that is not there is an error, one that may not be read is a result', async () => {
-    answer({ stdout: '===SCANNED===\n', stderr: "du: cannot access '/nope': No such file or directory\n" });
+    scanned('', { stderr: "du: cannot access '/nope': No such file or directory\n" });
     await expect(scanFolder(unix, '/nope')).rejects.toThrow("du: cannot access '/nope': No such file or directory");
-    answer({ stdout: '===SCANNED===\n', stderr: "du: cannot read directory '/root': Permission denied\n" });
+    scanned('', { stderr: "du: cannot read directory '/root': Permission denied\n" });
     expect(await scanFolder(unix, '/root')).toMatchObject({ denied: 1, total: null, partial: true });
   });
 
   it('Windows', async () => {
-    fromPowerShell({ files: 100, children: [{ path: 'C:\\Data\\a b', size: 5 }, { path: 'C:\\Data\\big', size: 50 }], denied: 2, late: false });
+    fromPowerShell({ files: 100, children: [{ path: 'C:\\Data\\a b', size: 5 }, { path: 'C:\\Data\\big', size: 50 }], denied: 2, late: false, disks: ['C:\\Data\\z disk', 'C:\\Data\\disk'] });
     expect(await scanFolder(windows, '/C:/Data')).toEqual({
-      total: 155, files: 100, denied: 2, partial: false,
+      total: 155, files: 100, denied: 2, partial: false, otherDisks: ['/C:/Data/disk', '/C:/Data/z disk'], subvolumes: false,
       children: [{ path: '/C:/Data/big', name: 'big', size: 50 }, { path: '/C:/Data/a b', name: 'a b', size: 5 }],
     });
   });
 
   it.each([['/C:', 'C:\\'], ["/C:/it's $(x)", "C:\\it''s $(x)"], ['/D:/a\u2019b', 'D:\\a\u2019\u2019b']])('Windows gets %s as a literal', async (folder, literal) => {
-    fromPowerShell({ files: 0, children: [], denied: 0, late: false });
+    fromPowerShell({ files: 0, children: [], denied: 0, late: false, disks: [] });
     await scanFolder(windows, folder);
     expect(powerShellScript(sentCommand())).toContain(`$path='${literal}'\n`);
   });
 
   it('Windows: the time was up, no answer at all, a refusal', async () => {
-    fromPowerShell({ files: 7, children: [{ path: 'C:\\a', size: 5 }], denied: 0, late: true });
+    fromPowerShell({ files: 7, children: [{ path: 'C:\\a', size: 5 }], denied: 0, late: true, disks: [] });
     expect(await scanFolder(windows, '/C:')).toMatchObject({ total: null, files: 7, partial: true, children: [{ path: '/C:/a', name: 'a', size: 5 }] });
     answer({ finished: false, code: null });
     await expect(scanFolder(windows, '/C:')).rejects.toThrow('No answer in 105 seconds');

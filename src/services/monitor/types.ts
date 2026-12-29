@@ -151,6 +151,10 @@ export interface FolderScan {
   denied: number;
   /** The time was up before everything was measured */
   partial: boolean;
+  /** Disks mounted inside this folder, which are not counted */
+  otherDisks: string[];
+  /** It is on btrfs, where a subvolume is not counted either and may have no mount to tell of it */
+  subvolumes: boolean;
 }
 
 export interface OpenPort {

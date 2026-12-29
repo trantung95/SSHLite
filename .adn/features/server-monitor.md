@@ -37,16 +37,18 @@ Design and the reasons behind it: [`docs/superpowers/specs/2026-12-29-server-mon
 
 ## Known limits
 
-- The folder scan stays on one file system, so for `/` it leaves out other btrfs subvolumes and ZFS datasets.
-- BusyBox `df` has one text for every reason. A network disk that is gone is then shown as "(no access)".
+- The folder scan stays on one file system. Disks, btrfs subvolumes and ZFS datasets that are mounted inside the folder are named above the list, each with a button to measure it. A btrfs subvolume without a mount cannot be named; the page says that such subvolumes are not counted.
+- BusyBox `df` has one text for every reason. Such a disk is listed as "(could not be read)".
 - FreeBSD: folders that are mounted with `nullfs` in a jail are not listed.
 - macOS and BSD: network disks are listed as "(not measured)", because `df` could hang on them.
-- When a FUSE disk hangs so hard that `df` cannot be ended, each check can leave a `df` and a shell on the server until that disk answers (known from reading the code, not reproduced).
+- A FUSE disk whose program took the request and never answers (sshfs or rclone without a connection) holds `df` in state D, where even `kill -9` does nothing. Such a `df` stays on the server until that disk is back. While two wait, later checks do not ask that disk again; if another disk was mounted in its place meanwhile, it is still shown without an answer. The same limit of two holds for `zfs list` and for a scan of a folder with such a disk inside. `test-docker/monitor/stuck-disk.py` is such a disk.
+- FUSE, NTFS and exFAT through FUSE, virtiofs and network disks are asked one by one, so that one of them hides no other. All other local disks share one `df`: when one of those hangs, none of them has a size in that check.
+- The size of a ZFS pool comes from `zfs list`. Where the account may not run it, only the mounted datasets count, and the pool can look emptier than it is.
 - A failed "service" can also be a mount, a timer or a socket. The title says which.
 - Not in this screen: IP addresses, routes, name servers, the log of the whole system, the Windows event log, and services of Linux systems without systemd.
 
 ## Tests
 
 - Unit: `src/services/monitor/*.test.ts` (recorded answers of real servers in `fixtures/`), `src/webviews/MonitorPanel.test.ts`, `src/webviews/MonitorPage.webview.test.ts`.
-- Real servers: `npm run test:docker:monitor` (systemd, limited container, BusyBox), `multios-monitor.test.ts` (five Linux systems), `windows-server-tools.test.ts` (needs OpenSSH for Windows).
-- Not covered by any test on a real system: macOS, the BSD family, control groups version 1, ZFS, Open vSwitch, lxcfs, containers pinned to some processors, Windows network teams.
+- Real servers: `npm run test:docker:monitor` (systemd with a dead network disk and a hung FUSE disk, a container with limits, BusyBox pinned to two processors), `npm run test:docker:monitor-vm` (a virtual machine with ZFS, btrfs, Open vSwitch, control groups version 1 and lxcfs), `multios-monitor.test.ts` (five Linux systems), `windows-server-tools.test.ts` (needs OpenSSH for Windows).
+- Not covered by any test on a real system: macOS, the BSD family (also ZFS on FreeBSD), LXC and Proxmox themselves (lxcfs is tested in Docker with control groups version 1), systemd with control groups version 1, btrfs on several disks, a real NTFS or virtiofs disk that hangs (only its type is simulated), Windows network teams.

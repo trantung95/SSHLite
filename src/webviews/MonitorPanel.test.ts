@@ -91,7 +91,7 @@ beforeEach(() => {
   savedHosts = [];
   (ActivityService as any)._instance = undefined;
   server.collect.mockReset().mockImplementation(async () => snapshot());
-  server.scan.mockReset().mockResolvedValue({ total: 10, children: [{ path: '/var', name: 'var', size: 8 }], files: 2, denied: 0, partial: false });
+  server.scan.mockReset().mockResolvedValue({ total: 10, children: [{ path: '/var', name: 'var', size: 8 }], files: 2, denied: 0, partial: false, otherDisks: [], subvolumes: false });
   server.ports.mockReset().mockResolvedValue([
     { port: 80, protocol: 'tcp', process: 'nginx', addresses: ['0.0.0.0'], reach: 'everywhere' },
     { port: 53, protocol: 'udp', process: null, addresses: ['127.0.0.1'], reach: 'server' },

@@ -144,6 +144,8 @@ The `SERVER_FLAVOR` build arg (`prod-web` | `prod-api` | `prod-db`, default `pro
 
 `npm run test:docker:monitor` starts three small servers of its own (`test-docker/docker-compose.monitor.yml`, ports 2221-2223): one with real systemd and a failed service, one with a processor and memory limit, one with BusyBox. `src/integration/docker-monitor.test.ts` puts load, a full disk and hostile names on them and compares the monitor with an answer computed separately. `SSHLITE_KEEP_SERVERS=1` leaves the servers running between two runs.
 
+`npm run test:docker:monitor-vm` starts a small virtual machine in a container (`test-docker/docker-compose.monitor-vm.yml`, ports 2241-2244), because the kernel of Docker Desktop has no ZFS, no Open vSwitch and no control groups version 1. It needs `/dev/kvm`. The first run builds the image (about 470 MB); later runs take about a minute. `src/integration/docker-monitor-vm.test.ts` compares the monitor with what the machine itself reports.
+
 ## Multi-OS Tests
 
 5 containers: Alpine, Ubuntu 22.04, Debian 12, Fedora 39, Rocky 9. Test files: `multios-auth`, `multios-connection`, `multios-fileops`, `multios-monitor`, `multios-commandguard`, `multios-helpers`.

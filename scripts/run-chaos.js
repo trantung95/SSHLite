@@ -7,7 +7,7 @@
  * cmd.exe. This wrapper sets the env vars in Node and spawns jest portably.
  *
  * Usage: node scripts/run-chaos.js [mode] [extra-jest-args...]
- *   mode: "quick" (default) | "deep" | "tools"
+ *   mode: "quick" (default) | "deep"
  */
 
 'use strict';
@@ -26,14 +26,11 @@ switch (mode) {
     env.CHAOS_TIMEOUT = '900000';
     env.CHAOS_MODE = 'deep';
     break;
-  case 'tools':
-    args.push('--testPathPatterns=chaos-ssh-tools');
-    break;
   case 'quick':
     // defaults are fine
     break;
   default:
-    console.error(`[run-chaos] Unknown mode "${mode}". Use quick | deep | tools.`);
+    console.error(`[run-chaos] Unknown mode "${mode}". Use quick | deep.`);
     process.exit(2);
 }
 

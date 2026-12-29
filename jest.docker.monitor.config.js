@@ -6,7 +6,7 @@ module.exports = {
   ...require('./scripts/test-isolation'),
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],
-  testMatch: ['**/docker-monitor*.test.ts'],
+  testMatch: ['**/docker-monitor.test.ts'],
   moduleFileExtensions: ['ts', 'js', 'json'],
   moduleNameMapper: {
     '^vscode$': '<rootDir>/src/__mocks__/vscode.ts',

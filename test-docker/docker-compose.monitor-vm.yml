@@ -1,0 +1,15 @@
+# A virtual machine for the Server Monitor tests: npm run test:docker:monitor-vm
+# It has a kernel of its own, so nothing here changes that of Docker Desktop. Ports: the machine itself, then three containers inside it.
+name: sshlite-monitor-vm
+
+services:
+  vm:
+    build: ./monitor-vm
+    container_name: sshlite-monitor-vm
+    devices: [/dev/kvm]
+    mem_limit: 1600m
+    ports:
+      - "127.0.0.1:2241:2241"
+      - "127.0.0.1:2242:2242"
+      - "127.0.0.1:2243:2243"
+      - "127.0.0.1:2244:2244"

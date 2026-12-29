@@ -87,10 +87,106 @@ describe.each(Object.keys(PORTS) as Server[])('%s', (server) => {
 
 it('a container with a limit is measured against that limit', async () => {
   expect(seen.limited).toMatchObject({ processors: 0.5, limits: { processors: 0.5, memory: 256 * 1024 ** 2 }, memory: { total: 256 * 1024 ** 2 } });
-  expect(seen.limited!.uptimeSeconds).toBeLessThan(seen.busybox!.uptimeSeconds! + 1);
+  expect(seen.limited!.uptimeSeconds).toBeLessThan(seen.systemd!.uptimeSeconds! + 1);
   const s = await withLoad('limited', 2, () => collect(connections.limited));
   expect(s.cpu!.busy).toBeGreaterThan(80);
   expect(judge(s)[0]).toMatchObject({ id: 'cpu-limit' });
+});
+
+it('a container that may only use some of the processors is measured against those', async () => {
+  expect(seen.busybox).toMatchObject({ processors: 2, limits: { processors: 2, memory: null } });
+  const s = await withLoad('busybox', 2, () => collect(connections.busybox));
+  expect(s.cpu!.busy).toBeGreaterThan(80);
+});
+
+/** How many commands of this name wait for a disk, not found the way the product does it */
+const waitingFor = (name: string) => remote('systemd', 'for f in $(grep -ls "^State:.D" /proc/[0-9]*/status); do cat "${f%/status}/comm"; done 2>/dev/null')
+  .split('\n').filter((line) => line === name).length;
+
+/** A disk that answers nothing while the work is done. It takes the commands along that wait for it. */
+async function withStuckDisk(folder: string, work: () => Promise<void>) {
+  execFileSync('docker', ['exec', '-d', 'sshlite-monitor-systemd', 'python3', '/monitor/stuck-disk.py', folder]);
+  try {
+    remote('systemd', 'for i in 1 2 3 4 5 6 7 8 9 10; do grep -qF " $1 fuse.sshfs" /proc/mounts && exit; sleep 0.5; done; exit 1', folder.replace(/ /g, '\\040'));
+    await work();
+  } finally {
+    remote('systemd', 'pkill -f "[s]tuck-disk.py"; umount -l "$1" 2>/dev/null; true', folder);
+    for (let i = 0; i < 20 && waitingFor('df') + waitingFor('du'); i++) { await new Promise((r) => setTimeout(r, 200)); }
+  }
+  expect(waitingFor('df') + waitingFor('du')).toBe(0);
+}
+
+it('a disk that cannot be interrupted costs two processes on the server, not one per check', async () => {
+  const scripts = () => remote('systemd', 'ps -eo args | grep "[=]==SYSTEMD\\|[E] SYSTEMD" || true');
+  await withStuckDisk('/mnt/stuck', async () => {
+    for (const expected of [1, 2, 2, 2]) {
+      const s = await collect(connections.systemd);
+      expect(s.disks!.find((d) => d.mount === '/mnt/stuck')).toMatchObject({ size: null, network: true });
+      expect(s.disks!.find((d) => d.mount === '/monitor')!.size).toBeGreaterThan(0);
+      expect(s.services!.running).toBeGreaterThan(1);
+      expect(s.tookMs).toBeLessThan(6000);
+      expect(waitingFor('df')).toBe(expected);
+      expect(scripts()).toBe('');
+    }
+  });
+});
+
+it('a disk that took the place of a stuck one is asked', async () => {
+  await withStuckDisk('/mnt/stuck', async () => {
+    expect((await collect(connections.systemd)).disks!.find((d) => d.mount === '/mnt/stuck')).toMatchObject({ size: null });
+    remote('systemd', 'umount -l /mnt/stuck; mount --bind /monitor /mnt/stuck');
+    expect((await collect(connections.systemd)).disks!.find((d) => d.mount === '/mnt/stuck')!.size).toBeGreaterThan(0);
+  });
+});
+
+it('a folder with a stuck disk inside is scanned twice at most', async () => {
+  await withStuckDisk('/mnt/deep/stuck', async () => {
+    for (const expected of [1, 2]) {
+      const stop = new AbortController();
+      setTimeout(() => stop.abort(), 1500);
+      await expect(scanFolder(connections.systemd, '/mnt/deep', stop.signal)).rejects.toThrow('Cancelled');
+      await new Promise((r) => setTimeout(r, 500));
+      expect(waitingFor('du')).toBe(expected);
+    }
+    await expect(scanFolder(connections.systemd, '/mnt/deep')).rejects.toThrow('two earlier scans of this folder still wait');
+    expect(waitingFor('du')).toBe(2);
+    expect((await scanFolder(connections.systemd, '/monitor')).total).toBeGreaterThan(0);
+  });
+});
+
+// The same script in the shells of Debian and of BusyBox, on the server that can have such a disk.
+// Without ps, which not every server has, and with a name that ps would not show.
+it.each([
+  ['bash', 'fuse.sshfs'], ['dash', 'fuse.sshfs'], ['busybox', 'fuse.sshfs'], ['dash', 'fuseblk'], ['bash', 'virtiofs'],
+])('%s and a stuck disk of the type %s', async (shell, type) => {
+  const { slowScript } = await import('../services/monitor/unixCollector');
+  const { readSections } = await import('../services/monitor/script');
+  const copy = (from: Server, file: string, to: string) => execFileSync('docker', ['exec', '-i', 'sshlite-monitor-systemd', 'sh', '-c', `mkdir -p "$(dirname ${to})"; cat > ${to}; chmod 755 ${to}`],
+    { input: execFileSync('docker', ['exec', `sshlite-monitor-${from}`, 'cat', file], { maxBuffer: 1 << 26 }), stdio: 'pipe' });
+  if (shell === 'dash') { copy('limited', '/usr/bin/dash', '/shells/dash/sh'); }
+  if (shell === 'busybox') {
+    copy('busybox', '/lib/ld-musl-x86_64.so.1', '/lib/ld-musl-x86_64.so.1');
+    copy('busybox', '/bin/busybox', '/shells/busybox/busybox');
+    remote('systemd', 'cd /shells/busybox; for a in $(./busybox --list); do case $a in busybox|ps) ;; *) ln -sf busybox $a;; esac; done');
+  }
+  const folder = '/mnt/d\u00fc \u6587';
+  try {
+    remote('systemd', 'mv /usr/bin/ps /usr/bin/ps.away');
+    await withStuckDisk(folder, async () => {
+      for (const expected of [1, 2, 2]) {
+        remote('systemd', 'sed "s/ fuse.sshfs / $1 /" /proc/mounts > /tmp/mounts', type);
+        const script = slowScript('abc').replace(/\/proc\/mounts/g, '/tmp/mounts');
+        const started = Date.now();
+        const found = readSections(remote('systemd', 'PATH=/shells/$1:$PATH; export PATH; exec sh -c "$2"', shell, script), 'abc');
+        expect(Date.now() - started).toBeLessThan(8000);
+        expect(found.has('END')).toBe(true);
+        expect(found.get('DF')).toMatch(/ \/\n/);
+        expect(found.get('INODES')).toMatch(/ \/\n/);
+        expect(found.get('REMOTE')).not.toContain(folder);
+        expect(waitingFor('df')).toBe(expected);
+      }
+    });
+  } finally { remote('systemd', 'mv /usr/bin/ps.away /usr/bin/ps; rm -rf /shells /lib/ld-musl-x86_64.so.1 /tmp/mounts'); }
 });
 
 it('reads services, and still answers when a disk never does', async () => {
@@ -129,6 +225,13 @@ it.each(Object.keys(PORTS) as Server[])('measures folders on %s, also with stran
   expect(sizes).toMatchObject({ denied: 1, partial: false });
   expect((await scanFolder(connections[server], `/tmp/scan/${strange}`)).total).toBeGreaterThanOrEqual(3000 * 1024);
   await expect(scanFolder(connections[server], '/tmp/nothing-here')).rejects.toThrow(/No such file/);
+});
+
+it('a scan names the disk inside the folder, which it does not count', async () => {
+  const sizes = await scanFolder(connections.limited, '/srv');
+  expect(sizes).toMatchObject({ partial: false, otherDisks: ['/srv/files'], subvolumes: false });
+  expect(sizes.children.map((c) => c.path)).not.toContain('/srv/files');
+  expect((await scanFolder(connections.limited, '/srv/files')).total).toBeGreaterThan(0);
 });
 
 it('a scan that is stopped also stops on the server', async () => {

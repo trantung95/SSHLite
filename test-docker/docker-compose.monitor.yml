@@ -1,5 +1,6 @@
 # Servers for the Server Monitor tests: npm run test:docker:monitor
-# systemd inside a container has to manage its own control groups, which needs "privileged".
+# Never "privileged": systemd could then change the kernel that all containers and WSL share.
+# It needs SYS_ADMIN for its control groups, and /dev/fuse for the disks that never answer.
 name: sshlite-monitor
 
 services:
@@ -7,7 +8,9 @@ services:
     build: { context: ., dockerfile: Dockerfile.rocky }
     container_name: sshlite-monitor-systemd
     hostname: monitor-systemd
-    privileged: true
+    cap_add: [SYS_ADMIN]
+    security_opt: [seccomp=unconfined, apparmor=unconfined]
+    devices: [/dev/fuse]
     cgroup: private
     stop_signal: SIGRTMIN+3
     tmpfs: [/run, /run/lock]
@@ -15,7 +18,7 @@ services:
     command:
       - /bin/sh
       - -c
-      - cp /monitor/*.service /etc/systemd/system/ && systemctl enable sshd monitor-fails monitor-runs monitor-dead-disk && systemctl mask systemd-udevd systemd-logind getty.target console-getty.service && exec /sbin/init
+      - cp /monitor/*.service /etc/systemd/system/ && systemctl enable sshd monitor-fails monitor-runs monitor-dead-disk && systemctl mask systemd-udevd systemd-logind getty.target console-getty.service && mount -o remount,rw /sys/fs/cgroup && exec /sbin/init
     ports: ["127.0.0.1:2221:22"]
 
   # Half a processor and 256 MB: the numbers of the computer around it would be wrong here.
@@ -25,10 +28,14 @@ services:
     hostname: monitor-limited
     cpus: 0.5
     mem_limit: 256m
+    # A disk of its own inside a folder
+    volumes: ["./monitor:/srv/files:ro"]
     ports: ["127.0.0.1:2222:22"]
 
   busybox:
     build: { context: ., dockerfile: Dockerfile.busybox }
     container_name: sshlite-monitor-busybox
+    # May only use two of the processors
+    cpuset: "0,1"
     hostname: monitor-busybox
     ports: ["127.0.0.1:2223:22"]

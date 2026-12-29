@@ -13,24 +13,34 @@ export function makeNonce(): string {
  * The script with "E NAME" to start a section. Numbers and words come out the same in every
  * language; $L is the language of the account, for text that is shown to the user.
  * Lines are joined because csh accepts no line break in quotes: every line must end a command.
+ * The empty line keeps the mark on a line of its own: lxcfs can cut the last line break off a file.
  */
 export function withSections(nonce: string, script: string): string {
-  return `M=:${nonce}; L=$LC_ALL; LC_ALL=C; export LC_ALL; E() { echo "===$1$M==="; }; `
+  return `M=:${nonce}; L=$LC_ALL; LC_ALL=C; export LC_ALL; E() { echo; echo "===$1$M==="; }; `
     + script.split('\n').map((line) => line.trim()).filter(Boolean).join(' ');
 }
 
 /**
  * "W SECONDS PID..." ends those processes when the time is up; "kill $w" calls it off. The trap
  * takes the sleep along, which would otherwise stay on the server until its time is over.
+ * A process that waits for a stuck disk outlives even kill -9; the signal ends the "wait" for it.
  */
 export const WATCHDOG =
-  "W() { (trap 'kill $s; exit' TERM; sleep $1 & s=$!; shift; wait $s; kill -9 $*) >/dev/null 2>&1 & w=$!; };";
+  "trap : USR1; W() { (trap 'kill $s; exit' TERM; sleep $1 & s=$!; shift; wait $s; kill -9 $*; kill -USR1 $$) >/dev/null 2>&1 & w=$!; };";
+
+/**
+ * Sets $D to every df, du and zfs that waits for a disk (state D), as "[df -kP /mnt/a ][du ... ]".
+ * Not from ps, which some servers do not have and which hides letters that are not ASCII. What
+ * comes before the name can differ: "[/usr/bin/coreutils ... /usr/bin/df -kP /mnt/a ]".
+ */
+export const WAITING =
+  "D=; set +f; for f in /proc/[0-9]*; do x=; read -r x < $f/stat; case \"$x\" in *\" (df) D \"*|*\" (du) D \"*|*\" (zfs) D \"*) D=\"$D[$(tr '\\0' ' ' < $f/cmdline)]\";; esac; done 2>/dev/null; set -f;";
 
 export type Sections = Map<string, string>;
 
 export function readSections(output: string, nonce: string): Sections {
   const sections: Sections = new Map();
-  const mark = new RegExp(`(?:^|\\n)===([A-Z]+\\d?):${nonce}===(?:\\r?\\n|$)`, 'g');
+  const mark = new RegExp(`(?:^|\\n{1,2})===([A-Z]+\\d?):${nonce}===(?:\\r?\\n|$)`, 'g');
   let name: string | undefined;
   let start = 0;
   for (let match = mark.exec(output); match; match = mark.exec(output)) {

@@ -4,24 +4,31 @@ import { infoLog } from '../../utils/diagnosticLog';
 import { quoteForAnyShell, shCommand } from '../../utils/remoteShell';
 import { fromWindowsPath, isWindowsServer, runPowerShell, toWindowsPath } from '../../utils/windowsServer';
 import { CommandGuard } from '../CommandGuard';
-import { linesOf, makeNonce, readSections, WATCHDOG, withSections, type Sections } from './script';
+import { linesOf, makeNonce, readSections, WAITING, WATCHDOG, withSections, type Sections } from './script';
 import type { FolderScan, OpenPort } from './types';
+import { disksInside } from './unixCollector';
 import { WINDOWS_DEADLINE_MS, withDeadline } from './windowsCollector';
 
 export const SCAN_DEADLINE_MS = 60_000;
 const DETAIL_DEADLINE_MS = 20_000;
 const LOG_LINES = 200;
 
-export type FolderSizes = Pick<FolderScan, 'total' | 'children' | 'files' | 'denied' | 'partial'>;
+export type FolderSizes = Pick<FolderScan, 'total' | 'children' | 'files' | 'denied' | 'partial' | 'otherDisks' | 'subvolumes'>;
 
 /**
  * du writes each folder as soon as it knows its size, so a scan that is cut off still shows
  * something. It stays on this disk (-x) and gives way to everything else on the server. The
  * trap ends it when the user stops the scan; the watchdog when that signal does not arrive.
+ * Also with -x it looks at the disks inside the folder, and one that never answers holds it for
+ * ever. So a folder with two that wait is not measured again.
  */
-const SCAN = `LC_ALL=C; export LC_ALL; ${WATCHDOG} D="-d 1"; du -d 0 /dev/null >/dev/null 2>&1 || D=--max-depth=1; `
-  + 'N=nice; ionice -c 3 true 2>/dev/null && N="ionice -c 3 nice"; $N du -xk $D -- "$1" & p=$!; '
-  + `W ${SCAN_DEADLINE_MS / 1000} $p; trap "kill -9 $p; kill $w; exit 1" TERM HUP; wait $p; kill $w 2>/dev/null; echo "===SCANNED==="`;
+const SCAN = `${WATCHDOG} ${WAITING}
+  if [ -r /proc/mounts ]; then E MOUNTS; cat /proc/mounts; else E MOUNTED; mount; fi;
+  case "$D" in *"du -xk "*" -- $1 ]"*"du -xk "*" -- $1 ]"*) E STUCK; E END; exit;; esac;
+  O="-d 1"; du -d 0 /dev/null >/dev/null 2>&1 || O=--max-depth=1;
+  N=nice; ionice -c 3 true 2>/dev/null && N="ionice -c 3 nice";
+  E SIZES; $N du -xk $O -- "$1" & p=$!;
+  W ${SCAN_DEADLINE_MS / 1000} $p; trap "kill -9 $p; kill $w; exit 1" TERM HUP; wait $p; kill $w 2>/dev/null; E END;`;
 
 const SCAN_WINDOWS = `
 $clock=[Diagnostics.Stopwatch]::StartNew();$denied=0;$late=$false
@@ -30,25 +37,34 @@ $sum=0;$todo=New-Object Collections.Generic.Stack[string];$todo.Push($start)
 while($todo.Count){
 if($clock.Elapsed.TotalSeconds -gt $limit){$script:late=$true;break}
 try{foreach($f in ([IO.DirectoryInfo]$todo.Pop()).EnumerateFileSystemInfos()){
-if($f -is [IO.FileInfo]){$sum+=$f.Length}elseif(!($f.Attributes -band 1024)){$todo.Push($f.FullName)}}}catch{$script:denied++}}
+if($f -is [IO.FileInfo]){$sum+=$f.Length}elseif(!(Test-Link $f)){$todo.Push($f.FullName)}}}catch{$script:denied++}}
 $sum}
-$files=0;$folders=@()
+function Test-Link($f){
+if(!($f.Attributes -band 1024)){return $false}
+if("$($f.Target)" -match '^(\\\\\\\\\\?\\\\)?Volume\\{'){[void]$disks.Add($f.FullName)}
+$true}
+$files=0;$folders=@();$disks=New-Object Collections.ArrayList
 foreach($f in ([IO.DirectoryInfo]$path).EnumerateFileSystemInfos()){
-if($f -is [IO.FileInfo]){$files+=$f.Length}elseif(!($f.Attributes -band 1024)){$folders+=$f}}
+if($f -is [IO.FileInfo]){$files+=$f.Length}elseif(!(Test-Link $f)){$folders+=$f}}
 $list=@(foreach($f in $folders){$n=Read-Size $f.FullName;if($late){break};@{path=$f.FullName;size=$n}})
-$out.Write((ConvertTo-Json -Compress -Depth 3 @{files=$files;children=$list;denied=$denied;late=$late}))`;
+$out.Write((ConvertTo-Json -Compress -Depth 3 @{files=$files;children=$list;denied=$denied;late=$late;disks=@($disks)}))`;
 
-export function parseDu(folder: string, stdout: string, stderr: string): FolderSizes {
-  const finished = /(^|\n)===SCANNED===\n?$/.test(stdout);
+export function parseScan(folder: string, stdout: string, stderr: string, nonce: string): FolderSizes {
+  const s = readSections(stdout, nonce);
+  if (s.has('STUCK')) { throw new Error('Not measured again: two earlier scans of this folder still wait for a disk that does not answer'); }
+  const { disks, subvolumes } = disksInside(folder, s);
+  const finished = s.has('END');
+  const sizes = s.get('SIZES') ?? '';
+  return { ...parseDu(folder, finished ? sizes : sizes.replace(/\n$/, ''), stderr, finished), otherDisks: disks, subvolumes };
+}
+
+/** `text` is what du wrote, without its last line break */
+export function parseDu(folder: string, text: string, stderr: string, finished: boolean): Omit<FolderSizes, 'otherDisks' | 'subvolumes'> {
+  // A name can hold line breaks and numbers, but no slash: only a new entry has the folder in front.
+  const start = folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (folder.endsWith('/') ? '' : '(?=/|\\n|$)');
+  const parts = text.split(new RegExp(`(?:^|\\n)(\\d+)\\t(?=${start})`));
   const entries: Array<{ path: string; size: number }> = [];
-  for (const line of stdout.replace(/(^|\n)===SCANNED===\n?$/, '$1').replace(/\n$/, '').split('\n')) {
-    const match = /^(\d+)\t(.*)$/s.exec(line);
-    if (match) {
-      entries.push({ path: match[2], size: Number(match[1]) * 1024 });
-    } else if (entries.length) {
-      entries[entries.length - 1].path += `\n${line}`; // the name holds a line break
-    }
-  }
+  for (let i = 1; i < parts.length; i += 2) { entries.push({ size: Number(parts[i]) * 1024, path: parts[i + 1] }); }
   const own = entries.findIndex((e) => e.path === folder);
   const total = own < 0 ? null : entries.splice(own, 1)[0].size;
   const children = entries.map((e) => ({ ...e, name: path.posix.basename(e.path) })).sort((a, b) => b.size - a.size);
@@ -65,17 +81,18 @@ export async function scanFolder(connection: SSHConnection, folder: string, sign
     const json = await runPowerShell(withDeadline(connection, SCAN_DEADLINE_MS + WINDOWS_DEADLINE_MS, signal), SCAN_WINDOWS, {
       path: toWindowsPath(folder), limit: SCAN_DEADLINE_MS / 1000,
     });
-    const found = JSON.parse(json) as { files: number; children: Array<{ path: string; size: number }>; denied: number; late: boolean };
+    const found = JSON.parse(json) as { files: number; children: Array<{ path: string; size: number }>; denied: number; late: boolean; disks: string[] };
     const children = found.children.map((c) => ({ path: fromWindowsPath(c.path), name: path.win32.basename(c.path), size: c.size })).sort((a, b) => b.size - a.size);
     return {
-      children, files: found.files, denied: found.denied, partial: found.late,
+      children, files: found.files, denied: found.denied, partial: found.late, otherDisks: found.disks.map(fromWindowsPath).sort(), subvolumes: false,
       total: found.late ? null : children.reduce((n, c) => n + c.size, found.files),
     };
   }
+  const nonce = makeNonce();
   // A little longer than the limit on the server, so that its last lines arrive.
   const { stdout, stderr } = await CommandGuard.getInstance().execWithDeadline(
-    connection, `${shCommand(SCAN)} sh ${quoteForAnyShell(folder)}`, SCAN_DEADLINE_MS + 5000, signal);
-  const sizes = parseDu(folder, stdout, stderr);
+    connection, `${shCommand(withSections(nonce, SCAN))} sh ${quoteForAnyShell(folder)}`, SCAN_DEADLINE_MS + 5000, signal, `===END:${nonce}===`);
+  const sizes = parseScan(folder, stdout, stderr, nonce);
   if (sizes.total === null && !sizes.children.length && !sizes.denied && stderr.trim()) {
     throw new Error(stderr.trim().split('\n').pop());
   }

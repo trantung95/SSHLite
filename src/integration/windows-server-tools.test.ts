@@ -366,7 +366,7 @@ describeWindowsServer('Windows server: system tools', () => {
           }
           shell.write(`${line}\r`);
           if (!nested) { shell.write('echo 1 > proof.txt\r'); }
-          const ok = await until(() => fs.existsSync(path.join(folder, 'proof.txt')));
+          const ok = await until(() => fs.existsSync(path.join(folder, 'proof.txt')), 60000);
           shell.end();
           shell.close();
           return ok ? name : `not reached: ${name}: ${JSON.stringify(screen.slice(-1500))}`;

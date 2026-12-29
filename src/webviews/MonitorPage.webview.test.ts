@@ -23,7 +23,7 @@ const server = (o: Partial<ServerView> = {}): ServerView => ({
 const finding = (o: Partial<Finding> = {}): Finding => ({ id: 'f', level: 'bad', row: 'memory', title: 'Memory is short', text: ['Little is left.'], state: 'Short', ...o });
 const scan = (o: Partial<FolderScan> = {}): FolderScan => ({
   path: '/var/log', trail: ['/var', '/var/log'], status: 'done', error: null, seconds: 8, total: 10 * GB,
-  children: [{ path: '/var/log/journal', name: 'journal', size: 9 * GB }], files: GB, denied: 2, partial: false, ...o,
+  children: [{ path: '/var/log/journal', name: 'journal', size: 9 * GB }], files: GB, denied: 2, partial: false, otherDisks: [], subvolumes: false, ...o,
 });
 const ports = (count: number): PortList => ({
   status: 'done', error: null,
@@ -194,6 +194,15 @@ describe('monitor page', () => {
       expect(details[3]).toContain('The network speed of this server is unknown.');
       expect(details[4]).toContain('it is unknown whether one has failed');
       expect(details.join('\n')).not.toMatch(/\b0(\.0+)?( |%)/);
+    });
+
+    it('in a folder scan: disks of their own, which can be measured next', () => {
+      show({ scan: scan({ otherDisks: ['/var/lib', '/var/<b>'], subvolumes: true }) });
+      row('disk').click();
+      expect(text('.scan')).toContain('Not counted, because each is a disk of its own: /var/lib, /var/<b>.');
+      expect(text('.scan')).toContain('Subvolumes of btrfs that are not mounted are not counted.');
+      act('scan', '/var/lib').click();
+      expect(asked()).toEqual([{ type: 'scan', path: '/var/lib' }]);
     });
 
     it('in a folder scan that was cut off', () => {

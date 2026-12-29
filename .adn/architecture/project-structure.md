@@ -135,6 +135,7 @@ SSHLite/
       multi-os-ssh.test.ts                # Multi-OS SSH tests
       multios-monitor.test.ts             # Multi-OS monitor tests
       docker-monitor.test.ts              # Monitor on systemd, limited container, BusyBox (npm run test:docker:monitor)
+      docker-monitor-vm.test.ts           # Monitor on ZFS, btrfs, Open vSwitch, control groups version 1, lxcfs (npm run test:docker:monitor-vm)
       multios-commandguard.test.ts        # Multi-OS CommandGuard tests
       multios-auth.test.ts                # Multi-OS auth tests
       multios-connection.test.ts          # Multi-OS connection tests
