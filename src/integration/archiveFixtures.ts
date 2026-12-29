@@ -8,6 +8,7 @@ export interface TarEntry {
   mode?: number;
   symlink?: string;
   hardlink?: string;
+  fifo?: boolean;
 }
 
 export function tarOf(entries: TarEntry[]): Buffer {
@@ -22,7 +23,7 @@ export function tarOf(entries: TarEntry[]): Buffer {
     octal(4321, 116, 8);
     octal(body.length, 124, 12);
     octal(1_700_000_000, 136, 12);
-    header.write(entry.symlink ? '2' : entry.hardlink ? '1' : entry.name.endsWith('/') ? '5' : '0', 156, 'latin1');
+    header.write(entry.fifo ? '6' : entry.symlink ? '2' : entry.hardlink ? '1' : entry.name.endsWith('/') ? '5' : '0', 156, 'latin1');
     header.write(entry.symlink ?? entry.hardlink ?? '', 157, 100, 'utf8');
     header.write('ustar\u000000', 257, 'latin1');
     header.fill(' ', 148, 156);

@@ -27,8 +27,9 @@ const COMMON = [
   'cleanup() { cd /; find "$t" -type d -exec chmod u+rwx {} + 2>/dev/null; rm -rf "$t"; }',
   'need() { command -v "$1" >/dev/null 2>&1 || { echo "SSHLITE_MISSING $1" >&2; finish 1; }; }',
   // Only GNU tar needs another program to compress; BusyBox and bsdtar do it themselves
-  'needfortar() { need tar; case $(tar --version 2>&1) in *"GNU tar"*) need "$1";; esac; }',
+  'gnu=; needfortar() { need tar; case $(tar --version 2>&1) in *"GNU tar"*) gnu=1; need "$1";; esac; }',
   'there() { [ -e "$1" ] || [ -L "$1" ]; }',
+  'isroot() { [ "$(id -u)" = 0 ]; }',
 ].join('; ');
 
 // $1 folder, $2 format, $3 name of the archive, $4 name for $t, then the names to put in
@@ -37,11 +38,14 @@ const COMPRESS = [
   'taken() { there "$d/$n" && { echo SSHLITE_EXISTS >&2; finish 1; }; }',
   'taken',
   'if [ "$k" = .zip ]; then need zip; else needfortar gzip; fi',
+  // It may hold files that only root can read
+  'isroot && umask 077',
   'mkdir -m 700 "$t" && cd "$d" || finish 1',
-  'if [ "$k" = .zip ]; then run zip -r -q -y "$t/a.zip" "$@" >&2; code=$?; mv "$t/a.zip" "$t/a" 2>/dev/null; ' +
-  'else run tar -czf "$t/a" "$@" 2>"$t/err"; code=$?; cat "$t/err" >&2; ' +
-  // GNU tar: 1 with only these messages means that the archive is complete
-  '[ "$code" = 1 ] && grep -q "file changed as we read it" "$t/err" && ! grep -qv "file changed as we read it" "$t/err" && code=0; fi',
+  'if [ "$k" = .zip ]; then run zip -r -q -y -lf "$t/log" "$t/a.zip" "$@" >&2; code=$?; mv "$t/a.zip" "$t/a" 2>/dev/null; ' +
+  // Only its log names the files that it could not read
+  'grep "could not open" "$t/log.log" >&2; ' +
+  // GNU tar: 1 means that files changed while they were read, which it reports; every error is 2
+  'else run tar -czf "$t/a" "$@"; code=$?; [ "$gnu$code" = 11 ] && code=0; fi',
   '[ "$code" = 0 ] || finish 1',
   'trap "" TERM HUP',
   'taken',
@@ -59,13 +63,17 @@ const EXTRACT = [
   'tar) run tar -xof "$1" -C "$t/x";; tar.gz) run tar -xozf "$1" -C "$t/x";; ' +
   'tar.bz2) run tar -xojf "$1" -C "$t/x";; tar.xz) run tar -xoJf "$1" -C "$t/x";; ' +
   'gz) run gzip -dc "$1" >"$t/x/$4";; ' +
-  // unzip takes "[" in the name of the archive for a pattern
-  'zip) ln -s "$1" a.zip && run unzip -o -q a.zip -d x >&2;; esac; code=$?',
-  // Info-ZIP: 1 means done, with warnings
-  '[ "$2$code" = zip1 ] && case $(unzip -v 2>&1) in *Info-ZIP*) code=0;; esac',
+  // unzip takes "[" in the name of the archive for a pattern. Info-ZIP: -^ keeps a line break in a name,
+  // and the result 1 means done, with warnings
+  'zip) o=-oq; case $(unzip -v 2>&1) in *Info-ZIP*) o=-oq^;; esac; ln -s "$1" a.zip && run unzip "$o" a.zip -d x >&2;; esac; code=$?',
+  '[ "$o$code" = -oq^1 ] && code=0',
   '[ "$code" = 0 ] || finish 1',
-  // The files now belong to root, so a program from the archive must not run as its owner
-  '[ "$(id -u)" = 0 ] && run find "$t/x" -type f "(" -perm -4000 -o -perm -2000 ")" -exec chmod u-s,g-s {} +',
+  // What root extracts belongs to root: no program from the archive may run as its owner, and there may
+  // be no devices. find reports a failed command only sometimes, so look again
+  'none() { left=$(find x "$@") && [ -z "$left" ] || { echo SSHLITE_UNSAFE >&2; finish 1; }; }',
+  'if isroot; then ' +
+  'run find x ! -type f ! -type d ! -type l -exec rm -f {} ";" -exec echo SSHLITE_LEFT_OUT {} ";" >&2; none ! -type f ! -type d ! -type l; ' +
+  'run find x -type f "(" -perm -4000 -o -perm -2000 ")" -exec chmod u-s,g-s {} +; none -type f "(" -perm -4000 -o -perm -2000 ")"; fi',
   'trap "" TERM HUP',
   'chmod u+rwx "$t/x"; n=$4; i=1',
   'while there "$3/$n"; do i=$((i+1)); n="$4 ($i)"; done',
@@ -78,13 +86,15 @@ const NOISE = /Ignoring unknown extended header keyword|time ?stamp .* (in the f
 
 /** The messages of the programs, without those that tell the user nothing. */
 export function notesOf(stderr: string): string[] {
-  return [...new Set(stderr.split('\n').map((line) => line.trim()).filter((line) => !NOISE.test(line)))];
+  return [...new Set(stderr.split('\n').map((line) => line.trim()).filter((line) => !NOISE.test(line)))]
+    .map((line) => line.replace(/^SSHLITE_LEFT_OUT x\/(.*)$/, 'left out "$1": it is a device, pipe or socket'));
 }
 
 function reasonOf(connection: SSHConnection, result: JobResult, folder: string): string {
   const missing = /^SSHLITE_MISSING (\w+)$/m.exec(result.stderr)?.[1];
   if (missing) { return `this needs the program "${missing}", which is not on ${connection.host.name}`; }
   if (/^SSHLITE_EXISTS$/m.test(result.stderr)) { return 'a file or folder with this name exists already. It was not changed'; }
+  if (/^SSHLITE_UNSAFE$/m.test(result.stderr)) { return 'the extracted files could not be checked, so they were deleted'; }
   const denied = /^mkdir: .*: ([^:]+)$/m.exec(result.stderr)?.[1];
   if (denied) { return `nothing can be created in ${folder}: ${denied}`; }
   const notes = notesOf(result.stderr);

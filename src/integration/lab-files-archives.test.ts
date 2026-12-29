@@ -35,7 +35,7 @@ describe.each(DISTRIBUTIONS)('%s', (name) => {
   let connection: any;
   const sh = (script: string): Promise<string> => connection.exec(`cd ${base}; ${script}`);
   beforeAll(async () => { connection = await connectLab(LAB[name]); });
-  beforeEach(async () => { await connection.exec(`chmod -R u+rwx ${base} 2>/dev/null; rm -rf ${base}; mkdir ${base}`); });
+  beforeEach(async () => { await connection.exec(`chmod -R u+rwx ${base} 2>/dev/null; rm -rf ${base}; mkdir ${base}; chmod g-s ${base}`); });
   afterAll(async () => {
     await connection?.exec(`chmod -R u+rwx ${base}; rm -rf ${base}`);
     await connection?.disconnect();
@@ -187,16 +187,50 @@ describe('a server of its own', () => {
     expect(await connection.exec('ls -A /small')).toBe('data.gz\n');
   });
 
+  it('a log that is written to meanwhile is archived, and that is said', async () => {
+    await connection.exec('mkdir ~/busy; cd ~/busy; head -c 60000000 /dev/urandom > app.log; (i=0; while [ $i -lt 300 ]; do echo more >> app.log; sleep 0.02; i=$((i+1)); done) >/dev/null 2>&1 &');
+    choose('.tar.gz');
+    await compress([row(connection, '/home/testuser/busy/app.log')]);
+    expect(warnings).toEqual(['"app.log.tar.gz" was made. The server reported: tar: app.log: file changed as we read it']);
+    expect(await connection.exec('tar -tzf ~/busy/app.log.tar.gz')).toBe('app.log\n');
+  });
+
   it('sudo mode: as the administrator, but no program of the archive runs as one', async () => {
     connection.enableSudoMode('testpass');
     asRoot(container, 'mkdir -m 700 /srv/www; echo 1 > /srv/www/a');
     choose('.tar.gz');
     expect(await compress([row(connection, '/srv/www', true)])).toBe('/srv');
-    await connection.sudoWriteFile('/srv/bad.tar', tarOf([{ name: 'su', content: 'x', mode: 0o6755 }, { name: 'd/', mode: 0o2755 }]), 'testpass');
+    await connection.sudoWriteFile('/srv/bad.tar', tarOf([{ name: 'su', content: 'x', mode: 0o6755 }, { name: 'd/', mode: 0o2755 }, { name: 'pipe', fifo: true }]), 'testpass');
     await extractHere(row(connection, '/srv/bad.tar'));
-    expect(warnings).toEqual([]);
-    expect(asRoot(container, 'stat -c "%a %U" /srv/bad/su; tar -tf /srv/www.tar.gz; ls -A /srv')).toBe('755 root\nwww/\nwww/a\nbad\nbad.tar\nwww\nwww.tar.gz\n');
+    expect(warnings).toEqual(['Extracted to "bad". The server reported: left out "pipe": it is a device, pipe or socket']);
+    expect(asRoot(container, 'stat -c "%a %U" /srv/bad/su /srv/www.tar.gz; ls /srv/bad; tar -tf /srv/www.tar.gz; ls -A /srv')).toBe('755 root\n600 root\nd\nsu\nwww/\nwww/a\nbad\nbad.tar\nwww\nwww.tar.gz\n');
     connection.disableSudoMode();
+  });
+
+  it('Cancel in sudo mode ends the programs of the administrator', async () => {
+    connection.enableSudoMode('testpass');
+    asRoot(container, 'mkdir -m 700 /srv/big; head -c 300000000 /dev/urandom > /srv/big/data');
+    choose('.tar.gz');
+    cancelAfter = 1500;
+    expect(await compress([row(connection, '/srv/big/data')])).toBeUndefined();
+    expect(asRoot(container, 'ls -A /srv/big; ps -ef | grep "[t]ar -czf" || true')).toBe('data\n');
+    connection.disableSudoMode();
+  });
+
+  it('2,000 small files and back, and a file of 200 MB by its checksum', async () => {
+    await connection.exec('mkdir -p ~/many/src; cd ~/many/src; i=0; while [ $i -lt 2000 ]; do echo $i > "f $i"; i=$((i+1)); done; head -c 200000000 /dev/urandom > big');
+    const sums = (folder: string) => connection.exec(`cd ${folder} && cat f* | cksum; ls | wc -l; cksum < big`);
+    for (const format of ['.tar.gz', '.zip']) {
+      choose(format);
+      newName = `out${format}`;
+      await compress([row(connection, '/home/testuser/many/src', true)]);
+      await extractHere(row(connection, `/home/testuser/many/out${format}`));
+    }
+    expect(warnings).toEqual([]);
+    const before = await sums('~/many/src');
+    expect(before).toContain('\n2001\n');
+    expect(await sums('~/many/out/src')).toBe(before);
+    expect(await sums('"$HOME/many/out (2)/src"')).toBe(before);
   });
 
   it('a missing program is named', async () => {
