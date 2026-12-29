@@ -253,6 +253,58 @@ describe('Rename Host and Set Tab Label', () => {
     expect(saved().map((h) => h.name)).toContain('Door');
   });
 
+  describe('Edit Host and Remove Host, for a server that others name as their jump host', () => {
+    const gate = () => servers().find((s) => s.primaryHost.host === 'gate');
+    const edit = (name: string, ...answers: Array<string | undefined>) =>
+      run('editHost', gate(), 'SSH', name, '<enter>', '<enter>', '<enter>', undefined, ...answers);
+    const setup = (sshConfig?: string) => setupPanel({
+      hosts: [
+        endpoint({ name: 'Gate', host: 'gate' }), root({ name: 'Gate', host: 'gate' }),
+        root({ name: 'One', host: 'one', proxyJump: 'Gate' }), root({ name: 'Two', host: 'two', proxyJump: 'me@Gate:2200,far' }),
+      ],
+      sshConfig,
+    });
+
+    it('a new name in Edit Host is asked about, and nothing changes without an answer', async () => {
+      setup();
+      const before = JSON.stringify(panel.user.hosts);
+      await edit('Door', undefined);
+      expect(panel.asked.at(-1)).toBe('"One", "Two" go through "Gate" by that name. If you rename it, their route must be set again. Rename it?');
+      expect(JSON.stringify(panel.user.hosts)).toBe(before);
+      await edit('Door', 'Rename');
+      expect(saved().map((h) => h.name)).toEqual(['Door', 'Door', 'One', 'Two']);
+    });
+
+    it('another address in Edit Host is not: they follow the name', async () => {
+      setup();
+      await run('editHost', gate(), 'SSH', '<enter>', 'gate2', '<enter>', '<enter>', undefined);
+      expect(text()).not.toContain('go through');
+      expect(saved()[0].host).toBe('gate2');
+    });
+
+    it('the question of Remove Host says what happens to them', async () => {
+      setup();
+      await run('removeHost', gate(), undefined);
+      expect(panel.asked).toHaveLength(1);
+      expect(panel.asked[0]).toContain('"One", "Two" go through "Gate" by that name. If you remove it, they cannot connect until their route is set again.');
+      expect(saved()).toHaveLength(4);
+      await run('removeHost', gate(), 'Remove');
+      expect(saved().map((h) => h.name)).toEqual(['One', 'Two']);
+    });
+
+    it('Remove Host says nothing about it when nobody goes through the server, or the SSH config file still has the name', async () => {
+      setup();
+      await run('removeHost', servers().find((s) => s.primaryHost.name === 'One'), undefined);
+      expect(panel.asked[0]).not.toContain('through');
+      setup('Host Gate\n  HostName gate\n  User root\n');
+      await run('removeHost', gate(), undefined);
+      expect(panel.asked[0]).not.toContain('through');
+      setup('Host other\n  HostName gate\n  User root\n');
+      await run('removeHost', gate(), undefined);
+      expect(panel.asked[0]).toContain('"One", "Two" go through');
+    });
+  });
+
   it('does not ask when the name stays or nobody uses it', async () => {
     setupPanel({ hosts: [root(), root({ name: 'One', host: 'one', proxyJump: 'Box' })] });
     await run('renameHost', servers().find((s) => s.primaryHost.name === 'Box'), 'Box');

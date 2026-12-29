@@ -10,7 +10,7 @@ import { HostService } from '../services/HostService';
 import { ConnectionState, type IHostConfig } from '../types';
 import { buildHostId } from '../utils/hostId';
 import { ConnectionManager } from './ConnectionManager';
-import { checkJumpHosts, parseJumpHost, resolveJumpHost } from './jumpHosts';
+import { checkJumpHosts, parseJumpHost, resolveJumpHost, serversJumpingThrough } from './jumpHosts';
 import { isPermanentRouteError, isRouteError } from './routeErrors';
 import { SSHConnection } from './SSHConnection';
 
@@ -92,6 +92,12 @@ describe('finding a jump host by name', () => {
     expect(via('other@bastion:23')).toMatchObject({
       host: '10.0.0.1', port: 23, username: 'other', privateKeyPath: '/key', id: '10.0.0.1:23:other' });
     expect(via('me@10.0.0.1:2222').privateKeyPath).toBe('/key');
+  });
+
+  it('servers that go too are not named as going through', () => {
+    saved(host({ name: 'gate', host: 'g' }), host({ name: 'one', host: '1', proxyJump: 'gate' }), host({ name: 'two', host: '2', proxyJump: 'gate' }));
+    expect(serversJumpingThrough(new Set(['g:22:u']))).toEqual(['one', 'two']);
+    expect(serversJumpingThrough(new Set(['g:22:u', buildHostId(host({ host: '1', proxyJump: 'gate' }))]))).toEqual(['two']);
   });
 
   it('takes the key of a saved host that is reached through the same jump host', () => {
