@@ -1,0 +1,97 @@
+# Publishes one package to the Visual Studio Marketplace and Open VSX.
+# Started by hand only: Actions > Release > Run workflow. Guide: .adn/growth/release-channels.md
+#
+# No access token is stored. Both stores trust this file by its name (release.yml) and the
+# environment "release" (trusted publishing), so renaming either one stops publishing.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish to the stores (off = only build and test the package)'
+        type: boolean
+        default: false
+      marketplace:
+        description: 'Visual Studio Marketplace'
+        type: boolean
+        default: true
+      open_vsx:
+        description: 'Open VSX'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  # Runs the code of all dependencies, so it must never get "id-token: write".
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Check the version and its release notes
+        run: node scripts/check-release.js
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          MARKETPLACE: ${{ inputs.marketplace }}
+          OPEN_VSX: ${{ inputs.open_vsx }}
+      # Without install scripts, ssh2 and cpu-features are not compiled. VS Code cannot load
+      # those compiled files (built for Node.js, not for Electron) and uses the JavaScript
+      # code of ssh2, and they would carry paths of the build machine into the package.
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Build the package and check its files
+        run: npm run verify:package
+      - run: sha256sum ./*.vsix | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vsix
+          path: '*.vsix'
+          if-no-files-found: error
+
+  marketplace:
+    needs: package
+    if: inputs.publish && inputs.marketplace && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vsix
+      - run: sha256sum ./*.vsix
+      - run: npx --yes @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath ./*.vsix
+
+  open-vsx:
+    needs: package
+    if: inputs.publish && inputs.open_vsx && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vsix
+      - run: sha256sum ./*.vsix
+      - run: npx --yes ovsx@1.5.0 publish ./*.vsix --trusted-publishing --skip-duplicate
