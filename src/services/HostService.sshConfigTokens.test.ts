@@ -147,6 +147,61 @@ describe('UserKnownHostsFile and GlobalKnownHostsFile', () => {
     });
   });
 
+  describe('when the setting for the SSH config file changes', () => {
+    const real = workspace.getConfiguration;
+    const listen = workspace.onDidChangeConfiguration;
+    afterEach(() => {
+      workspace.getConfiguration = real;
+      workspace.onDidChangeConfiguration = listen;
+    });
+    const file = (name: string, text: string): string => {
+      const full = path.join(sshFolder, name);
+      fs.writeFileSync(full, text);
+      return full;
+    };
+    const set = (setting: { globalValue?: string; workspaceValue?: string }): void => {
+      setMockConfig('sshLite.sshConfigPath', setting.workspaceValue ?? setting.globalValue);
+      workspace.getConfiguration = ((section?: string) => ({ ...real(section), inspect: () => setting })) as unknown as typeof real;
+    };
+    const names = (): string[] => HostService.getInstance().getAllHosts().map((h) => h.name);
+
+    it('lists the hosts of the other file at once, and tells the panel', () => {
+      let changed: (event: { affectsConfiguration(key: string): boolean }) => void = () => undefined;
+      workspace.onDidChangeConfiguration = ((listener: typeof changed) => { changed = listener; return { dispose: () => undefined }; }) as any;
+      given('Host first', '  User joe', 'Host gw-*', '  User one');
+      const second = file('second', 'Host second\n  User joe\n');
+      expect(names()).toEqual(['first']);
+      let told = 0;
+      HostService.getInstance().onDidChangeHosts(() => { told++; });
+      set({ globalValue: second });
+      changed({ affectsConfiguration: (key) => key === 'sshLite.sshConfigPath' });
+      expect(told).toBe(1);
+      expect(HostService.getInstance().getSSHConfigFileOf('first')).toBe(second);
+      expect(names()).toEqual(['second']);
+      expect(HostService.getInstance().getSSHConfigHost('gw-1', 'me').username).toBe('me');
+    });
+
+    it('decides again about known hosts files when only its origin changed', () => {
+      given('Host web', '  UserKnownHostsFile /own', 'Host gw-*', '  UserKnownHostsFile /own');
+      const own = path.join(sshFolder, 'config');
+      const trusted = (): boolean[] => [host('web'), HostService.getInstance().getSSHConfigHost('gw-1', 'joe')].map((h) => !!h.knownHostsFiles);
+      set({ workspaceValue: own });
+      expect(trusted()).toEqual([false, false]);
+      set({ globalValue: own });
+      expect(trusted()).toEqual([true, true]);
+      set({ workspaceValue: own });
+      expect(trusted()).toEqual([false, false]);
+    });
+
+    it('does not show the hosts of the old file when the new one cannot be read', () => {
+      given('Host first', '  User joe', 'Host gw-*', '  User one');
+      expect(names()).toEqual(['first']);
+      set({ globalValue: sshFolder }); // a folder
+      expect(names()).toEqual([]);
+      expect(HostService.getInstance().getSSHConfigHost('gw-1', 'me').username).toBe('me');
+    });
+  });
+
   it('count for a jump host from the same file', () => {
     given('Host gw', '  UserKnownHostsFile /kh_%n', 'Host web', '  ProxyJump admin@gw:2222');
     expect(resolveJumpHost(host('web')).knownHostsFiles).toEqual({ user: ['/kh_gw'], system: undefined });

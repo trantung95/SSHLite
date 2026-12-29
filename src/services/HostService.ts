@@ -79,12 +79,17 @@ export class HostService {
   private sshConfigIsCurrent: () => boolean = () => false;
   /** Host name to the file its `Host` line is in: an included file, or the SSH config file itself. */
   private sshConfigFileOf = new Map<string, string>();
+  /** What the four fields above were read from. */
+  private sshConfigSource: { path: string; fromWorkspace: boolean } | undefined;
 
   private constructor() {
     this.savedHostsSignature = this.getSavedHostsSignature();
     this.configurationChangeDisposable = vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('sshLite.hosts')) {
         this.notifySavedHostsConfigurationChanged('saved-hosts-configuration-changed');
+      }
+      if (event.affectsConfiguration('sshLite.sshConfigPath')) {
+        this.invalidateCache();
       }
     });
   }
@@ -175,7 +180,21 @@ export class HostService {
     return !!chosen && chosen !== setting?.globalValue;
   }
 
-  private sshConfigHost(name: string, settings: SSHSettings, defaultUsername: string): IHostConfig {
+  /** Forgets what was read from another file, or from this one when somebody else chose it. */
+  private currentSSHConfigSource(): { path: string; fromWorkspace: boolean } {
+    const now = { path: this.getSSHConfigPath(), fromWorkspace: this.isSSHConfigFromWorkspace() };
+    const before = this.sshConfigSource;
+    if (before?.path !== now.path || before.fromWorkspace !== now.fromWorkspace) {
+      diagLog('host-service', 'ssh-config-source', now);
+      this.sshConfigSource = now;
+      this.sshConfigHostsCache = null;
+      this.sshConfigSettingsFor = undefined;
+      this.sshConfigFileOf = new Map();
+    }
+    return now;
+  }
+
+  private sshConfigHost(name: string, settings: SSHSettings, defaultUsername: string, fromWorkspace: boolean): IHostConfig {
     const first = (value: string | string[] | undefined): string | undefined => [value].flat()[0];
     const host = first(settings.HostName) || name;
     const port = parseInt(first(settings.Port) ?? '', 10) || 22;
@@ -187,7 +206,6 @@ export class HostService {
       hostKeyAlias: first(settings.HostKeyAlias),
       proxyJump: via === 'ProxyJump' ? first(settings.ProxyJump) : undefined,
     };
-    const fromWorkspace = this.isSSHConfigFromWorkspace();
     const files = (value: string | string[] | undefined): string[] => [...new Set([value ?? []].flat()
       .filter((file) => file && file.toLowerCase() !== 'none').map((file) => expandPath(fillPath(file, inPaths, fromWorkspace ? {} : process.env))))];
     const keys = files(settings.IdentityFile);
@@ -217,14 +235,14 @@ export class HostService {
    */
   getSSHConfigHost(name: string, defaultUsername: string): IHostConfig {
     const listed = this.loadSSHConfigHosts().find((h) => h.name === name);
-    return listed ?? this.sshConfigHost(name, this.sshConfigSettingsFor?.(name) ?? {}, defaultUsername);
+    return listed ?? this.sshConfigHost(name, this.sshConfigSettingsFor?.(name) ?? {}, defaultUsername, this.sshConfigSource!.fromWorkspace);
   }
 
   /**
    * Load hosts from ~/.ssh/config (with caching for performance)
    */
   private loadSSHConfigHosts(): IHostConfig[] {
-    const configPath = this.getSSHConfigPath();
+    const { path: configPath, fromWorkspace } = this.currentSSHConfigSource();
 
     if (!fs.existsSync(configPath)) {
       this.sshConfigHostsCache = null;
@@ -247,7 +265,7 @@ export class HostService {
           );
         },
       });
-      const hosts = tree.hosts.map(({ name, settings }) => this.sshConfigHost(name, settings, os.userInfo().username));
+      const hosts = tree.hosts.map(({ name, settings }) => this.sshConfigHost(name, settings, os.userInfo().username, fromWorkspace));
 
       // Cache the parsed hosts
       this.sshConfigHostsCache = hosts;
@@ -621,7 +639,8 @@ export class HostService {
   /** The file the `Host` line of this name is in: the SSH config file or one it includes. */
   getSSHConfigFileOf(hostName: string): string {
     this.loadSSHConfigHosts();
-    return this.sshConfigFileOf.get(hostName) ?? this.getSSHConfigPath();
+    const { path: configPath } = this.currentSSHConfigSource();
+    return this.sshConfigFileOf.get(hostName) ?? configPath;
   }
 
   /**
