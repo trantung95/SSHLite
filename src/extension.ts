@@ -24,6 +24,7 @@ import { RemoteEnvDocumentProvider, RemoteCronDocumentProvider, ENV_SCHEME, CRON
 import { registerSshToolsCommands } from './commands/sshToolsCommands';
 import { registerConnectionSyncCommands } from './commands/connectionSyncCommands';
 import { registerGroupCommands } from './commands/groupCommands';
+import { registerProgramImportCommands } from './commands/programImportCommands';
 import {
   applyHostEdit,
   applyTabLabel,
@@ -4339,7 +4340,8 @@ export function activate(context: vscode.ExtensionContext): void {
       refresh: () => hostTreeProvider.refresh(),
       getSelection: () => hostTreeView?.selection ?? [],
       currentFolder: (connectionId) => fileTreeProvider.getCurrentPath(connectionId),
-    })
+    }),
+    ...registerProgramImportCommands()
   );
 
   // Register SSH Tools commands (phases 3-5: process viewer, service manager, env,

@@ -92,7 +92,7 @@ describe('UI manifest contract', () => {
   });
 
   it('uses only Codicons supported by VS Code 1.85.2 for every command', () => {
-    expect(manifest.contributes.commands).toHaveLength(117);
+    expect(manifest.contributes.commands).toHaveLength(123);
     for (const command of manifest.contributes.commands) {
       const id = baseCodiconId(command.icon);
       expect(id && minimumSupportedBaseIcons.has(id)).toBe(true);

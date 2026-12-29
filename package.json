@@ -123,7 +123,7 @@
         "command": "sshLite.moveToGroup",
         "title": "Move to Group...",
         "category": "SSH Lite",
-        "icon": "$(folder)"
+        "icon": "$(folder-library)"
       },
       {
         "command": "sshLite.renameGroup",
