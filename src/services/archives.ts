@@ -1,4 +1,4 @@
-/** "Compress..." and "Extract Here", done by the programs of the server. */
+/** "Compress..." and "Extract Here", done by the programs of the server. For Windows servers see windowsArchives.ts. */
 import { randomBytes } from 'crypto';
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -9,8 +9,9 @@ import { ensureCapability } from '../utils/capabilityGuard';
 import { infoLog } from '../utils/diagnosticLog';
 import { unlinked } from '../utils/notificationText';
 import { shCommand } from '../utils/remoteShell';
-import { isWindowsServer } from '../utils/windowsServer';
+import { isWindowsServer, windowsNameProblem } from '../utils/windowsServer';
 import { runServerJob, type JobResult } from './serverJob';
+import { compressOnWindows, extractOnWindows } from './windowsArchives';
 
 export interface ArchiveTarget {
   connection: SSHConnection;
@@ -88,15 +89,16 @@ const NOISE = /Ignoring unknown extended header keyword|time ?stamp .* (in the f
 /** The messages of the programs, without those that tell the user nothing. */
 export function notesOf(stderr: string): string[] {
   return [...new Set(stderr.split('\n').map((line) => line.trim()).filter((line) => !NOISE.test(line)))]
-    .map((line) => line.replace(/^SSHLITE_LEFT_OUT x\/(.*)$/, 'left out "$1": it is a device, pipe or socket'));
+    .map((line) => line.replace(/^SSHLITE_LEFT_OUT x\/(.*)$/, 'left out "$1": it is a device, pipe or socket')
+      .replace(/^SSHLITE_LEFT /, 'a temporary folder could not be deleted: '));
 }
 
 function reasonOf(connection: SSHConnection, result: JobResult, folder: string): string {
-  const missing = /^SSHLITE_MISSING (\w+)$/m.exec(result.stderr)?.[1];
+  const missing = /^SSHLITE_MISSING (\S+)$/m.exec(result.stderr)?.[1];
   if (missing) { return `this needs the program "${missing}", which is not on ${connection.host.name}`; }
   if (/^SSHLITE_EXISTS$/m.test(result.stderr)) { return 'a file or folder with this name exists already. It was not changed'; }
   if (/^SSHLITE_UNSAFE$/m.test(result.stderr)) { return 'the extracted files could not be checked, so they were deleted'; }
-  const denied = /^mkdir: .*: ([^:]+)$/m.exec(result.stderr)?.[1];
+  const denied = /^mkdir: .*: ([^:]+)$/m.exec(result.stderr)?.[1] ?? /^SSHLITE_CLOSED (.*)$/m.exec(result.stderr)?.[1];
   if (denied) { return `nothing can be created in ${folder}: ${denied}`; }
   const notes = notesOf(result.stderr);
   return notes.slice(0, 3).join('; ') + (notes.length > 3 ? ` and ${notes.length - 3} more messages` : '') || 'the command did not finish';
@@ -104,19 +106,20 @@ function reasonOf(connection: SSHConnection, result: JobResult, folder: string):
 
 const newTempName = (): string => `.sshlite-${randomBytes(6).toString('hex')}`;
 
-/** False, with a message, on servers that cannot do it. */
-function isPossible(connection: SSHConnection, what: string): boolean {
-  if (isWindowsServer(connection)) {
-    void vscode.window.showWarningMessage(`${what} is not available on a Windows server.`);
-    return false;
-  }
-  return ensureCapability(connection, 'supportsExec');
-}
-
 const withCancel = <T>(title: string, run: (token: vscode.CancellationToken) => Promise<T>): Thenable<T> =>
   vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: unlinked(title), cancellable: true }, (_progress, token) => run(token));
 
 async function askFormat(connection: SSHConnection): Promise<{ format: Format; hint: string } | undefined> {
+  if (isWindowsServer(connection)) {
+    const choice = await vscode.window.showQuickPick(
+      [
+        { label: '.zip', description: 'opens on Windows without other programs' },
+        { label: '.tar.gz', description: 'usual on Linux' },
+      ],
+      { title: 'Compress as', ignoreFocusOut: true }
+    );
+    return choice && { format: choice.label as Format, hint: '' };
+  }
   const found = await connection.exec(shCommand('for p in tar zip; do command -v "$p" >/dev/null 2>&1 && echo "has-$p"; done; true'));
   const zip = /^has-zip$/m.test(found);
   if (!/^has-tar$/m.test(found)) {
@@ -143,13 +146,15 @@ export async function compress(targets: readonly ArchiveTarget[]): Promise<strin
     void vscode.window.showWarningMessage('Select files and folders of one folder to compress them together.');
     return undefined;
   }
-  if (!isPossible(connection, 'Compressing')) { return undefined; }
+  if (!ensureCapability(connection, 'supportsExec')) { return undefined; }
+  const onWindows = isWindowsServer(connection);
   const chosen = await askFormat(connection);
   if (!chosen) { return undefined; }
   const { format, hint } = chosen;
   const withEnding = (name: string): string => (name.toLowerCase().endsWith(format) ? name : name + format);
 
-  const suggested = targets.length === 1 ? first.name : path.posix.basename(folder) || 'archive';
+  let suggested = targets.length === 1 ? first.name : path.posix.basename(folder) || 'archive';
+  if (onWindows && windowsNameProblem(suggested)) { suggested = 'archive'; } // "C:"
   const typed = await vscode.window.showInputBox({
     title: targets.length === 1 ? `Compress "${first.name}"` : `Compress ${targets.length} items`,
     prompt: `Name of the new archive in ${folder}${hint}`,
@@ -159,16 +164,19 @@ export async function compress(targets: readonly ArchiveTarget[]): Promise<strin
     validateInput: (value) => {
       if (!value.trim() || value.trim().toLowerCase() === format) { return 'Enter a name'; }
       if (value.includes('/')) { return 'A name cannot contain /'; }
+      if (onWindows) { return windowsNameProblem(withEnding(value)) ?? (withEnding(value).length > 255 ? 'The name is too long' : undefined); }
       return Buffer.byteLength(withEnding(value)) > 255 ? 'The name is too long' : undefined;
     },
   });
   if (!typed?.trim()) { return undefined; }
   const name = withEnding(typed);
 
+  const names = targets.map(({ file }) => path.posix.basename(file.path));
   // "./" where tar and zip would take the name for an option
-  const items = targets.map(({ file }) => { const item = path.posix.basename(file.path); return /^[-@]/.test(item) ? `./${item}` : item; });
-  const result = await withCancel(`Compressing to "${name}"...`, (token) =>
-    runServerJob(connection, COMPRESS, [folder, format, name, newTempName(), ...items], token, connection.sudoMode));
+  const items = names.map((item) => (/^[-@]/.test(item) ? `./${item}` : item));
+  const result = await withCancel(`Compressing to "${name}"...`, (token) => onWindows
+    ? compressOnWindows(connection, folder, name, names, newTempName(), token)
+    : runServerJob(connection, COMPRESS, [folder, format, name, newTempName(), ...items], token, connection.sudoMode));
   infoLog('archives', 'compress', { connectionId: connection.id, folder, name, items: items.length, done: result.done, cancelled: result.cancelled, stderr: result.stderr });
   if (result.cancelled) {
     vscode.window.setStatusBarMessage('$(circle-slash) Compressing cancelled. No archive was made', 5000);
@@ -186,15 +194,21 @@ export async function compress(targets: readonly ArchiveTarget[]): Promise<strin
 
 /** Returns the folder that got the new folder. */
 export async function extractHere({ connection, file }: ArchiveTarget): Promise<string | undefined> {
-  if (!isPossible(connection, 'Extracting')) { return undefined; }
+  if (!ensureCapability(connection, 'supportsExec')) { return undefined; }
   const archive = file.isDirectory ? undefined : archiveOf(file.name);
   if (!archive) {
     void vscode.window.showWarningMessage(unlinked(`"${file.name}" is not an archive that can be extracted. Known are .tar, .tar.gz, .tgz, .tar.bz2, .tar.xz, .zip and .gz.`));
     return undefined;
   }
   const folder = path.posix.dirname(file.path);
-  const result = await withCancel(`Extracting "${file.name}"...`, (token) =>
-    runServerJob(connection, EXTRACT, [file.path, archive.kind, folder, archive.base, newTempName()], token, connection.sudoMode));
+  const onWindows = isWindowsServer(connection);
+  if (onWindows) {
+    archive.base = archive.base.replace(/[. ]+$/, '');
+    if (!archive.base || windowsNameProblem(archive.base)) { archive.base = 'archive'; }
+  }
+  const result = await withCancel(`Extracting "${file.name}"...`, (token) => onWindows
+    ? extractOnWindows(connection, file.path, archive.kind, archive.base, newTempName(), token)
+    : runServerJob(connection, EXTRACT, [file.path, archive.kind, folder, archive.base, newTempName()], token, connection.sudoMode));
   infoLog('archives', 'extract', { connectionId: connection.id, path: file.path, done: result.done, cancelled: result.cancelled, stderr: result.stderr });
   if (result.cancelled) {
     vscode.window.setStatusBarMessage('$(circle-slash) Extracting cancelled. Nothing was kept', 5000);

@@ -51,20 +51,56 @@ it('checks the typed name and adds the ending', async () => {
   expect(window.setStatusBarMessage).toHaveBeenLastCalledWith('$(check) Compressed to "backup.tar.gz"', 5000);
 });
 
-it('refuses items of different folders, Windows servers and files that are no archives', async () => {
+it('refuses items of different folders and files that are no archives', async () => {
   await compress([row('/srv/a'), row('/etc/b')]);
   expect(window.showWarningMessage).toHaveBeenLastCalledWith('Select files and folders of one folder to compress them together.');
   await extractHere(row('/srv/a.txt'));
   expect(window.showWarningMessage).toHaveBeenLastCalledWith(expect.stringMatching(/^"a.txt" is not an archive/));
-  server.isWindowsServer = true;
-  await extractHere(row('/srv/a.zip'));
-  expect(window.showWarningMessage).toHaveBeenLastCalledWith('Extracting is not available on a Windows server.');
-  await compress([row('/srv/a')]);
-  expect(window.showWarningMessage).toHaveBeenLastCalledWith('Compressing is not available on a Windows server.');
   expect(server.execWithExitCode).not.toHaveBeenCalled();
 });
 
+describe('a Windows server', () => {
+  /** The script with its values, as it is sent after the command. */
+  const sent = (): string => Buffer.from(server.execWithExitCode.mock.calls.at(-1)[2], 'base64').toString();
+  beforeEach(() => { server.isWindowsServer = true; });
+
+  it('compresses with PowerShell, and asks the server nothing before', async () => {
+    window.showInputBox.mockResolvedValueOnce("it's");
+    expect(await compress([row('/C:/www/-a'), row("/C:/www/it's")])).toBe('/C:/www');
+    expect(server.exec).not.toHaveBeenCalled();
+    expect(server.execWithExitCode.mock.calls[0][0]).toMatch(/^powershell\.exe /);
+    expect(sent()).toMatch(/^\$folder='C:\\www'\n\$name='it''s\.zip'\n\$zip=\$true\n\$items=@\('-a','it''s'\)\n\$temp='\.sshlite-[0-9a-f]{12}'\n/);
+    expect(window.setStatusBarMessage).toHaveBeenLastCalledWith('$(check) Compressed to "it\'s.zip"', 5000);
+  });
+
+  it('says why a name is not possible, and does not take a drive', async () => {
+    await compress([row('/C:/a'), row('/C:/b')]);
+    expect(sent()).toContain("$folder='C:\\'\n$name='archive.zip'");
+    const { validateInput } = window.showInputBox.mock.calls[0][0];
+    expect(['a:b', 'nul', 'x'.repeat(252), 'é'.repeat(130)].map((name) => validateInput(name)))
+      .toEqual(['Windows does not allow : in a name', 'Windows reserves the name nul.zip', 'The name is too long', undefined]);
+    await expect(compress([row('/C:')])).rejects.toThrow('a whole drive cannot be put into an archive');
+  });
+
+  it.each([['dots...tar', 'dots'], ['nul.tar.gz', 'archive'], ['a.b.zip', 'a.b']])('extracts %s to %s', async (file, folder) => {
+    await extractHere(row(`/C:/www/${file}`));
+    expect(sent()).toContain(`$folder='C:\\www'\n$base='${folder}'\n`);
+    expect(window.setStatusBarMessage).toHaveBeenLastCalledWith(`$(check) Extracted to "${folder}"`, 5000);
+  });
+
+  it('tells what the server said, without the progress of PowerShell', async () => {
+    result = { code: 1, stdout: '', stderr: '#< CLIXML\r\nSSHLITE_CLOSED Access to the path is denied.\r\n<Objs Version="1.1"></Objs>' };
+    await expect(extractHere(row('/C:/www/a.zip'))).rejects.toThrow('a.zip: nothing can be created in /C:/www: Access to the path is denied.');
+    result = { code: 1, stdout: '', stderr: 'SSHLITE_EXISTS\r\n' };
+    await expect(compress([row('/C:/www/a')])).rejects.toThrow('a file or folder with this name exists already. It was not changed');
+    result = { code: 0, stdout: 'SSHLITE_JOB_DONE\n', stderr: 'SSHLITE_LEFT C:\\www\\.sshlite-1 is in use\r\n' };
+    await extractHere(row('/C:/www/a.zip'));
+    expect(window.showWarningMessage).toHaveBeenLastCalledWith('Extracted to "a". The server reported: a temporary folder could not be deleted: C:\\www\\.sshlite-1 is in use');
+  });
+});
+
 it.each([
+  ['SSHLITE_MISSING tar.exe\n', 'a.tar.xz: this needs the program "tar.exe", which is not on '],
   ['SSHLITE_MISSING xz\n', 'a.tar.xz: this needs the program "xz", which is not on '],
   ["mkdir: cannot create directory '/srv/.sshlite-12': Permission denied\n", 'a.tar.xz: nothing can be created in /srv: Permission denied'],
   ['tar: 1\ntar: 2\ntar: 3\ntar: 4\ntar: Exiting with failure status due to previous errors\n', 'a.tar.xz: tar: 1; tar: 2; tar: 3 and 1 more messages'],

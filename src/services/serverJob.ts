@@ -4,7 +4,7 @@ import type { SSHConnection } from '../connection/SSHConnection';
 import { infoLog } from '../utils/diagnosticLog';
 import { quoteForAnyShell } from '../utils/remoteShell';
 
-const DONE = 'SSHLITE_JOB_DONE';
+export const DONE = 'SSHLITE_JOB_DONE';
 const STOP_WAIT_MS = 15_000;
 
 /**
@@ -36,8 +36,37 @@ export interface JobResult {
   stderr: string;
 }
 
+type Ended = { stdout: string; stderr: string; code: number };
+
+/** Waits for a job that writes DONE at its end. `start` gets the signal that must end its input. */
+export async function untilStopped(
+  connection: SSHConnection,
+  token: vscode.CancellationToken,
+  start: (stop: AbortSignal) => Promise<Ended>,
+  waitMs = STOP_WAIT_MS
+): Promise<JobResult> {
+  const stop = new AbortController();
+  let giveUp: NodeJS.Timeout | undefined;
+  const stalled = new Promise<never>((_resolve, reject) => {
+    stop.signal.addEventListener('abort', () => {
+      giveUp = setTimeout(() => reject(new Error(`${connection.host.name} did not confirm that it stopped. It may still be working`)), waitMs);
+    }, { once: true });
+  });
+  if (token.isCancellationRequested) { return { done: false, cancelled: true, stdout: '', stderr: '' }; }
+  const listener = token.onCancellationRequested(() => stop.abort());
+  try {
+    const result = await Promise.race([start(stop.signal), stalled]);
+    const done = result.code === 0 && result.stdout.includes(DONE);
+    infoLog('server-job', 'end', { connectionId: connection.id, code: result.code, done, cancelled: stop.signal.aborted });
+    return { done, cancelled: !done && stop.signal.aborted, stdout: result.stdout.replace(`${DONE}\n`, ''), stderr: result.stderr.trim() };
+  } finally {
+    clearTimeout(giveUp);
+    listener.dispose();
+  }
+}
+
 /** `asRoot`: through sudo, with the password of Sudo Mode. */
-export async function runServerJob(
+export function runServerJob(
   connection: SSHConnection,
   script: string,
   args: readonly string[],
@@ -47,27 +76,7 @@ export async function runServerJob(
   // English messages, and names in them as they are
   const full = `LC_ALL=C.UTF-8; export LC_ALL; ${FRAME}; ${script}; echo ${DONE}; finish 0`;
   const command = ['sh -c', ...[full, 'sh', ...args].map(quoteForAnyShell)].join(' ');
-  const stop = new AbortController();
-  let giveUp: NodeJS.Timeout | undefined;
-  const stalled = new Promise<never>((_resolve, reject) => {
-    stop.signal.addEventListener('abort', () => {
-      giveUp = setTimeout(() => reject(new Error(`${connection.host.name} did not confirm that it stopped. It may still be working`)), STOP_WAIT_MS);
-    }, { once: true });
-  });
-  if (token.isCancellationRequested) { return { done: false, cancelled: true, stdout: '', stderr: '' }; }
-  const listener = token.onCancellationRequested(() => stop.abort());
-  try {
-    const result = await Promise.race([
-      asRoot && connection.sudoPassword
-        ? connection.sudoExecWithExitCode(command, connection.sudoPassword, stop.signal)
-        : connection.execWithExitCode(command, stop.signal),
-      stalled,
-    ]);
-    const done = result.code === 0 && result.stdout.includes(DONE);
-    infoLog('server-job', 'end', { connectionId: connection.id, asRoot, code: result.code, done, cancelled: stop.signal.aborted });
-    return { done, cancelled: !done && stop.signal.aborted, stdout: result.stdout.replace(`${DONE}\n`, ''), stderr: result.stderr.trim() };
-  } finally {
-    clearTimeout(giveUp);
-    listener.dispose();
-  }
+  return untilStopped(connection, token, (stop) => (asRoot && connection.sudoPassword
+    ? connection.sudoExecWithExitCode(command, connection.sudoPassword, stop)
+    : connection.execWithExitCode(command, stop)));
 }
