@@ -18,7 +18,8 @@ await config.update('hosts', updatedHosts, vscode.ConfigurationTarget.Global);
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `sshLite.hosts` | `array` | `[]` | Saved SSH and FTP hosts. Each entry: `{ name, host, port?, username, privateKeyPath?, connectionType?, secure?, anonymous? }`. `connectionType` is `'ssh'` (default when absent) or `'ftp'`; `secure`/`anonymous` apply to FTP only; port defaults to 22 (SSH) or 21 (FTP). See [connection-protocols.md](../features/connection-protocols.md) |
+| `sshLite.hosts` | `array` | `[]` | Saved SSH and FTP hosts. Each entry: `{ name, host, port?, username, privateKeyPath?, proxyJump?, proxyUrl?, proxyCommand?, connectionType?, secure?, anonymous? }`. At most one of the three `proxy...` fields is used; see [connection-management.md](../features/connection-management.md). `connectionType` is `'ssh'` (default when absent) or `'ftp'`; `secure`/`anonymous` apply to FTP only; port defaults to 22 (SSH) or 21 (FTP). See [connection-protocols.md](../features/connection-protocols.md) |
+| `sshLite.hostGroups` | `object` | `{}` | Server groups of the Hosts panel: server (`host:port`, FTP servers `ftp/host:port`) to group name. Written by **Move to Group...**. Application scope, so a workspace cannot change it. See [server-groups.md](../features/server-groups.md) |
 | `sshLite.ftpRejectUnauthorized` | `boolean` | `true` | For FTPS (TLS) connections, reject servers whose certificate cannot be verified. Disable only for trusted servers using self-signed certificates (issue #9). |
 | `sshLite.sshConfigPath` | `string` | `""` | Custom path to SSH config file. Empty = `~/.ssh/config` |
 | `sshLite.defaultRemotePath` | `string` | `"~"` | Default remote path when connecting |
@@ -32,7 +33,10 @@ await config.update('hosts', updatedHosts, vscode.ConfigurationTarget.Global);
   "host": "string (required)",
   "port": "number (default: 22)",
   "username": "string (required)",
-  "privateKeyPath": "string (optional)"
+  "privateKeyPath": "string (optional)",
+  "proxyJump": "user@bastion:2222,second (optional, SSH only)",
+  "proxyUrl": "socks5://user@host:1080 or http://user@host:3128 (optional, SSH only, never with a password)",
+  "proxyCommand": "local program with %h %p %r (optional, SSH only)"
 }
 ```
 

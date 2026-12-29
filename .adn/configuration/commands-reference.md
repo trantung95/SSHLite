@@ -1,6 +1,6 @@
 # Commands Reference
 
-All 117 commands registered by Secure Shell (SSH) Lite, organized by category.
+All 129 commands registered by Secure Shell (SSH) Lite, organized by category.
 
 ---
 
@@ -25,6 +25,7 @@ All grouped under the **Import / Export / Sync** submenu (`$(sync)`) on the Host
 |---------|-------|--------|
 | `sshLite.exportConnections` | Export Connections... | Submenu / Palette |
 | `sshLite.importConnections` | Import Connections... | Submenu / Palette |
+| `sshLite.importFromProgram` | Import from PuTTY, WinSCP or FileZilla... | Submenu / Palette |
 | `sshLite.connectGoogleDrive` | Connect Google Drive (coming soon) | Submenu / Palette |
 | `sshLite.disconnectGoogleDrive` | Disconnect Google Drive (coming soon) | Submenu / Palette |
 | `sshLite.syncPushToDrive` | Sync: Push Connections to Google Drive (coming soon) | Submenu / Palette |
@@ -45,6 +46,19 @@ All grouped under the **Import / Export / Sync** submenu (`$(sync)`) on the Host
 | `sshLite.hostsViewAsList` | View Hosts as List | View title (when grouped) |
 | `sshLite.hostsViewAsTree` | View Hosts as Tree (group by protocol) | View title (when flat) |
 | `sshLite.copyHost` | Copy Host | Tree context |
+| `sshLite.setConnectionRoute` | Set Connection Route... (directly, jump host, proxy, proxy command) | Server row |
+
+### Server Groups
+
+See [server-groups.md](../features/server-groups.md).
+
+| Command | Title | Source |
+|---------|-------|--------|
+| `sshLite.moveToGroup` | Move to Group... | Server row |
+| `sshLite.renameGroup` | Rename Group... | Group row |
+| `sshLite.removeGroup` | Remove Group | Group row (the servers stay) |
+| `sshLite.runCommandOnGroup` | Run Command on Group... | Group row |
+| `sshLite.searchInGroup` | Search in Group... | Group row |
 
 ### Credential Management
 
@@ -71,7 +85,12 @@ All grouped under the **Import / Export / Sync** submenu (`$(sync)`) on the Host
 |---------|-------|--------|
 | `sshLite.openFile` | Open File | Tree context |
 | `sshLite.downloadFile` | Download File | Tree context |
-| `sshLite.uploadFile` | Upload File | Tree context |
+| `sshLite.uploadFile` | Upload Files... (one or more) | Folder context |
+| `sshLite.uploadFolder` | Upload Folders... | Folder context |
+| `sshLite.changePermissions` | Change Permissions... | File / folder context |
+| `sshLite.followLog` | Follow Log | File context, Secure Shell only |
+| `sshLite.compress` | Compress... | File / folder context, Secure Shell only |
+| `sshLite.extractHere` | Extract Here | `file.archive` context, Secure Shell only |
 | `sshLite.deleteRemote` | Delete | Tree context / Keybinding (`Delete`, mac `Cmd+Backspace`) |
 | `sshLite.renameRemote` | Rename | Tree context / Keybinding |
 | `sshLite.moveRemote` | Move To... | Tree context |
@@ -231,6 +250,7 @@ Tree item `contextValue` determines which menu items appear. These values are ma
 
 | contextValue | Represents |
 |-------------|------------|
+| `hostGroup` | Server group made with Move to Group... |
 | `server` | Disconnected SSH config server |
 | `savedServer` | Disconnected saved server |
 | `connectedServer.saved` | Connected saved server |
@@ -250,6 +270,8 @@ Tree item `contextValue` determines which menu items appear. These values are ma
 | `folder.filtered` | Folder with filename filter |
 | `file` | Regular file |
 | `file.filtered` | File matching filter |
+| `file.archive` | Archive that Extract Here knows |
+| `file.ftp`, `folder.ftp` | Row of a File Transfer Protocol (FTP) server, without the entries that need a command on the server |
 
 ### Activity Tree
 

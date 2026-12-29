@@ -145,9 +145,10 @@ Uses `vscode.Memento` (globalState) to store known host fingerprints:
 ```
 1. Look the key up in ~/.ssh/known_hosts (knownHostsFile.ts, read only, never written)
 2. Marked @revoked there: refuse, no question
-3. Accepted in SSH Lite before (globalState): connect
-4. Listed in known_hosts: store in globalState and connect, no question
-5. Another key stored, or another key of the same type listed: warn (possible man in the middle)
+3. The key accepted in SSH Lite before (globalState): connect
+4. Another key accepted before: warn (possible man in the middle), also when known_hosts lists the new key
+5. Nothing accepted before and listed in known_hosts: store in globalState and connect, no question.
+   Another key of the same type listed: warn
 6. Otherwise ask, and say so when known_hosts has another type of key or could not be read
 ```
 
@@ -236,6 +237,8 @@ Known limits:
 - A host of the SSH config file with a jump host or proxy command has a new id since routes exist, so its saved password is asked for once more.
 - Renaming a host breaks the routes that use its name; the error says which one.
 - **Clear Saved Credentials** keeps the password of the proxy.
+- A host of `~/.ssh/config` with `ProxyJump` or `ProxyCommand` has a new id since routes exist. Passwords, pinned folders and forward rules saved before under the plain address are not carried over: the same address behind two jump hosts can be two servers, so copying them could give one server the password of another.
+- When a jump host or proxy only signals the end of its data, the connection is closed at once (`end`). A proxy command that keeps running after the server is gone is noticed by the keepalive only, as with OpenSSH.
 - `/etc/ssh/ssh_known_hosts` and certificate authorities (`@cert-authority`) are not used.
 - Editor tabs of two servers with the same name show the same label.
 

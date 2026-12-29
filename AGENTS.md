@@ -18,14 +18,14 @@ npm run docs:commands                    # Regenerate docs/COMMANDS.md from pack
 
 ## Commands Count — All Locations (CRITICAL)
 
-When adding or removing a command, update the count in **all 5 places** (currently **117**):
+When adding or removing a command, update the count in **all 5 places** (currently **129**):
 
 | File | Location |
 |------|----------|
-| `README.md` | line ~85: `[All 117 commands]` (links under Release Notes) |
-| `.adn/configuration/commands-reference.md` | line 3: `All 117 commands` |
-| `.adn/flow/extension-activation.md` | line ~101: `All 117 commands` |
-| `.adn/README.md` | line ~43: `All 117 commands` |
+| `README.md` | line ~85: `[All 129 commands]` (links under Release Notes) |
+| `.adn/configuration/commands-reference.md` | line 3: `All 129 commands` |
+| `.adn/flow/extension-activation.md` | line ~101: `All 129 commands` |
+| `.adn/README.md` | line ~43: `All 129 commands` |
 | `docs/COMMANDS.md` | **AUTO** — run `npm run docs:commands` |
 
 Get current count: `node -e "const p=require('./package.json'); console.log(p.contributes.commands.length)"`

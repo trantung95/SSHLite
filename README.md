@@ -82,7 +82,7 @@ SSH Lite runs on your own computer, also in a window that is connected with Remo
 
 **1.0.11** - SSH Lite is now listed as "SSH" in the Marketplace. It is the same extension, and your servers and settings stay as they are. Version 1.0.10 also changed only the name.
 
-[Full changelog](https://github.com/trantung95/SSHLite/blob/master/.adn/CHANGELOG.md) · [All 117 commands](https://github.com/trantung95/SSHLite/blob/master/docs/COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)
+[Full changelog](https://github.com/trantung95/SSHLite/blob/master/.adn/CHANGELOG.md) · [All 129 commands](https://github.com/trantung95/SSHLite/blob/master/docs/COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)
 
 ## License
 

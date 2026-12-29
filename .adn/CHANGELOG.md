@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+Not published yet. The version number is set at the release.
+
+### Connect
+
+- **Jump hosts**: choose a route for a server with **Set Connection Route...**, or use `ProxyJump` of `~/.ssh/config`. Chains work. Two servers with the same address behind different jump hosts keep separate passwords, backups and files.
+- **Proxies**: SOCKS5, HTTP and `ProxyCommand`. A new proxy command is shown and asked about before it runs.
+- **`~/.ssh/config`**: hosts in `Include` files are listed, and every `IdentityFile` line is tried.
+- **`~/.ssh/known_hosts`** is read, so a server that you trust already is not asked about again. The file is never changed.
+- **Server groups**: move servers into groups, run a command or search on a whole group.
+- **Import from PuTTY, WinSCP and FileZilla**. Passwords are not imported.
+- A server from `~/.ssh/config` that has a jump host or proxy command asks for its password once more, and its pinned folders and forward rules must be made again.
+
+### Port forwarding
+
+- **Let the server reach a port on this computer** (`-R`) and **Browse through this server** (SOCKS proxy, `-D`), saved and restored like the others.
+
+### Files
+
+- **Upload several files or whole folders**, also by dragging them from the computer onto the tree.
+- **Change Permissions...**, **Follow Log**, **Compress...** and **Extract Here**.
+
+### Fixed
+
+- **Delete with Backup on a File Transfer Protocol (FTP) server deleted without a backup.** The question no longer offers one there.
+- The status "Downloading ..." went on after the download, and "Refreshing ..." never ended on servers without `inotifywait`.
+- A row of the tree could stay at "Loading".
+- The filter `*.js` also showed `package.json`.
+- `sshLite.largeFileSizeThreshold` had no effect.
+- After Paste on a server row the new file was missing until Refresh.
+
 ## v1.0.12 - Guides with recordings
 
 - `docs/FEATURES.md` is now an index of things a user wants to do. Each links to its own page in `docs/guide/` with steps and a recording of the real extension.

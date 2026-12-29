@@ -289,6 +289,32 @@ Delete and create-folder commands also use `refreshFolder()` for targeted cache 
 
 ---
 
+## Upload Of Several Files And Folders (`UploadService`)
+
+**Upload Files...**, **Upload Folders...** and a drop from outside the tree all end in `UploadService`:
+
+```
+1. droppedItems.ts / the open dialog: file addresses, or a file that exists only in memory
+2. localUpload.ts: walk the local folders, skip links that lead back into themselves, collect problems
+3. List the folders of the server that exist, ask once: Overwrite All / Skip Existing
+4. Create folders, then send up to 4 files at a time (FTP: one connection)
+5. One notification with progress and Cancel, one activity, one audit entry per file
+```
+
+A file gets its name only when it is complete, so a cancelled or cut upload leaves the old one. Addresses of other schemes than `file:` are refused and named. Upload commands are on folder rows; a server row takes a drop.
+
+## Change Permissions (`changePermissions.ts`)
+
+A quick pick with one tick for each bit; the title shows the octal mode. After setting, the mode is read again: a server may drop set user or set group without an error, and that is reported. "Everything in it" runs `chmod` through `find`; files get "run" only if they had it and links are left alone. File Transfer Protocol (FTP) uses `SITE CHMOD`. Windows servers are refused.
+
+## Archives And Follow Log
+
+- `archives.ts`: **Compress...** and **Extract Here** run `tar`, `zip` and `unzip` of the server through `serverJob.ts`. The work happens in a folder next to the result, which is moved to its name at the end, so nothing is overwritten and a cancel leaves nothing. One unreadable file means no archive.
+- `serverJob.ts`: a script that ends when its input ends. That covers both Cancel and a lost connection, so no job goes on unseen.
+- `followLog.ts`: types `tail -n 200 -F <file>` in a normal terminal (`Get-Content -Wait` on Windows), so `Ctrl+C` works as everywhere. With Sudo Mode, `sudo` asks in the terminal.
+
+---
+
 ## Preloading
 
 Background preloading of directories and files for faster navigation:

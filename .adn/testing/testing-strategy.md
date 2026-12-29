@@ -80,6 +80,27 @@ Tests: real SSH connection, SFTP upload/download, cross-server grep search, canc
 
 Special servers that no container offers (one-time codes, one session per connection, no exit status) are built with the ssh2 server class in `SSHConnection.login.test.ts`.
 
+### Lab: many servers behind jump hosts and proxies
+
+`test-docker/docker-compose.roadmap.yml` (project `sshlite-roadmap`, ports 23001 to 23030 on this computer only): 8 Linux distributions (Alpine without extras, Debian, Ubuntu, Rocky, Fedora, openSUSE, Arch, Amazon), 3 jump hosts, 3 servers without a port of their own (two of them have the same name behind different jump hosts), SOCKS5 and HTTP proxies with and without a login, and an FTP server.
+
+```bash
+docker compose -f test-docker/docker-compose.roadmap.yml up -d --build
+npm run test:lab                       # everything, one suite after another
+npx jest --config jest.lab.config.js --runInBand lab-routes
+```
+
+| Suite | Covers |
+|---|---|
+| `lab-servers` | The lab itself: every login, tool and proxy |
+| `lab-routes` | Jump hosts, chains, proxies, proxy command, `Include`, `known_hosts`, lost connections |
+| `lab-forward` | `-L`, `-R`, `-D` on every distribution and through routes |
+| `lab-files-*` | Upload, permissions, follow log, archives, tree |
+| `lab-groups`, `lab-import` | Group commands and imported connections |
+| `lab-together` | Features combined, through the commands of the extension |
+
+`lab-routes` stops and starts jump hosts, so do not run it at the same time as a suite that uses them.
+
 ### Isolation from the developer's computer
 
 Every Jest configuration loads `scripts/test-isolation.js` before anything else. It gives the run its own home and temporary folders, and loads `scripts/test-network-guard.js`, which refuses connections to any address that is not local. That script also gives each Jest worker its own temporary folder, because one test file may clear it while another one uses it. Without it a test reads the real `~/.ssh/config` and writes the real `~/.ssh-lite`. `src/__tests__/testIsolation.test.ts` checks every configuration.
