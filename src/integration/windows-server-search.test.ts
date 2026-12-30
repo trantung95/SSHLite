@@ -345,6 +345,17 @@ describeWindowsServer('Windows server: search', () => {
     expect((await search(dir, 'loop', { searchContent: false, findType: 'd' })).paths).toEqual([remote(path.join(dir, 'real', 'loop'))]);
   });
 
+  it('takes the name of a file that starts with an accent or an invisible character as it is', async () => {
+    const dir = newFolder('marks');
+    write(dir, { 'needle/\u0301abc': '', 'needle/\u200fabc': '', 'needle/\u200f': '', 'other/\u0301needle': '', '\u0301first': '' });
+    const names = async (query: string, wholeName = false): Promise<string[]> => (await search(dir, query, { searchContent: false, findType: 'both', wholeName })).paths;
+    const at = (...files: string[]): string[] => files.map((f) => remote(path.join(dir, f))).sort();
+    expect(await names('needle')).toEqual(at('needle', 'other/\u0301needle'));
+    expect(await names('abc')).toEqual(at('needle/\u0301abc', 'needle/\u200fabc'));
+    expect(await names('?abc', true)).toEqual(at('needle/\u0301abc', 'needle/\u200fabc'));
+    expect(await names('?first', true)).toEqual(at('\u0301first'));
+  });
+
   it('searches paths longer than 260 characters', async () => {
     const dir = newFolder('long');
     const deep = path.join(dir, ...Array.from({ length: 6 }, (_, i) => `${i}`.repeat(60)));

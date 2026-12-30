@@ -114,6 +114,22 @@ describeWindowsServer('Windows server: archives', () => {
     expect(sha(fs.readFileSync(l(name)))).toBe(sum);
   }, 120_000);
 
+  it.each(['.zip', '.tar.gz'])('%s and back: names of characters that nobody sees', async (format) => {
+    // PowerShell takes these for nothing when it compares text: "d/<mark>" then ends with "/", and ".<mark>" is "."
+    const names = ['\u200f', '\u200d', '\u00ad', '\ufeff', '.\u200f', '\u200f.txt', 'a', 'a\u200f', '\u0301', '\u0301a'];
+    fs.mkdirSync(l('d', '.\u200d', '\u200e'), { recursive: true });
+    for (const name of names) {
+      fs.writeFileSync(l('d', name), `file ${escape(name)}`);
+      fs.writeFileSync(l('d', '.\u200d', '\u200e', name), `deep ${escape(name)}`);
+    }
+    const before = tree(l('d'));
+    expect(Object.keys(before)).toHaveLength(2 * names.length + 2);
+    await pack(format, `marks${format}`, 'd');
+    expect(warnings).toEqual([]);
+    expect(await extract(`marks${format}`)).toBe('');
+    expect(tree(l('marks', 'd'))).toEqual(before);
+  }, 120_000);
+
   it('links and junctions are left out, and what they lead to is not touched', async () => {
     fs.mkdirSync(l('outside'));
     fs.writeFileSync(l('outside', 'mine'), 'mine');

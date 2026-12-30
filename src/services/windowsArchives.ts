@@ -146,6 +146,9 @@ const HEADER_BZ2 = 'QlpoOTFBWSZTWeCOsKMAACBbwNyAQABXAAAA4AAeAEAACAAgAFRQNNGEaPUE
  *
  * Place finds out where an entry goes: nowhere when that is outside the folder, when Windows would store it
  * under another name, or when the name is taken by another entry ("A" and "a").
+ *
+ * PowerShell compares text as people read it: characters that nobody sees do not count, so ".<U+200F>" -eq ".".
+ * Names are compared with Equals and StringComparison.Ordinal instead.
  */
 const EXTRACT = run(String.raw`
 $child=$null;$x=[IO.Path]::Combine($t,'x')
@@ -208,7 +211,7 @@ $times=New-Object Collections.ArrayList
 function Leave($n,$why){$G.skipped=1+$G.skipped;Say "left out ""$n"": $why"}
 function Place($n,$folder){
 if($n -match '^([/\\]|[A-Za-z]:)|(^|[/\\])\.\.([/\\]|$)'){Leave $n 'its path leads out of the folder';return}
-$at=$x;$parts=@(foreach($q in $n.Split('/')){if($q -and $q -ne '.'){$q}})
+$at=$x;$parts=@(foreach($q in $n.Split('/')){if($q -and !$q.Equals('.')){$q}})
 if(!$parts.Count){return}
 for($k=0;$k -lt $parts.Count;$k++){
 $q=$parts[$k];$last=$k -eq $parts.Count-1 -and !$folder
@@ -273,14 +276,14 @@ if($next.mtime){$time=From-Unix ([double]::Parse($next.mtime,[Globalization.Cult
 $sparse=$type -eq 'S' -or $next.sparse;$next=@{}
 if($type -in '1','2','3','4','5','6'){$size=0L}
 if($size -lt 0){Damaged}
-if($type -eq '5' -or ($type -in '0',[string][char]0 -and $n.EndsWith('/'))){
+if($type -eq '5' -or ($type -in '0',[string][char]0 -and $n.EndsWith('/',[StringComparison]::Ordinal))){
 $p=Place $n $true;if($p){Stamp $p $time $true;$G.made=1+$G.made}
 }elseif($sparse){Leave $n 'it is stored as a sparse file';if($h[482]){throw 'it holds a sparse file of an old kind that cannot be read here'}
 }elseif($type -eq '2'){Leave $n "it is a link to $link"
 }elseif($type -eq '1'){
 $p=Place $n $false
 if($p){
-$from=$x;foreach($q in $link.Split('/')){if($q -and $q -ne '.'){$from+='\'+$q}}
+$from=$x;foreach($q in $link.Split('/')){if($q -and !$q.Equals('.')){$from+='\'+$q}}
 $was=$null;if($names.TryGetValue($from,[ref]$was) -and $was -ceq $from){[IO.File]::Copy($from,$p,$false);$names[$p]=$p;$G.made=1+$G.made}
 else{Leave $n "it is a link to $link"}}
 }elseif($type -in '3','4','6'){Leave $n 'it is a device, pipe or socket'
@@ -327,7 +330,7 @@ if($id -eq 28789 -and $l -gt 5){$u=New-Object byte[] ($l-5);[Array]::Copy($list,
 if(!$n -or $flags -band 2048){$n=Decode $raw}
 $o+=46+$nl+$xl+[BitConverter]::ToUInt16($list,$o+32)
 if($made -ne 3){$n=$n.Replace('\','/');if($made -ne 19){$mode=0}}
-if($n.EndsWith('/') -or $mode -eq 16384){$p=Place $n $true;if($p){Stamp $p $time $true;$G.made=1+$G.made};continue}
+if($n.EndsWith('/',[StringComparison]::Ordinal) -or $mode -eq 16384){$p=Place $n $true;if($p){Stamp $p $time $true;$G.made=1+$G.made};continue}
 if($mode -eq 40960){Leave $n 'it is a link';continue}
 if($mode -and $mode -ne 32768){Leave $n 'it is a device, pipe or socket';continue}
 if($flags -band 1){throw 'it is protected with a password, and that cannot be opened here'}

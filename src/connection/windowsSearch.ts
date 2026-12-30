@@ -276,6 +276,7 @@ function convertBracket(source: string, start: number): { text: string; end: num
  *   junctions of Windows itself, some of which lead back to a folder above them.
  * - A drive that is mounted in a folder has the tag of a junction (0xA0000003). It is not entered,
  *   because it can lead back too, but the user is told.
+ * - [char]47 is "/": as a text it is not found when an accent follows it, at the start of a name.
  * - HResult 2 and 3 (file or folder not found): deleted during the search, or a link to nothing.
  */
 const walkScript = (visitFile: string, visitFolder = '') => `
@@ -309,7 +310,7 @@ foreach($start in $starts){
  while($true){
   foreach($i in $list){
    $path=if($own){$start}else{$at+$i.Name.TrimEnd('\\')}
-   $rel=$path.Substring($skip);$name=$path.Substring($path.LastIndexOf('/'))
+   $rel=$path.Substring($skip);$name=$path.Substring($path.LastIndexOf([char]47))
    if(!$rel){$rel=$name}
    if($exclude -and !$own -and $exc.IsMatch($rel)){continue}
    $a=[int]$i.Attributes;$w=Win $path;$s=$null
