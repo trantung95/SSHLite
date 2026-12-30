@@ -78,9 +78,9 @@ SSH Lite runs on your own computer, also in a window that is connected with Remo
 
 ## Release Notes
 
-**1.0.12** - New [guides](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md): choose what you want to do and get the steps with a recording. The images on this page now open the matching guide. The program is the same as in 1.0.9.
+**1.0.13** - Search is reworked. It sends one command for each folder you picked instead of one for each directory, shows rows while it runs, and the panel stays usable with a million results. It names what could not be searched and why, Cancel ends the search on the server, and a click opens the right file at the right line. With Sudo Mode on, it also reads the files that only root may read. The search button is no longer cut off in a narrow panel.
 
-**1.0.11** - SSH Lite is now listed as "SSH" in the Marketplace. It is the same extension, and your servers and settings stay as they are. Version 1.0.10 also changed only the name.
+**1.0.12** - New [guides](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md): choose what you want to do and get the steps with a recording. The images on this page now open the matching guide. The program is the same as in 1.0.9.
 
 [Full changelog](https://github.com/trantung95/SSHLite/blob/master/.adn/CHANGELOG.md) · [All 117 commands](https://github.com/trantung95/SSHLite/blob/master/docs/COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)
 

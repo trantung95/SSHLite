@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.13 - A faster and more exact search
 
 - **Search panel**: the search button and the include and exclude fields are no longer cut off when the left part is narrow. The option buttons move to a second line instead.
 
