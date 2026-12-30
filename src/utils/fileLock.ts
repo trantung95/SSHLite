@@ -5,6 +5,8 @@ import { infoLog } from './diagnosticLog';
 
 /** A lock is held for some milliseconds. One that does not change for this long belongs to nobody any more. */
 const STALE_AFTER_MS = 30_000;
+/** How long the text of a lock counts as known: reading a file is slow with a virus scanner. */
+const READ_AGAIN_MS = 25;
 // Windows and its Linux subsystem share a name, but not their process numbers
 const COMPUTER = `${os.hostname()} ${process.platform}`;
 
@@ -17,7 +19,7 @@ const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoExc
  */
 export class FileLock {
   /** The lock of another process that was found last, and since when it is the same. */
-  private seen = { id: '', since: 0, text: '' };
+  private seen = { id: '', since: 0, text: '', readAt: -Infinity };
   private takeOver?: FileLock;
 
   constructor(private readonly file: string) {}
@@ -88,16 +90,21 @@ export class FileLock {
     infoLog('file-lock', 'release-failed', { file: this.file });
   }
 
-  /** Another one for each lock, also for one whose process has not written its text yet. */
+  /** Another one for each lock on Windows, also before its text is written. Linux gives a new file the number and the time of a deleted one. */
   private idOf(): string {
     const { ino, mtimeNs } = fs.statSync(this.file, { bigint: true });
     return `${ino} ${mtimeNs}`;
   }
 
   private isStale(id: string): boolean {
-    if (this.seen.id !== id) { this.seen = { id, since: performance.now(), text: '' }; }
-    if (performance.now() - this.seen.since >= STALE_AFTER_MS) { return true; }
-    this.seen.text ||= fs.readFileSync(this.file, 'utf8');
+    const now = performance.now();
+    if (this.seen.id !== id) { this.seen = { id, since: now, text: '', readAt: -Infinity }; }
+    if (!this.seen.text || now - this.seen.readAt >= READ_AGAIN_MS) {
+      const text = fs.readFileSync(this.file, 'utf8');
+      if (text !== this.seen.text) { this.seen = { id, since: this.seen.text ? now : this.seen.since, text, readAt: now }; }
+      this.seen.readAt = now;
+    }
+    if (now - this.seen.since >= STALE_AFTER_MS) { return true; }
     const [computer, pid] = this.seen.text.split('\n');
     if (computer !== COMPUTER || !Number(pid)) { return false; }
     if (Number(pid) === process.pid) { return true; } // not given back, or of an earlier process with this number

@@ -2574,12 +2574,13 @@ export class FileService {
       return deleted;
     }
     const own = 'find . ! -name . -prune -type f -user "$u"';
+    // Another window can make a backup meanwhile, so only the files that were found are looked at again
+    const each = 'rm -f -- "$@" 2>/dev/null; for f; do if [ -e "$f" ] || [ -L "$f" ]; then echo left; else echo gone; fi; done';
     const script = 'u=$(id -u) || exit 1; n=0; left=0; ' +
-      `count() { ${own} -name "$1" -print 2>/dev/null | grep -c "^\\./"; }; ` +
       'clear() { [ -d "$1" ] && [ ! -L "$1" ] && cd "$1" || return 0; ' +
-      `n=$((n + $(count "$2"))); ${own} -name "$2" -exec rm -f {} + 2>/dev/null; ` +
-      'l=$(count "$2"); left=$((left + l)); ' +
-      `[ "$l" != 0 ] || ${own} -name ${SERVER_BACKUP_INDEX} -exec rm -f {} + 2>/dev/null; }; ` +
+      `r=$(${own} -name "$2" -exec sh -c '${each}' sh {} + 2>/dev/null); ` +
+      'n=$((n + $(echo "$r" | grep -c .))); left=$((left + $(echo "$r" | grep -c left))); ' +
+      `[ -n "$(${own} -name "$2" -print 2>/dev/null)" ] || ${own} -name ${SERVER_BACKUP_INDEX} -exec rm -f {} + 2>/dev/null; }; ` +
       `clear "${SERVER_BACKUP_FOLDER}-$u" "$1"; clear "${SERVER_BACKUP_FOLDER}" "$1"; echo "SSHLITE_CLEARED $n $left"`;
     const result = /SSHLITE_CLEARED (\d+) (\d+)/.exec(await this.runScript(connection, script, [`*${BACKUP_TIME_GLOB}*`]));
     infoLog('file-service', 'server-backups-cleared', { connectionId: connection.id, found: result?.[1], left: result?.[2] });
