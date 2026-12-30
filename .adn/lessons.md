@@ -1106,4 +1106,5 @@ The Marketplace query API returns the `Manifest` and `Details` (README) asset of
 6. Run the Windows server suite with nothing else on the computer. Its limits of time and processor use fail under load, also under its own: seven files side by side failed four tests that pass in turn.
 7. `busybox nc -ll` is no echo server for many clients at the same time: its short queue leaves some with no data, also without SSH. Measure the helper alone before blaming the tunnel.
 8. A test that fails only in the whole file is not random: look at what runs before it. After minutes of commands, OpenSSH for Windows once took 12 seconds to greet a new connection, a plain TCP client too.
-9. On Windows, a program can listen on a port of `127.0.0.1` that Docker already has on `0.0.0.0`. A free port is one that also does not answer.
+9. "The computer was busy" is a guess until it is measured. The CPU test of Windows servers failed in four rounds with 36 to 50 for a process that uses a whole processor. The clock started before the first reading, and that one loads a module for a second.
+10. On Windows, a program can listen on a port of `127.0.0.1` that Docker already has on `0.0.0.0`. A free port is one that also does not answer.

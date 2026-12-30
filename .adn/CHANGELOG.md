@@ -50,6 +50,7 @@ Not published yet. The version number is set at the release.
 - The marks of a filter were missing for names with capital letters, spaces, `#` or `%`.
 - The remote environment of two accounts that differ only in upper and lower case shared one tab.
 - **Uploading over a file on a Windows server** lost its access rights, hard links and hidden mark, and changed the case of its name.
+- **The CPU use of a process on a Windows server** was shown about a third too low, and that of the whole server too high.
 - **Port forwards through a Windows server** to `localhost` did not reach programs that listen on 127.0.0.1 only, and a refused connection looked open.
 
 ## v1.0.13 - A faster and more exact search
