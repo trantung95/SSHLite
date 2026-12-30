@@ -55,13 +55,16 @@ Proposal, not started. Sources: the known bugs above, the 18 issues of this repo
 2. Known bug 5 before all other bugs (S): on FTP (File Transfer Protocol) "Delete with Backup" deletes without a backup. Do not offer a backup where `supportsServerBackup` is false. The bulk delete in `src/extension.ts` (`sshLite.deleteRemote`) promises the same and offers nothing else, so fix both.
 3. Known bugs 1, 2, 3, 4, 6 and 7 (S each).
 
-### Step 2: connect to every server that `ssh` can reach
-1. **Jump hosts** (M, 90 of 709; asked for in Remote Edit issue 36): `ProxyJump` in `~/.ssh/config` is ignored today, so the connection goes straight to an address that cannot be reached. Support several hops, and a field in Add Host. ssh2 can do it with `forwardOut` and the `sock` option.
+### Step 2: connect to every server that `ssh` can reach, and open files from the terminal
+Items 1 and 3 come from reading the source of vscode-sshfs 1.27.0 on 2026-12-30. Take the ideas only, never the code: it is GPL-3.0 and this repository is Apache-2.0.
+1. **Click a path in the terminal to open the file** (S to M): a click on `/var/log/nginx/error.log` in an SSH terminal opens it in the editor. Use `registerTerminalLinkProvider`, only for terminals that `TerminalService` created, and contact the server only on the click. Also support `~/` and a line number (`/srv/app/file.py:42`); vscode-sshfs supports neither. Leave relative paths for later: the extension does not know the current folder of the terminal.
+2. **Jump hosts** (M, 90 of 709; asked for in Remote Edit issue 36): `ProxyJump` in `~/.ssh/config` is ignored today, so the connection goes straight to an address that cannot be reached. Support several hops, and a field in Add Host. ssh2 can do it with `forwardOut` and the `sock` option.
    - Solve first: the connection id is `host:port:user`. Two servers with the same private address behind different jump hosts would share one id, and with it saved passwords, host keys and backups. Existing ids must stay as they are.
-2. **`Include` in `~/.ssh/config`** (S): hosts in included files are not listed. The `ssh-config` package does not follow `Include` (checked by running it).
-3. **All `IdentityFile` lines** (S): only the first one is used.
-4. **Read `~/.ssh/known_hosts`** (S to M): host keys are kept only in the extension's own storage, so a server that `ssh` already trusts asks again. Read only, never write.
-5. **`ProxyCommand` and proxies: SOCKS5 and HTTP** (M, 34 of 709 mention SOCKS): after jump hosts. `ProxyCommand` runs a local program, so ask before the first run.
+3. **Quick connect** (S to M): paste `user@host:22/var/www` into one box to connect and open that folder, without saving the server first. Offer to save it afterwards. Accept IPv6 (Internet Protocol version 6) addresses in brackets.
+4. **`Include` in `~/.ssh/config`** (S): hosts in included files are not listed. The `ssh-config` package does not follow `Include` (checked by running it).
+5. **All `IdentityFile` lines** (S): only the first one is used.
+6. **Read `~/.ssh/known_hosts`** (S to M): host keys are kept only in the extension's own storage, so a server that `ssh` already trusts asks again. Read only, never write.
+7. **`ProxyCommand` and proxies: SOCKS5 and HTTP** (M, 34 of 709 mention SOCKS): after jump hosts. `ProxyCommand` runs a local program, so ask before the first run.
 
 ### Step 3: daily file work
 1. **Drop files from the computer on the tree, and upload several files or a folder** (M, 98 of 709 mention dragging): Upload File takes one file, and the tree accepts only its own rows. Download already handles folders.
