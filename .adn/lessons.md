@@ -1005,6 +1005,71 @@ LESSONS:
 5. The demo servers need `ss` (connections in the monitor), a volume (a normal disk in the monitor) and `inotifywait` (files are watched instead of polled).
 6. The slow part of the image build is the Debian mirror. Pass `DEBIAN_MIRROR`.
 
+## 2026-12-28 - Search screen audit
+
+1. One SSH command per directory costs a round trip each. One recursive command is more than a hundred times faster at 30 ms delay on a tree with a thousand directories. Put the parallelism inside the command (`xargs -P`).
+2. A debounce that restarts with each batch shows nothing while batches keep coming. Use a throttle for live results.
+3. Keyboard shortcuts know `focusedView`, not `view`. A `when` clause with `view ==` in `contributes.keybindings` never matches.
+4. Bytes that are not UTF-8 always leave U+FFFD in the decoded text. That is the test for "an upload would change this file".
+5. Check a search against answers computed apart from it: generate a tree, compute the rows in Python, compare on several servers. This found a wrong row that all hand-written tests had missed (a ripgrep note on a binary file named `x:12:y`).
+6. Before a Docker suite starts, take down stacks started by hand that use the same ports or container names. The suite fails in its setup and runs no test.
+
+### A test that sets the wrong element proves nothing (search page, 2026-12-28)
+The page kept the scroll position of `#resultsContainer`, but `.results-section` around it scrolls. jsdom has no layout, so the unit test set and read the same wrong element and was green. Rules: look up which element scrolls in the style sheet, and try anything about layout, focus or scrolling once in real VS Code.
+
+### `TreeView.reveal()` does not fail when it fails (2026-12-28)
+For a tree that was never shown, VS Code logs "Cannot resolve tree item" and resolves the promise. Show the view first (`<viewId>.focus`), then reveal.
+
+### A regular expression of the user can run for ever (2026-12-28)
+`(\w+\s?)+;` answers at once in grep and blocks JavaScript for hours. In the extension run it under `withinTime()` (`searchMatch.ts`), with the whole loop in one call, because each call costs. A page has no such limit: leave such expressions out.
+
+### Servers do not always pass signals on: end a remote command by its input (2026-12-29)
+OpenSSH refuses a signal for root, and before 7.9 for every user, so `stream.signal('TERM')` left searches running. Every server closes the input of a command together with its channel. Let a watcher in the command wait for the end of the input and stop only the processes that the command started (`endWithInput()`). Check with a login as root, not only as a user.
+
+### ssh2 closes a busy connection (2026-12-29)
+ssh2 counts only answers to its pings. On a slow link they wait behind megabytes of output, and the connection is closed although data arrives. Received output has to count as an answer.
+
+### Never let several `rg -l` or `grep -l` write into one pipe without `--line-buffered` (2026-12-29)
+Their names cut each other: with several `rg -l` side by side 499,890 of 500,000 files came out. Count the rows against a plain single process before trusting a parallel command. One ripgrep with several threads lost none.
+
+### A test that kills a program must hit a moment it controls (2026-12-29)
+"says that rows can be missing when a tool is killed" failed now and then: the kill came before grep had printed a row. Waiting 0.5 s made it worse, because the whole search took 0.34 s. Give the program work for many seconds, kill it in the middle, and assert that the kill hit something. Measure how long the program runs before choosing a wait.
+
+### BusyBox writes 1,024 bytes at a time (2026-12-29)
+Processes that share a pipe mix their output when one of them needs more than one write. A `printf` of 1,990 bytes was one write in dash and bash and two in BusyBox, and Alpine servers lost 1 of 100 files. Keep what a parallel process prints below 1,024 bytes. The suites had missed it: with `nativeTools: "off"` a search always runs one process, and the Alpine test server has ripgrep. Hide a tool from the probed list to test the path behind it.
+
+### A shell loop over file names can cost more than the search (2026-12-29)
+A `for` loop over 1,000 names takes about 2 ms in dash and 9 ms in bash, once per batch: 2 to 4 seconds on 2,000,000 files. Skip it with one `case "$*"` when a batch needs no sorting. Compare old and new commands in changing order and several times: the first run reads from the disk, and a single pair of runs showed the wrong winner.
+
+### Long lists in a page: test with a real browser engine and 200,000 rows (2026-12-29)
+jsdom has no layout, so tests there were green while the page stopped for 8 seconds, jumped to the top or could not leave its end. Measure the longest time without an answer, scroll with the smallest wheel steps, hide the panel while rows arrive, and add folders between two drawings. A test script that ends the browser with a time limit looks like a crash of the page: run it without a limit before you search for the fault.
+
+### `xargs -r` ends with 0 when it got no input (2026-12-29)
+`grep -l "" file | xargs -0r grep query` therefore says "found" for a file that the first `grep` left out (binary, unreadable). To decide by the exit code, join two commands with `&&`; do not use a pipe into `xargs -r`. Found by the test of an unreadable file with a line break in its name, which was then read and reported twice.
+
+### Only a real Mac showed that Spotlight finds nothing (2026-12-29)
+`mdfind` ends with code 0 and no rows where indexing is off or the folder is not indexed, so the file name search said "No results found". BSD tools in a container and unit tests with a made-up probe were green. A tool that may know only a part of the files must not answer a live search.
+
+### sudo passes a signal only to the program it started, not to that one's children (2026-12-29)
+To end a pipeline that runs under sudo, close its input and let the command watch for that.
+
+### find, tr and head keep rows back until they have 4 KB (2026-12-29)
+In a pipe few matches only show at the end: 72 seconds on 50,000,000 files. `stdbuf` (GNU) on every stage shows each one at once, but costs up to 80 % more time with a million matches. Use it for a search, not for a listing.
+
+### `setInterval` gaps do not measure a frozen page (2026-12-29)
+While many messages arrive, timers starve though the page still draws and answers clicks. Measure frames and the time from click to handler.
+
+### Out of memory looks like a product bug (2026-12-29)
+With 1 GB free, 13 tests on a Windows server failed with "Connection lost" and "Not connected". Alone all passed. Look at the free memory before reading such failures, and do not run a suite next to large containers.
+
+### Measure Marketplace demand by new installs per day, not by the total (2026-12-29)
+The install count only grows, so it hides a fall. Archived Marketplace pages contain the exact count: read `https://web.archive.org/web/<yyyymmdd>id_/https://marketplace.visualstudio.com/items?itemName=<id>` with `curl --compressed`, match `([\d,]+) installs`, take the real date from the `memento-datetime` header, and send requests one at a time. Compare the same quarter of two years, because December is always slow. New installs are not active users. An extension that becomes part of VS Code (Copilot Chat in 1.116) also drops without losing users. For the last days, the public gallery query returns `trendingweekly` and `trendingmonthly`: growth in percent of the total, so `install * trendingmonthly / 100 / 30` is installs per day. Always compare with rivals over the same days: in the week of 2026-12-22 Remote-SSH, SFTP and SSH FS were all 51 to 58% below late summer, and SSH Lite (5,936 installs) had 4.4 a day in that week and 8.1 a day over 30 days.
+
+### Survey competing extensions from their manifests, then read the README (2026-12-29)
+The Marketplace query API returns the `Manifest` and `Details` (README) asset of every result, so commands and features can be compared without installing anything. Keyword matching only finds candidates: it misses features under other names ("Quick Tasks" are snippets) and counts words such as `backup.service` in an example, so read the README before claiming that a feature exists or not. A survey of about 960 extensions that mention SSH (Secure Shell) or SFTP (SSH File Transfer Protocol) found none in the top 20 for `ssh` with the same scope as SSH Lite. The closest are `kopensource.dari-ssh` (first published 2026-12-07) and `josegrabelha.remoteedit` (2026-05-23). Both document jump hosts, proxies and remote port forwarding, which SSH Lite does not have. `SherlockNolan.resources` credits SSH Lite for its file workflow and search command builders.
+
+### Similar features do not prove copied code: compare the source with a control (2026-12-29)
+`josegrabelha.remoteedit` looked like a copy of SSH Lite. Its whole git history (866 source versions) and its published 1.14.3 package were compared with the whole SSH Lite history: runs of 30 equal tokens, runs of 70 tokens with names ignored, comments, strings and lines. Only common boilerplate matched, and no comment did. The control was `SherlockNolan.resources`, which openly reuses the search command builders: the same comparison found 96 equal comments and 221 equal lines in its current version alone. Always run such a control, compare the published package as well as the public source, and check the dates of each feature in both directions. This method cannot show whether someone took an idea or rewrote the code.
 ## 2026-12-29 - Guides: one page per task, and no privileged demo server
 
 1. A link to a section lands in the wrong place when images above it load late: GitHub does not reserve their height, and the section moved down by 1,300 pixels. Keep `docs/FEATURES.md` free of images, and link images and buttons to a page in `docs/guide/`.

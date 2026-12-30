@@ -12,6 +12,7 @@
  */
 
 import { EventEmitter } from 'events';
+import { PassThrough } from 'stream';
 import { ConnectionState, SFTPError, ConnectionError } from '../types';
 import { createMockHostConfig } from '../__mocks__/testHelpers';
 
@@ -751,6 +752,7 @@ describe('SSHConnection - Actual Class', () => {
             on: jest.fn().mockReturnThis(),
           },
           close: jest.fn(),
+          write: jest.fn(),
         };
         clientExecSpy = jest.fn().mockImplementation((cmd: string, cb: (...args: any[]) => void) => {
           expect(cmd).toMatch(/^sh -c '/); // also right when the login shell is fish or csh
@@ -854,21 +856,11 @@ describe('SSHConnection - Actual Class', () => {
         expect(capturedCommand).toContain('xargs -0 grep ');
       });
 
-      it('should add -w flag when wholeWord is true', async () => {
+      it('should put the word edges into the pattern when wholeWord is true', async () => {
         await connection.searchFiles('/home', 'test', { searchContent: true, wholeWord: true });
-        expect(capturedCommand).toContain('-w');
-        expect(capturedCommand).toContain('xargs -0 grep ');
-      });
-
-      it('should not add -w flag when wholeWord is false', async () => {
+        expect(capturedCommand).toContain("'\\btest\\b'");
         await connection.searchFiles('/home', 'test', { searchContent: true, wholeWord: false });
-        expect(capturedCommand).not.toContain('-w');
-      });
-
-      it('should combine -w with -F for whole word literal search', async () => {
-        await connection.searchFiles('/home', 'test', { searchContent: true, wholeWord: true, regex: false });
-        expect(capturedCommand).toContain('-F');
-        expect(capturedCommand).toContain('-w');
+        expect(capturedCommand).toContain("'test'");
       });
 
       it('should support comma-separated include patterns', async () => {
@@ -876,7 +868,7 @@ describe('SSHConnection - Actual Class', () => {
           searchContent: true,
           filePattern: '*.ts, *.js',
         });
-        expect(capturedCommand).toContain("\\( -name '*.ts' -o -name '*.js' \\)");
+        expect(capturedCommand).toContain("\\( -name '*.ts' -o -path '/home*/*.ts/*' -o -name '*.js' -o -path '/home*/*.js/*' \\)");
         expect(capturedCommand).toContain('xargs -0 grep ');
       });
 
@@ -885,7 +877,7 @@ describe('SSHConnection - Actual Class', () => {
           searchContent: true,
           filePattern: '*.ts',
         });
-        expect(capturedCommand).toContain("\\( -name '*.ts' \\)");
+        expect(capturedCommand).toContain("\\( -name '*.ts' -o -path '/home*/*.ts/*' \\)");
       });
 
       it('should not filter names when filePattern is empty', async () => {
@@ -950,168 +942,6 @@ describe('SSHConnection - Actual Class', () => {
         expect(execSpy).toHaveBeenCalledWith(
           expect.stringContaining("find '/' -maxdepth 1")
         );
-      });
-    });
-
-    describe('listEntries', () => {
-      let execSpy: jest.SpyInstance;
-
-      beforeEach(() => {
-        (connection as any).state = ConnectionState.Connected;
-        (connection as any)._client = { exec: jest.fn(), end: jest.fn(), destroy: jest.fn() };
-      });
-
-      function mockExecOutput(output: string) {
-        // Names are separated by NUL bytes, the markers and the reason by line breaks
-        const raw = output.split('<<DIR_MARKER>>\n').map((part) => part.replace(/\n/g, '\0')).join('<<DIR_MARKER>>\n') + '<<DIR_MARKER>>\n';
-        mockList(raw);
-      }
-      function mockList(raw: string, stderr = '') {
-        execSpy = jest.spyOn(connection, 'execWithExitCode')
-          .mockImplementation(async (cmd) => ({ stdout: markedOutput(scriptOf(cmd), raw), stderr, code: 0 }));
-      }
-
-      it('should throw when not connected', async () => {
-        (connection as any).state = ConnectionState.Disconnected;
-        (connection as any)._client = null;
-        await expect(connection.listEntries('/home')).rejects.toThrow('Not connected');
-      });
-
-      it('should return files and dirs correctly', async () => {
-        mockExecOutput(
-          '/home/file1.ts\n/home/file2.ts\n<<DIR_MARKER>>\n/home/subdir1\n/home/subdir2\n'
-        );
-        const result = await connection.listEntries('/home');
-        expect(result.files).toEqual(['/home/file1.ts', '/home/file2.ts']);
-        expect(result.dirs).toEqual(['/home/subdir1', '/home/subdir2']);
-      });
-
-      it('should sort files and dirs', async () => {
-        mockExecOutput(
-          '/opt/z.ts\n/opt/a.ts\n<<DIR_MARKER>>\n/opt/zdir\n/opt/adir\n'
-        );
-        const result = await connection.listEntries('/opt');
-        expect(result.files).toEqual(['/opt/a.ts', '/opt/z.ts']);
-        expect(result.dirs).toEqual(['/opt/adir', '/opt/zdir']);
-      });
-
-      it('should handle empty directory (no files, no dirs)', async () => {
-        mockExecOutput('<<DIR_MARKER>>\n');
-        const result = await connection.listEntries('/empty');
-        expect(result.files).toEqual([]);
-        expect(result.dirs).toEqual([]);
-      });
-
-      it('should handle directory with only files', async () => {
-        mockExecOutput('/opt/a.ts\n/opt/b.ts\n<<DIR_MARKER>>\n');
-        const result = await connection.listEntries('/opt');
-        expect(result.files).toEqual(['/opt/a.ts', '/opt/b.ts']);
-        expect(result.dirs).toEqual([]);
-      });
-
-      it('should handle directory with only subdirs', async () => {
-        mockExecOutput('<<DIR_MARKER>>\n/opt/sub1\n/opt/sub2\n');
-        const result = await connection.listEntries('/opt');
-        expect(result.files).toEqual([]);
-        expect(result.dirs).toEqual(['/opt/sub1', '/opt/sub2']);
-      });
-
-      it('should say what is missing or unreadable, and keep names as they are', async () => {
-        const said = 'SSHLITE_OUTPUT_START\n';
-        mockList('/opt/ a.ts \0<<DIR_MARKER>>\n<<DIR_MARKER>>\n', `${said}find: '/opt/sub': Input/output error\nfind: '/opt/b': Permission denied\n`);
-        const result = await connection.listEntries('/opt');
-        expect(result.files).toEqual(['/opt/ a.ts ']);
-        expect(result.unreadable).toEqual(['/opt/sub', '/opt/b']);
-        mockList('<<DIR_MARKER>>\n<<DIR_MARKER>>\n', `${said}find: /opt: No such file or directory\n`);
-        expect((await connection.listEntries('/opt')).missing).toEqual(['/opt']);
-      });
-
-      it.each([
-        ['find is not installed', '<<DIR_MARKER>>\n<<DIR_MARKER>>\n', 'sh: 1: find: not found\n'],
-        ['find was killed', '/opt/a.ts\0<<DIR_MARKER>>\n<<DIR_MARKER>>\n', 'find: terminated by signal 9\n'],
-        ['the shell was killed before the folders', '/opt/a.ts\0<<DIR_MARKER>>\n', ''],
-        ['the shell was killed in the middle', '/opt/a.ts\0/opt/b', ''],
-      ])('refuses a list that is not whole: %s', async (_why, raw, stderr) => {
-        mockList(raw, 'SSHLITE_OUTPUT_START\n' + stderr);
-        await expect(connection.listEntries('/opt')).rejects.toThrow(/\/opt/);
-      });
-
-      it('ignores what the login script says about its own commands', async () => {
-        mockList('/opt/a.ts\0<<DIR_MARKER>>\n<<DIR_MARKER>>\n', 'grep: .env: No such file or directory\nSSHLITE_OUTPUT_START\n');
-        expect(await connection.listEntries('/opt')).toEqual({ files: ['/opt/a.ts'], dirs: [], missing: [], unreadable: [] });
-        expect(scriptOf(execSpy.mock.calls[0][0])).toContain('echo SSHLITE_OUTPUT_START >&2');
-      });
-
-      it('ignores text that the login script prints', async () => {
-        const spy = jest.spyOn(connection, 'execWithExitCode').mockImplementation(async (cmd) => ({
-          stdout: 'Welcome to web\n' + markedOutput(scriptOf(cmd), '/opt/a.ts\0<<DIR_MARKER>>\n/opt/d\0<<DIR_MARKER>>\n'), stderr: '', code: 0 }));
-        expect(await connection.listEntries('/opt')).toMatchObject({ files: ['/opt/a.ts'], dirs: ['/opt/d'] });
-        spy.mockResolvedValue({ stdout: 'Welcome to web\n', stderr: '', code: 0 });
-        await expect(connection.listEntries('/opt')).rejects.toThrow(/did not run/);
-      });
-
-      it.each(['/opt/caf\ufffd.txt', '/opt/two\nlines.txt'])('refuses to list a name that cannot be used in a command (%j), so its folder is searched as a whole', async (name) => {
-        for (const raw of [`${name}\0<<DIR_MARKER>>\n<<DIR_MARKER>>\n`, `<<DIR_MARKER>>\n${name}\0<<DIR_MARKER>>\n`]) {
-          mockList(raw);
-          await expect(connection.listEntries('/opt')).rejects.toThrow(/name/);
-        }
-      });
-
-      it('should apply filePattern filter', async () => {
-        mockExecOutput('/opt/a.ts\n<<DIR_MARKER>>\n/opt/sub1\n');
-        await connection.listEntries('/opt', '*.ts');
-        expect(scriptOf(execSpy.mock.calls[0][0])).toContain("-name '*.ts'");
-      });
-
-      it('should not apply name filter when pattern is *', async () => {
-        mockExecOutput('<<DIR_MARKER>>\n');
-        await connection.listEntries('/opt', '*');
-        const cmd = scriptOf(execSpy.mock.calls[0][0]);
-        expect(cmd).not.toContain("-name '*'");
-      });
-
-      it('should escape single quotes in path', async () => {
-        mockExecOutput('<<DIR_MARKER>>\n');
-        await connection.listEntries("/home/user's dir");
-        expect(scriptOf(execSpy.mock.calls[0][0])).toContain("'\\''");
-      });
-
-      it('should escape single quotes in filePattern', async () => {
-        mockExecOutput('<<DIR_MARKER>>\n');
-        await connection.listEntries('/opt', "*.o'malley");
-        expect(scriptOf(execSpy.mock.calls[0][0])).toContain("'\\''");
-      });
-
-      it('should use single SSH exec call with marker', async () => {
-        mockExecOutput('<<DIR_MARKER>>\n');
-        await connection.listEntries('/opt');
-        expect(execSpy).toHaveBeenCalledTimes(1);
-        const cmd = scriptOf(execSpy.mock.calls[0][0]);
-        expect(cmd).toContain('<<DIR_MARKER>>');
-        expect(cmd).toContain('-type f');
-        expect(cmd).toContain('-type d');
-      });
-
-      it('should support comma-separated file patterns with OR', async () => {
-        mockExecOutput('<<DIR_MARKER>>\n');
-        await connection.listEntries('/opt', '*.ts, *.js');
-        const cmd = scriptOf(execSpy.mock.calls[0][0]);
-        expect(cmd).toContain("\\( -name '*.ts' -o -name '*.js' \\)");
-      });
-
-      it('should use simple -name for single pattern', async () => {
-        mockExecOutput('<<DIR_MARKER>>\n');
-        await connection.listEntries('/opt', '*.ts');
-        const cmd = scriptOf(execSpy.mock.calls[0][0]);
-        expect(cmd).toContain("\\( -name '*.ts' \\)");
-        expect(cmd).not.toContain(' -name '.repeat(2));
-      });
-
-      it('should handle three comma-separated patterns', async () => {
-        mockExecOutput('<<DIR_MARKER>>\n');
-        await connection.listEntries('/opt', '*.ts, *.js, *.json');
-        const cmd = scriptOf(execSpy.mock.calls[0][0]);
-        expect(cmd).toContain("\\( -name '*.ts' -o -name '*.js' -o -name '*.json' \\)");
       });
     });
   });
@@ -1487,6 +1317,7 @@ describe('SSHConnection - native search tool detection + runtime fallback', () =
         },
         signal: jest.fn(),
         close: jest.fn(),
+        write: jest.fn(),
       };
       return stream;
     };
@@ -1658,6 +1489,13 @@ describe('SSHConnection - native search tool detection + runtime fallback', () =
     expect((await connection.searchFiles('/srv', '', { searchContent: false })).map((r) => r.path)).toEqual(['/srv/b', '/srv/two\nlines']);
   });
 
+  it('a note of ripgrep on a binary file is no row, whatever the name of the file', async () => {
+    (connection as any)._remoteTools = { os: 'linux', nproc: 2, grepFlavor: 'gnu', xargsFlavor: 'gnu', rg: '/usr/bin/rg', degraded: [] };
+    responder = () => ({ stdout: '/srv/x:12:y: binary file matches (found "\\0" byte around offset 3)\n/srv/b:7:c\x001:needle\n' });
+    const rows = await connection.searchFiles('/srv', 'needle', { nativeTools: 'auto', maxResults: 0 });
+    expect(rows.map((r) => [r.path, r.line])).toEqual([['/srv/b:7:c', 1]]);
+  });
+
   it('says so when a tool was killed after a part of the rows, but not when the limit ended it', async () => {
     const onSkipped = jest.fn();
     responder = () => ({ stdout: '/srv/a\x005:x\n', stderr: 'xargs: grep: terminated by signal 9\n' });
@@ -1760,6 +1598,428 @@ describe('SSHConnection - native search tool detection + runtime fallback', () =
   });
 });
 
+describe('SSHConnection - searchFiles while the command runs', () => {
+  let connection: SSHConnection;
+  let stream: any;
+  let scripts: string[];
+  const START = 'SSHLITE_OUTPUT_START\n';
+  const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+  const send = (text: string | Buffer) => stream.emit('data', Buffer.from(text as string));
+  const say = (text: string) => stream.stderr.emit('data', Buffer.from(text));
+
+  beforeEach(() => {
+    connection = new SSHConnection(createMockHostConfig({ host: '10.0.0.3', port: 22, username: 'u' }));
+    (connection as any).state = ConnectionState.Connected;
+    scripts = [];
+    (connection as any)._client = { end: jest.fn(), destroy: jest.fn() };
+    (connection as any)._execChannel = jest.fn(async (cmd: string) => {
+      scripts.push(scriptOf(cmd));
+      stream = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), signal: jest.fn(), close: jest.fn(), end: jest.fn(), write: jest.fn() });
+      return stream;
+    });
+    (connection as any).getSFTP = jest.fn().mockRejectedValue(new Error('no stat'));
+  });
+
+  afterEach(() => {
+    (connection as any)._client = null;
+    connection.dispose();
+  });
+
+  it('hands over every row once while the command runs, also when a chunk ends inside a letter', async () => {
+    const batches: any[][] = [];
+    const search = connection.searchFiles('/srv', 'x', { onResults: (rows) => batches.push([...rows]) });
+    await tick();
+    const bytes = Buffer.from(`Welcome\n${START}/srv/b\x002:h\u00e9 x\n/srv/a\x001:x`);
+    const middle = bytes.indexOf(0xc3) + 1;
+    send(bytes.subarray(0, middle));
+    send(bytes.subarray(middle));
+    await tick(5);
+    expect(batches.flat()).toEqual([{ path: '/srv/b', line: 2, match: 'h\u00e9 x' }]);
+    send(' y\n');
+    send('/srv/a\x003:last');
+    stream.emit('close', 0);
+    const result = await search;
+    expect(batches.flat().map((r) => `${r.path}:${r.line}:${r.match}`)).toEqual(['/srv/b:2:h\u00e9 x', '/srv/a:1:x y', '/srv/a:3:last']);
+    expect(result).toEqual(batches.flat()); // not sorted: that would stop the editor for seconds with a million rows
+    expect((connection as any).getSFTP).not.toHaveBeenCalled(); // rows must not wait for file details
+  });
+
+  it('sends one line and leaves the input open: its end tells the server to stop', async () => {
+    const abort = new AbortController();
+    const search = connection.searchFiles('/srv', 'x', { signal: abort.signal, onResults: () => {} });
+    await tick();
+    expect(scripts[0]).toContain('exec 3<&0 </dev/null; ');
+    expect(stream.write.mock.calls).toEqual([['\n']]);
+    expect(stream.end).not.toHaveBeenCalled();
+    abort.abort();
+    expect(stream.close).toHaveBeenCalled();
+    stream.emit('close', null, 'TERM');
+    expect(await search).toEqual([]);
+
+    // Also when the cancel comes before the server has opened the channel
+    const early = new AbortController();
+    const cancelled = connection.searchFiles('/srv', 'x', { signal: early.signal, onResults: () => {} });
+    early.abort();
+    expect(await cancelled).toEqual([]);
+    expect(scripts).toHaveLength(2);
+    expect(stream.write.mock.calls).toEqual([['\n']]);
+    expect(stream.close).toHaveBeenCalled();
+  });
+
+  it('a line longer than a string can be does not break the search', async () => {
+    const search = connection.searchFiles('/srv', 'needle', { onResults: () => {} });
+    await tick();
+    send(`${START}/srv/dump\x001:needle `);
+    const part = Buffer.alloc(64 * 1024 * 1024, 'a');
+    for (let i = 0; i < 9; i++) stream.emit('data', part);
+    send('end\n/srv/next\x002:needle\n');
+    stream.emit('close', 0);
+    const rows = await search;
+    expect(rows.map((r) => `${r.path}:${r.line}`)).toEqual(['/srv/dump:1', '/srv/next:2']);
+    expect(rows[0].match).toMatch(/^needle a+$/);
+    expect(rows[0].cutEnd).toBe(true);
+  });
+
+  it('output on a slow link counts as an answer: the reply to a ping waits behind it', async () => {
+    const answered = jest.fn();
+    (connection as any)._client._resetKA = answered;
+    const search = connection.searchFiles('/srv', 'x', { onResults: () => {} });
+    await tick();
+    expect(answered).not.toHaveBeenCalled();
+    send(START);
+    expect(answered).toHaveBeenCalledTimes(1);
+    say('SSHLITE_FILES_READ 1000\n');
+    expect(answered).toHaveBeenCalledTimes(2);
+    stream.emit('close', 0);
+    await search;
+  });
+
+  describe('in Sudo Mode', () => {
+    const nonceOf = () => /SSHLITE_SUDO_PASS:([0-9a-f]{16}):/.exec(scripts[0])![1];
+    beforeEach(() => {
+      connection.enableSudoMode('s3cret');
+      (connection as any)._execChannel = jest.fn(async (cmd: string) => {
+        scripts.push(cmd);
+        stream = Object.assign(new EventEmitter(), { stderr: new PassThrough(), signal: jest.fn(), close: jest.fn(), end: jest.fn(), write: jest.fn() });
+        return stream;
+      });
+    });
+
+    it('sends the password only when sudo asks, and nothing of it is a result', async () => {
+      const progress: number[] = [];
+      const search = connection.searchFiles('/srv', 'x', { onResults: () => {}, onProgress: (n) => progress.push(n) });
+      await tick();
+      expect(scripts[0]).toContain('exec sudo -S -p ');
+      expect(scripts[0]).not.toContain('s3cret');
+      expect(stream.write).not.toHaveBeenCalled();
+      const prompt = `SSHLITE_SUDO_PASS:${nonceOf()}:`;
+      stream.stderr.write(prompt.slice(0, 9));
+      stream.stderr.write(prompt.slice(9));
+      await tick(5);
+      expect(stream.write.mock.calls).toEqual([['s3cret\n']]);
+      // What comes together with the ready line is not lost
+      stream.stderr.write(`SSHLITE_SUDO_READY:${nonceOf()}:\nSSHLITE_OUTPUT_START\nSSHLITE_FILES_READ 7\n`);
+      await tick(5);
+      expect(stream.write.mock.calls).toEqual([['s3cret\n'], ['\n']]);
+      send(`${START}/srv/a\x001:x\n`);
+      stream.emit('close', 0);
+      expect(await search).toEqual([{ path: '/srv/a', line: 1, match: 'x' }]);
+      expect(progress).toEqual([7]);
+    });
+
+    it('without a question no password is sent', async () => {
+      const search = connection.searchFiles('/srv', 'x', { onResults: () => {} });
+      await tick();
+      stream.stderr.write(`SSHLITE_SUDO_READY:${nonceOf()}:\n`);
+      await tick(5);
+      expect(stream.write.mock.calls).toEqual([['\n']]);
+      send(START);
+      stream.emit('close', 1);
+      expect(await search).toEqual([]);
+    });
+
+    it.each([
+      ['asks again', (prompt: string) => `${prompt}\n${prompt}`, /incorrect password/],
+      ['refuses the account', () => 'u is not in the sudoers file.\n', /sudoers/],
+      ['is not there', () => 'sh: sudo: not found\n', /not installed/],
+    ])('says so when sudo %s, and tries no other command', async (_name, text, message) => {
+      const search = connection.searchFiles('/srv', 'x', { nativeTools: 'off', onResults: () => {} });
+      await tick();
+      stream.stderr.write(text(`SSHLITE_SUDO_PASS:${nonceOf()}:`));
+      await expect(search).rejects.toThrow(message);
+      expect(scripts).toHaveLength(1);
+      expect(stream.close).toHaveBeenCalled();
+    });
+
+    it('a cancel closes the input and sends no signal: sudo would hand it to the first process only', async () => {
+      for (const ready of [false, true]) {
+        const abort = new AbortController();
+        scripts = [];
+        const search = connection.searchFiles('/srv', 'x', { signal: abort.signal, onResults: () => {} });
+        await tick();
+        if (ready) stream.stderr.write(`SSHLITE_SUDO_READY:${nonceOf()}:\n`);
+        await tick(5);
+        abort.abort();
+        expect(stream.close).toHaveBeenCalled();
+        expect(stream.signal).not.toHaveBeenCalled();
+        stream.emit('close', null, 'TERM');
+        expect(await search).toEqual([]);
+      }
+    });
+  });
+
+  describe('when the server stops answering', () => {
+    let pings: Array<() => void>;
+    let client: any;
+    beforeEach(() => {
+      jest.useFakeTimers();
+      pings = [];
+      client = { end: jest.fn(), destroy: jest.fn(), _callbacks: { push: (cb: () => void) => pings.push(cb) }, _protocol: { ping: jest.fn() }, _sock: { bytesRead: 0, writable: true } };
+      (connection as any)._client = client;
+    });
+    afterEach(() => { jest.useRealTimers(); });
+    const start = () => {
+      const state = { text: '' };
+      const abort = new AbortController();
+      connection.searchFiles('/srv', 'x', { signal: abort.signal, onResults: () => {} }).then((r) => { state.text = `done ${r.length}`; }, (e) => { state.text = e.message; });
+      return { state, abort };
+    };
+    const answer = () => { while (pings.length) { client._sock.bytesRead += 20; pings.shift()!(); } };
+
+    it('the search ends after half a minute without an answer', async () => {
+      const { state } = start();
+      await jest.advanceTimersByTimeAsync(10);
+      answer();
+      for (let i = 0; i < 60; i++) { // five minutes without a word of the command
+        await jest.advanceTimersByTimeAsync(5000);
+        answer();
+      }
+      expect(state.text).toBe('');
+      expect(pings).toHaveLength(0);
+      await jest.advanceTimersByTimeAsync(25_000);
+      expect(state.text).toBe('');
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(state.text).toMatch(/has not answered for 30 seconds/);
+      expect(pings).toHaveLength(1); // one question, not one more every time
+      expect(stream.close).toHaveBeenCalled();
+    });
+
+    it('output counts as an answer, and a server that never answered such a question is not judged by it', async () => {
+      const { state, abort } = start();
+      await jest.advanceTimersByTimeAsync(10);
+      await jest.advanceTimersByTimeAsync(120_000);
+      expect(state.text).toBe('');
+      abort.abort();
+      stream.emit('close', null, 'TERM');
+      await jest.advanceTimersByTimeAsync(10);
+      expect(state.text).toBe('done 0');
+
+      answer();
+      const second = start();
+      for (let i = 0; i < 30; i++) {
+        await jest.advanceTimersByTimeAsync(5000);
+        client._sock.bytesRead += 1000;
+      }
+      expect(second.state.text).toBe('');
+      send(START);
+      stream.emit('close', 0);
+      await jest.advanceTimersByTimeAsync(10);
+      expect(second.state.text).toBe('done 0');
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
+  it.each([
+    ['needle', {}, 'needle', 700_100],
+    ['NEEDLE', {}, 'needle', 700_100],
+    ['n[aeiou]{2}dle', { regex: true }, 'needle', 700_100],
+    ['edle', { wholeWord: true }, '-edle-', 1_400_207], // not the one inside "needle"
+    ['b$', { regex: true }, 'b', 2_100_212],
+    ['.*needle', { regex: true }, 'a', 0],
+  ])('gives the text around the match of a very long line: %s', async (query, options, expected, at) => {
+    const line = `${'a'.repeat(700_100)}needle${'a'.repeat(700_100)} -edle- ${'b'.repeat(700_000)}`;
+    expect(line.length).toBe(2_100_214);
+    const rows: any[] = [];
+    const search = connection.searchFiles('/srv', query, { ...options, onResults: (r) => rows.push(...r) });
+    await tick();
+    send(`${START}/srv/a.min.js\x001:${line}\r\n`);
+    stream.emit('close', 0);
+    const [row] = await search;
+    expect(row.match!.length).toBeLessThanOrEqual(500);
+    expect(row.match).toContain(expected);
+    expect([row.cutStart, row.cutEnd]).toEqual([at > 0 ? true : undefined, at < 2_000_000 ? true : undefined]);
+    expect(rows).toEqual([row]); // the page gets no more than that either
+  });
+
+  it('an expression that JavaScript cannot finish does not stop the editor, however many rows there are', async () => {
+    const search = connection.searchFiles('/srv', '(\\w+\\s?)+;!', { regex: true });
+    await tick();
+    const started = Date.now();
+    const line = 'word '.repeat(900) + 'end;';
+    send(START + Array.from({ length: 200 }, (_, i) => `/srv/a\x00${i + 1}:${line}\n`).join(''));
+    expect(Date.now() - started).toBeLessThan(4000);
+    stream.emit('close', 0);
+    const result = await search;
+    expect(result).toHaveLength(200);
+    expect(result[199]).toMatchObject({ line: 200, cutEnd: true });
+    expect(line.startsWith(result[199].match!)).toBe(true);
+  });
+
+  it('leaves a line of normal length as it is', async () => {
+    const search = connection.searchFiles('/srv', 'x', {});
+    await tick();
+    send(`${START}/srv/a\x001:${'x'.repeat(1000)}\n`);
+    stream.emit('close', 0);
+    expect(await search).toEqual([{ path: '/srv/a', line: 1, match: 'x'.repeat(1000) }]);
+  });
+
+  it('checks the names that are not UTF-8 itself, because find lets them all through', async () => {
+    const search = connection.searchFiles('/srv', 'x', { filePattern: '?.log, br?.txt', excludePattern: '**/[!a-z]' });
+    await tick();
+    send(START);
+    for (const name of ['\xe9.log', 'br\xe9.txt', 'caf\xe9.txt', '\xe9/a.log', 'ok.txt']) send(Buffer.from(`/srv/${name}\x001:x\n`, 'latin1'));
+    stream.emit('close', 0);
+    expect((await search).map((r) => r.path).sort()).toEqual(['/srv/br\ufffd.txt', '/srv/ok.txt', '/srv/\ufffd.log'].sort());
+  });
+
+  it('checks the names with a line break too: "." of find does not match one', async () => {
+    const search = connection.searchFiles('/srv', 'x', { filePattern: '?.log' });
+    await tick();
+    send(`${START}/srv/two\nlines.txt\x001:x\n/srv/\n.log\x001:x\n`);
+    stream.emit('close', 0);
+    expect((await search).map((r) => r.path)).toEqual(['/srv/\n.log']);
+  });
+
+  it('finds the rows of a picked file that has a line break in its name', async () => {
+    const search = connection.searchFiles('/srv/two\nlines.txt', 'x', {});
+    await tick();
+    send(`${START}/srv/two\nlines.txt\x001:x\n`);
+    stream.emit('close', 0);
+    expect((await search).map((r) => r.path)).toEqual(['/srv/two\nlines.txt']);
+  });
+
+  it('says that a tool was killed also when it had found exactly as many rows as wanted', async () => {
+    const onSkipped = jest.fn();
+    const search = connection.searchFiles('/srv', 'x', { maxResults: 1, onLimit: jest.fn(), onSkipped });
+    await tick();
+    send(`${START}/srv/a\x001:x\n`);
+    say(`${START}xargs: grep: terminated by signal 9\n`);
+    stream.emit('close', 0);
+    expect(await search).toHaveLength(1);
+    expect(onSkipped).toHaveBeenCalledWith({ missing: [], unreadable: [], failed: expect.stringContaining('signal 9') });
+  });
+
+  it('a tool that was killed is no bad expression', async () => {
+    const search = connection.searchFiles('/srv', 'x+', { regex: true });
+    await tick();
+    send(START);
+    say(`${START}xargs: grep: terminated by signal 9\n`);
+    stream.emit('close', 0);
+    await expect(search).rejects.toThrow('Search failed: grep: terminated by signal 9');
+  });
+
+  it('finds the home folder although the login script prints text', async () => {
+    const exec = jest.spyOn(connection, 'exec').mockImplementation(async (cmd) => `Welcome!\n${markedOutput(scriptOf(cmd), '/home/u\n')}`);
+    expect(await connection.resolveHomePath()).toBe('/home/u');
+    exec.mockResolvedValue('');
+    expect(await connection.resolveHomePath()).toBe('/home/u');
+    exec.mockRestore();
+  });
+
+  it('puts many small pieces of output together', async () => {
+    const onResults = jest.fn();
+    const search = connection.searchFiles('/srv', 'x', { onResults });
+    await tick();
+    send(START);
+    for (let i = 1; i <= 200; i++) send(`/srv/a\x00${i}:x\n`);
+    await tick(5);
+    expect(onResults.mock.calls.length).toBeLessThan(5);
+    stream.emit('close', 0);
+    expect(await search).toHaveLength(200);
+    expect(onResults.mock.calls.flatMap(([rows]) => rows)).toHaveLength(200);
+  });
+
+  it.each([[3, false], [4, true]])('limit 3, the server has %i rows: onLimit called is %s', async (count, called) => {
+    const onLimit = jest.fn();
+    const onSkipped = jest.fn();
+    const rows: any[] = [];
+    let settled = false;
+    const search = connection.searchFiles('/srv', 'x', { maxResults: 3, onLimit, onSkipped, onResults: (r) => rows.push(...r) });
+    void search.then(() => { settled = true; });
+    await tick();
+    expect(scripts[0]).toContain('4'); // one more row than wanted tells whether there are more
+    expect(scripts[0]).toMatch(/head -4|-m 4/);
+    send(START + Array.from({ length: count }, (_, i) => `/srv/a\x00${i + 1}:x\n`).join(''));
+    await tick(5);
+    expect(settled).toBe(called); // no need to wait for the end of the command
+    if (called) expect(stream.signal).toHaveBeenCalledWith('TERM');
+    say('xargs: grep: terminated by signal 13\n');
+    stream.emit('close', 0);
+    expect((await search).map((r) => r.line)).toEqual([1, 2, 3]);
+    expect(rows.map((r) => r.line)).toEqual([1, 2, 3]);
+    expect(onLimit).toHaveBeenCalledTimes(called ? 1 : 0);
+    expect(onSkipped).not.toHaveBeenCalled();
+  });
+
+  it('counts the files that were read, and does not take the counts for a complaint of a tool', async () => {
+    const seen: number[] = [];
+    const onSkipped = jest.fn();
+    const search = connection.searchFiles('/srv', 'x', { workers: 3, onProgress: (n) => seen.push(n), onSkipped });
+    await tick();
+    expect(scripts[0]).toContain('SSHLITE_FILES_READ');
+    send(START);
+    say(`${START}SSHLITE_FILES_READ 100\nSSHLITE_FILES`);
+    say(`_READ 20\ngrep: SSHLITE_FILES_READ 5\n/srv/k: Permission denied\n`);
+    stream.emit('close', 0);
+    await search;
+    expect(seen).toEqual([100, 125]);
+    expect(onSkipped).toHaveBeenCalledWith({ missing: [], unreadable: ['/srv/k'] });
+  });
+
+  it('does not search again after a failure when rows were handed over', async () => {
+    (connection as any)._remoteTools = { os: 'linux', nproc: 2, grepFlavor: 'gnu', xargsFlavor: 'gnu', rg: '/usr/bin/rg', degraded: [] };
+    const rows: any[] = [];
+    const search = connection.searchFiles('/srv', 'x', { nativeTools: 'auto', onResults: (r) => rows.push(...r) });
+    const failure = expect(search).rejects.toThrow(/channel broke/);
+    await tick();
+    send(`${START}/srv/a\x001:x\n`);
+    stream.emit('error', new Error('channel broke'));
+    await failure;
+    expect(rows).toHaveLength(1);
+    expect(scripts).toHaveLength(1);
+  });
+
+  it('gives no more rows after a cancel, and ends the command', async () => {
+    const abort = new AbortController();
+    const rows: any[] = [];
+    const search = connection.searchFiles('/srv', 'x', { signal: abort.signal, onResults: (r) => rows.push(...r) });
+    await tick();
+    send(`${START}/srv/a\x001:x\n`);
+    send('/srv/a\x002:x\n');
+    abort.abort();
+    send('/srv/a\x003:x\n');
+    expect(stream.signal).toHaveBeenCalledWith('TERM');
+    stream.emit('close', null, 'TERM');
+    expect(await search).toEqual([]);
+    const before = rows.length;
+    await tick(150);
+    expect(rows).toHaveLength(before);
+    expect(rows.every((r) => r.line < 3)).toBe(true);
+  });
+
+  it('keeps the number of processes between 1 and 10', async () => {
+    (connection as any)._remoteTools = { os: 'linux', nproc: 64, grepFlavor: 'gnu', xargsFlavor: 'gnu', rg: '/usr/bin/rg', degraded: [] };
+    for (const [workers, expected] of [[20, 10], [0, 1], [NaN, 1], [2.7, 2]]) {
+      const search = connection.searchFiles('/srv', 'x', { nativeTools: 'auto', workers });
+      await tick();
+      expect(scripts.pop()).toContain(` -j ${expected} `);
+      send(START);
+      stream.emit('close', 0);
+      await search;
+    }
+  });
+});
+
 describe('SSHConnection - execWithExitCode', () => {
   let connection: SSHConnection;
   let stream: any;
@@ -1770,6 +2030,7 @@ describe('SSHConnection - execWithExitCode', () => {
     stream = new EventEmitter();
     stream.stderr = new EventEmitter();
     stream.end = jest.fn();
+    stream.write = jest.fn();
     (connection as any).state = ConnectionState.Connected;
     (connection as any)._client = {};
     (connection as any)._execChannel = jest.fn().mockResolvedValue(stream);

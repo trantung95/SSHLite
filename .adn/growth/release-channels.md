@@ -11,41 +11,82 @@ Every version goes to **both** extension stores on the same day, with the **same
 | awesome-vscode list | Readers of the list (29,000 stars) | <https://github.com/viatsko/awesome-vscode> | No. One entry. The owner closes the pull requests and adds entries by hand in batches, last on 2026-06-21, and removes entries with little use |
 | dev.to article | Developers | Text: `docs/marketing/remote-ssh-on-small-servers.md` | No. Correct it when a statement stops being true |
 
-State on 2026-12-29: Marketplace has 1.0.12. Open VSX has nothing yet; the first upload needs the one-time setup below.
+State on 2026-12-29: Marketplace has 1.0.12, uploaded by hand, and its Trusted Publishing policy is set up. On Open VSX, 1.0.12 is uploaded but **not public**: it waits for the ownership of the namespace `hybr8`, requested in [EclipseFdn/open-vsx.org#18098](https://github.com/EclipseFdn/open-vsx.org/issues/18098). The button below works for a store after its one-time setup, so until step 5 of the Open VSX setup is done, untick **Open VSX** when you publish.
 
 ## Release steps
 
-1. Do the version bump of `AGENTS.md` ("Version Bump - All Locations"), run the tests, commit and push.
-2. Build **one** package from a clean copy of the pushed commit, not from a folder where another session has unfinished edits:
-   ```bash
-   git clone https://github.com/trantung95/SSHLite.git <temporary folder>
-   cd <temporary folder> && npm ci && npx vsce package
-   ```
-3. **Marketplace**: upload the file at <https://marketplace.visualstudio.com/manage> (the owner does this by hand).
-4. **Open VSX**: publish the same file:
-   ```bash
-   npx ovsx publish ssh-lite-X.X.X.vsix
-   ```
-5. Check that both stores show the new version. Each may need some minutes to check the package:
+A release needs a browser only, so it can be started from any computer or phone. No access token is stored anywhere: both stores check that the request comes from this repository, from `.github/workflows/release.yml` and from the environment `release` ("trusted publishing").
+
+1. Do the version bump of `AGENTS.md` ("Version Bump - All Locations"), run the tests, commit and push to `master`. Wait until the "CI" run of that commit is green; it has the tests against real servers.
+2. Open <https://github.com/trantung95/SSHLite/actions/workflows/release.yml>, choose **Run workflow**, tick **Publish to the stores** and start it. Leave both stores ticked.
+3. When the package is built, approve the environment `release` (**Review deployments**).
+4. Check that both stores show the new version. Each may need some minutes to check the package:
    ```bash
    npx vsce show hybr8.ssh-lite
    npx ovsx show hybr8.ssh-lite
    ```
 
-The release is done when step 5 shows the same version twice. If one store refuses the package, fix the cause and release a **new** version to both; neither store accepts the same number again.
+The release is done when step 4 shows the same version twice.
 
-## Open VSX: one-time setup (owner only)
+- **Trial run**: start it without **Publish to the stores**. It tests and builds, and the package is under **Artifacts** of the run. Nothing is published.
+- **One store failed**: fix the cause and start the workflow again with the same version. A store that already has the version is skipped.
+- **A store refuses the package itself**: release a **new** version to both. Neither store accepts the same number again.
 
-The owner does these steps because they create an account and accept an agreement. Source: [Publishing Extensions](https://github.com/eclipse/openvsx/wiki/Publishing-Extensions).
+### What the workflow does
 
-1. Create an account at <https://accounts.eclipse.org/user/register>. Fill in **GitHub Username** with `trantung95`.
+| Job | Work | May publish |
+|---|---|---|
+| `package` | `scripts/check-release.js` (release notes exist, version is new), all unit tests, one `.vsix`, check of its files | No |
+| `marketplace`, `open-vsx` | Upload that same `.vsix`. They run no code of this repository | Yes, after the approval, from `master` only |
+
+Dependencies are installed with `npm ci --ignore-scripts`. Do not remove the option: without it `ssh2` and `cpu-features` are compiled for the Node.js of the build machine. VS Code cannot load those files (checked 2026-12-29 with VS Code on Electron 43) and uses the JavaScript code of `ssh2`, so they only make the package four times larger and put folder paths of the build machine in it. Packages up to 1.0.12 have them.
+
+### By hand, when the button does not work
+
+Build in a clean copy, not in a folder where another session has unfinished edits:
+
+```bash
+git clone https://github.com/trantung95/SSHLite.git <temporary folder>
+cd <temporary folder> && npm ci --ignore-scripts && npx vsce package
+```
+
+Upload the file at <https://marketplace.visualstudio.com/manage>, and drop the same file on <https://open-vsx.org/publish>. Neither needs a token.
+
+## One-time setup (owner only)
+
+The owner does these steps because they change account settings, create an account and accept an agreement.
+
+### GitHub: the approval step
+
+In **Settings > Environments** of the repository, create the environment `release`. Add `trantung95` under **Required reviewers**, leave **Prevent self-review** off, and allow only the branch `master` under **Deployment branches and tags**. Without this the workflow still runs, but does not wait for an approval.
+
+### Visual Studio Marketplace
+
+At <https://marketplace.visualstudio.com/manage>, open the publisher `hybr8`, choose **Trusted Publishing > Create** and enter:
+
+| Field | Value |
+|---|---|
+| Policy name | `Release workflow` |
+| Repository owner | `trantung95` |
+| Repository | `SSHLite` |
+| Workflow | `release.yml` |
+| Environment | `release` |
+
+Source: [Publishing Extensions](https://code.visualstudio.com/api/working-with-extensions/publishing-extension).
+
+### Open VSX
+
+The first version is uploaded in the browser, because Open VSX accepts a workflow only for an extension that it already has. No token is needed.
+
+1. Create an account at <https://accounts.eclipse.org/user/register> with **Sign up with GitHub**. **GitHub Username** must be `trantung95`. The "Eclipse Contributor Agreement" is not needed.
 2. Sign in to <https://open-vsx.org> with that GitHub account. In **Settings > Profile**, choose **Log in with Eclipse**, then read and accept the **Publisher Agreement**.
-3. In **Settings > Access Tokens**, generate a token.
-4. In a terminal, run `npx ovsx create-namespace hybr8`, then `npx ovsx login hybr8`. Give the token only when the tool asks for it.
+3. Drop the `.vsix` on <https://open-vsx.org/publish>. The upload starts at once, there is no save button, and the namespace `hybr8` is created. The card then says **Namespace not verified** and the extension stays hidden, because a publisher with this name exists on the Visual Studio Marketplace and Open VSX wants proof that it is the same person.
+4. Ask for the ownership with the issue form [Claim namespace ownership](https://github.com/EclipseFdn/open-vsx.org/issues/new?template=claim-namespace-ownership.yml). Tick **Ownership**, **Account Age** and **Option 1**, and give the Marketplace and repository addresses as evidence. The 16 newest requests closed by their staff took 3 to 24 hours (measured 2026-12-29).
+5. When the ownership is granted, check that the extension is public. Then open <https://open-vsx.org/user-settings/trusted-publishers> and enter the same owner, repository, workflow and environment as in the table above.
 
-Never write the token in a file of this repository, in a chat or on a command line. An assistant never handles it. Delete it at **Settings > Access Tokens** if it may have leaked.
+If a token is ever needed for the command line tool `ovsx`, never write it in a file of this repository, in a chat or on a command line. An assistant never handles it.
 
-The namespace has no verified owner at first. To get the verified mark, follow [Namespace Access](https://github.com/eclipse/openvsx/wiki/Namespace-Access).
+Sources: [Publishing Extensions](https://github.com/eclipse/openvsx/wiki/Publishing-Extensions), [Namespace Access](https://github.com/eclipse/openvsx/wiki/Namespace-Access), [Trusted Publishing](https://github.com/eclipse/openvsx/wiki/Trusted-Publishing).
 
 ## Not used
 

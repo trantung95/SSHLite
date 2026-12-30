@@ -132,15 +132,19 @@ describe('SearchPanel UI: Progressive Message Flow', () => {
       const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
       const conn = createMockConnection({ id: 'svr1', host });
 
-      // Tree: /opt → 2 files + 1 subdir, /opt/sub → 1 file
-      (conn.listEntries as jest.Mock)
-        .mockResolvedValueOnce({ files: ['/opt/a.ts', '/opt/b.ts'], dirs: ['/opt/sub'] })
-        .mockResolvedValueOnce({ files: ['/opt/sub/c.ts'], dirs: [] });
-      (conn.searchFiles as jest.Mock).mockResolvedValue([]);
+      // The second folder has more rows than fit in one message, while the first one is finished
+      (conn.searchFiles as jest.Mock).mockImplementation(async (folder: string, _query: string, options: any) => {
+        if (folder === '/srv') {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          options.onResults(Array.from({ length: 1200 }, (_, i) => ({ path: `/srv/${i}`, line: 1, match: 'test' })));
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+        return [];
+      });
 
       panel.setServerList([createServerEntry({
         id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/opt' }],
+        searchPaths: [{ path: '/opt' }, { path: '/srv' }, { path: '/home' }],
       })]);
       panel.setConnectionResolver(() => conn as any);
 
@@ -190,14 +194,11 @@ describe('SearchPanel UI: Progressive Message Flow', () => {
       const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
       const conn = createMockConnection({ id: 'svr1', host });
 
-      (conn.listEntries as jest.Mock)
-        .mockResolvedValueOnce({ files: ['/opt/a.ts'], dirs: ['/opt/sub'] })
-        .mockResolvedValueOnce({ files: ['/opt/sub/b.ts'], dirs: [] });
       (conn.searchFiles as jest.Mock).mockResolvedValue([]);
 
       panel.setServerList([createServerEntry({
         id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/opt' }],
+        searchPaths: [{ path: '/opt' }, { path: '/srv' }],
       })]);
       panel.setConnectionResolver(() => conn as any);
 
@@ -243,24 +244,18 @@ describe('SearchPanel UI: Progressive Message Flow', () => {
     });
   });
 
-  describe('totalCount accuracy with dynamic growth', () => {
-    it('totalCount should grow as directories are explored', async () => {
+  describe('totalCount accuracy', () => {
+    it('totalCount should be the number of picked folders from the first batch on', async () => {
       setMockConfig('sshLite.searchParallelProcesses', 2);
 
       const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
       const conn = createMockConnection({ id: 'svr1', host });
 
-      // /root: 1 file, 3 subdirs → initial totalCount=1, after listing: 1 + (1 file batch + 3 subdirs) = 5
-      (conn.listEntries as jest.Mock)
-        .mockResolvedValueOnce({ files: ['/root/f.ts'], dirs: ['/root/a', '/root/b', '/root/c'] })
-        .mockResolvedValueOnce({ files: [], dirs: [] }) // /root/a empty
-        .mockResolvedValueOnce({ files: [], dirs: [] }) // /root/b empty
-        .mockResolvedValueOnce({ files: [], dirs: [] }); // /root/c empty
       (conn.searchFiles as jest.Mock).mockResolvedValue([]);
 
       panel.setServerList([createServerEntry({
         id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/root' }],
+        searchPaths: [{ path: '/a' }, { path: '/b' }, { path: '/c' }],
       })]);
       panel.setConnectionResolver(() => conn as any);
 
@@ -269,10 +264,8 @@ describe('SearchPanel UI: Progressive Message Flow', () => {
 
       const batches = getBatchMessages(spy);
 
-      // totalCount should grow over time
       const totalCounts = batches.map(b => b.totalCount);
-      // The first batch (dir listing of /root) should have totalCount > 1 (added children)
-      expect(totalCounts[0]).toBeGreaterThan(1);
+      expect(new Set(totalCounts)).toEqual(new Set([3]));
 
       // Final totalCount should match final completedCount
       expect(totalCounts[totalCounts.length - 1]).toBe(batches[batches.length - 1].completedCount);
@@ -403,50 +396,19 @@ describe('SearchPanel UI: Progressive Message Flow', () => {
       const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
       const conn = createMockConnection({ id: 'svr1', host });
 
-      // Simulate a project structure:
-      // /project/
-      //   src/ (dir)
-      //   docs/ (dir)
-      //   package.json (file)
-      //   README.md (file)
-      //
-      // /project/src/
-      //   index.ts (file)
-      //   utils.ts (file)
-      //   components/ (dir)
-      //
-      // /project/src/components/
-      //   Button.tsx (file)
-      //   Modal.tsx (file)
-      //
-      // /project/docs/
-      //   guide.md (file)
-      (conn.listEntries as jest.Mock)
-        .mockResolvedValueOnce({
-          files: ['/project/README.md', '/project/package.json'],
-          dirs: ['/project/docs', '/project/src'],
-        })
-        .mockResolvedValueOnce({
-          files: ['/project/docs/guide.md'],
-          dirs: [],
-        })
-        .mockResolvedValueOnce({
-          files: ['/project/src/index.ts', '/project/src/utils.ts'],
-          dirs: ['/project/src/components'],
-        })
-        .mockResolvedValueOnce({
-          files: ['/project/src/components/Button.tsx', '/project/src/components/Modal.tsx'],
-          dirs: [],
-        });
-
-      (conn.searchFiles as jest.Mock)
-        .mockResolvedValueOnce([{ path: '/project/package.json', line: 3, match: 'import' }])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([
-          { path: '/project/src/index.ts', line: 1, match: 'import' },
-          { path: '/project/src/utils.ts', line: 5, match: 'import' },
-        ])
-        .mockResolvedValueOnce([{ path: '/project/src/components/Button.tsx', line: 2, match: 'import' }]);
+      // One command searches the whole tree; its rows arrive while it runs, and all of them at its end
+      const rows = [
+        { path: '/project/package.json', line: 3, match: 'import' },
+        { path: '/project/src/index.ts', line: 1, match: 'import' },
+        { path: '/project/src/utils.ts', line: 5, match: 'import' },
+        { path: '/project/src/components/Button.tsx', line: 2, match: 'import' },
+      ];
+      (conn.searchFiles as jest.Mock).mockImplementation(async (_folder: string, _query: string, options: any) => {
+        options.onResults(rows.slice(0, 1));
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        options.onResults(rows.slice(1));
+        return rows;
+      });
 
       panel.setServerList([createServerEntry({
         id: 'svr1', hostConfig: host, connected: true,
@@ -462,14 +424,14 @@ describe('SearchPanel UI: Progressive Message Flow', () => {
       // Verify final state
       const lastBatch = batches[batches.length - 1];
       expect(lastBatch.done).toBe(true);
-      expect(lastBatch.totalResults).toBe(4); // 1 + 0 + 2 + 1 = 4 results
+      expect(lastBatch.totalResults).toBe(4);
       expect(lastBatch.completedCount).toBe(lastBatch.totalCount);
 
-      // Verify listEntries called for all 4 directories
-      expect(conn.listEntries).toHaveBeenCalledTimes(4);
+      expect(batches.filter(b => b.done)).toHaveLength(1);
+      expect(batches.length).toBeGreaterThan(1); // the first row did not wait for the end
 
-      // Verify searchFiles called for all 4 file batches
-      expect(conn.searchFiles).toHaveBeenCalledTimes(4);
+      // Every row arrives, once
+      expect(batches.flatMap(b => b.results.map((r: any) => r.path))).toEqual(rows.map(r => r.path));
 
       // All invariants should hold
       for (let i = 1; i < batches.length; i++) {

@@ -26,7 +26,12 @@ export function shCommand(script: string): string {
  * from a noisy ~/.bashrc can be cut off again with outputAfterMarker().
  */
 export function shCommandWithMarker(script: string): string {
-  return shCommand(`echo ${OUTPUT_START}; ${script}`);
+  return shCommand(withMarker(script));
+}
+
+/** The script of shCommandWithMarker(), for another way to start it. */
+export function withMarker(script: string): string {
+  return `echo ${OUTPUT_START}; ${script}`;
 }
 
 /** The script's own output, or undefined when the script never started. */

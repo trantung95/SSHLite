@@ -22,8 +22,8 @@ import { isPortInUse } from './windowsChannel';
 import { expandPath } from '../utils/helpers';
 import { ByteReader, readLastLines, readLineRange } from '../utils/remoteLines';
 import { deleteOnWindows, moveOnWindows } from '../services/windowsFiles';
-import { quoteForAnyShell } from '../utils/remoteShell';
 import { windowsPathProblem } from '../utils/windowsServer';
+import { findSearchMatch, type SearchMatchOptions, withinTime } from '../utils/searchMatch';
 import { buildHostId, buildServerKey, describeRoute } from '../utils/hostId';
 import { isPrivateKeyEncrypted, keyForSsh2, opensPrivateKey, parsePrivateKey } from './keyEncryption';
 import { checkKnownHosts, keyType, knownHostsPath, preferKeyTypes, preferListedKeys } from './knownHostsFile';
@@ -47,21 +47,32 @@ import {
   buildToolProbeCommand,
   buildIndexStalenessCommand,
   parseToolProbeOutput,
+  toolsForRoot,
   shouldFallbackToLegacy,
   describeStrategy,
   validateMaxResults,
-  buildListEntriesCommand,
-  LIST_MARKER,
   createPathFilter,
   createNameMatcher,
   parseSearchStderr,
+  endWithInput,
+  FILES_READ,
 } from './searchCommandBuilder';
-import { outputAfterMarker, shCommand, shCommandWithMarker } from '../utils/remoteShell';
+import { outputAfterMarker, quoteForAnyShell, shCommand, shCommandWithMarker, withMarker } from '../utils/remoteShell';
 import { ChannelSemaphore } from '../services/ChannelSemaphore';
 import { searchWindowsServer, type WindowsSearchOptions, type WindowsSearchOutcome } from './windowsSearch';
 
 /** The marker of shCommandWithMarker() on stderr too, where a login script can complain about its own commands. */
 const MARK_STDERR = 'echo SSHLITE_OUTPUT_START >&2; ';
+
+/** A search ends when a silent server did not answer during so many checks */
+const SILENCE_CHECK_MS = 5000;
+const SILENT_CHECKS = 6;
+/** What ssh2 has no public way for */
+interface SshClientParts {
+  _sock?: { bytesRead?: number; writable?: boolean };
+  _callbacks?: Array<() => void>;
+  _protocol?: { ping?: () => void };
+}
 
 // Shared output channel for SSH command logging
 let sshOutputChannel: vscode.OutputChannel | null = null;
@@ -366,6 +377,9 @@ export interface SearchResultRow {
   path: string;
   line?: number;
   match?: string;
+  /** `match` is a part of a very long line: text is left out before or after it. */
+  cutStart?: true;
+  cutEnd?: true;
   size?: number;
   modified?: Date;
   permissions?: string;
@@ -374,6 +388,117 @@ export interface SearchResultRow {
 /** File types in a Unix mode: pipe, character device, block device, socket. */
 const SPECIAL_FILES = new Set([0o010000, 0o020000, 0o060000, 0o140000]);
 const neverRead = (remotePath: string): string => `${remotePath} is a device, pipe or socket. Reading one may never end.`;
+
+const FILES_READ_LINES = new RegExp(`${FILES_READ} (\\d+)\\n`, 'g');
+
+/** By path, then by line. */
+function sortRows(rows: SearchResultRow[]): SearchResultRow[] {
+  return rows.sort((a, b) => {
+    const pathCompare = a.path.localeCompare(b.path);
+    if (pathCompare !== 0) return pathCompare;
+    if (a.line !== undefined && b.line !== undefined) {
+      return a.line - b.line;
+    }
+    return 0;
+  });
+}
+
+const LONG_LINE = 1000;
+const TEXT_AROUND_MATCH = 500;
+/** Bytes: the rest of a longer line is left out. A string cannot hold more than 512 MB. */
+const MOST_OF_A_LINE = 64 * 1024 * 1024;
+
+/**
+ * Leave only the text around the first match in the row of a very long line. A minified file or a
+ * data file can have a line of many megabytes, which nobody can read and a page cannot show.
+ * `budget` is what all rows of one search may spend on looking for the match: a slow expression
+ * must not stop the editor for every row again. Without a match the start of the line is shown.
+ */
+function cutLongText(row: SearchResultRow, query: string, options: SearchMatchOptions, budget: { ms: number }): void {
+  const text = row.match;
+  if (text === undefined || text.length <= LONG_LINE) return;
+  const started = performance.now();
+  // In parts that overlap: an expression can need very long for megabytes at once
+  const part = 4000;
+  const found = budget.ms > 0 && withinTime(Math.min(50, budget.ms), () => {
+    for (let at = 0; at < text.length; at += part - LONG_LINE) {
+      const match = findSearchMatch(text.slice(at, at + part), query, options);
+      // ^ and $ also match at the edges of a part
+      if (match && (at === 0 || match.start > 0) && (match.end < part || at + part >= text.length)) return at + match.start;
+    }
+    return 0; // also right for an expression that matches from the start of the line, as .*foo
+  }) || 0;
+  budget.ms -= performance.now() - started;
+  const half = (at: number) => /[\udc00-\udfff]/.test(text[at] ?? ''); // do not cut through an emoji
+  let start = Math.max(0, Math.min(found - 100, text.length - TEXT_AROUND_MATCH));
+  if (half(start)) start--;
+  let end = Math.min(text.length, start + TEXT_AROUND_MATCH);
+  if (half(end)) end++;
+  // A slice would keep the whole line in memory
+  row.match = Buffer.from(text.slice(start, end)).toString();
+  if (start > 0) row.cutStart = true;
+  if (end < text.length) row.cutEnd = true;
+}
+
+/** How searchFiles() searches, and who hears of it meanwhile */
+export interface SearchFilesOptions {
+  searchContent?: boolean; // Search file contents (grep) vs filenames (find)
+  caseSensitive?: boolean;
+  regex?: boolean; // Use regex matching (default: false = literal string matching)
+  wholeWord?: boolean; // As in VS Code: a letter or digit at an end of the pattern must be at the edge of a word
+  filePattern?: string; // File glob pattern (e.g., *.ts) — comma-separated for multiple
+  excludePattern?: string; // Exclude pattern (e.g., node_modules, *.test.ts)
+  maxResults?: number;
+  signal?: AbortSignal; // Abort signal to cancel the search
+  findType?: 'f' | 'd' | 'both'; // For find: files, directories, or both (default: 'f')
+  nativeTools?: 'auto' | 'off'; // Use rg/fd/etc when detected ('auto') or never ('off', default)
+  patternRoot?: string; // The folder that patterns with a path start at, when searchPath is a folder below it
+  // Told what could not be searched: start folders that do not exist, unreadable files and
+  // folders; `failed` says why a tool stopped halfway, so rows can be missing
+  onSkipped?: (skipped: { missing: string[]; unreadable: string[]; failed?: string }) => void;
+  workers?: number; // Processes or threads on the server that read files, 1 to 10; a tool that cannot share the work uses one
+  // Gets the rows while the search runs, each once and without file details. The returned
+  // promise still gives them all, in the same order; without onResults they are sorted.
+  onResults?: (rows: SearchResultRow[]) => void;
+  onProgress?: (filesRead: number) => void; // How many files were read so far, when the server can tell
+  onLimit?: () => void; // There are more rows than maxResults
+}
+
+interface IndexSearchOptions {
+  caseSensitive?: boolean; filePattern?: string; excludePattern?: string; maxResults?: number; signal?: AbortSignal;
+}
+type IndexSearchResult = { results: SearchResultRow[]; dbMTimeMs: number | null; tool: 'plocate' | 'locate' };
+
+/** Hands over the rows of a running search: the first at once, the next at most ten times a second. */
+class LiveRows {
+  /** Rows were handed over, so the same search must not run a second time. */
+  used = false;
+  private _waiting: SearchResultRow[] = [];
+  private _timer?: NodeJS.Timeout;
+  private _last = 0;
+
+  constructor(private readonly _onRows: (rows: SearchResultRow[]) => void, private readonly _signal?: AbortSignal) {}
+
+  add(row: SearchResultRow): void {
+    this._waiting.push(row);
+    this._timer ??= setTimeout(() => this.flush(), Math.max(0, this._last + 100 - Date.now()));
+  }
+
+  flush(): void {
+    const rows = this._waiting;
+    this.drop();
+    if (rows.length === 0 || this._signal?.aborted) return;
+    this.used = true;
+    this._last = Date.now();
+    this._onRows(rows);
+  }
+
+  drop(): void {
+    clearTimeout(this._timer);
+    this._timer = undefined;
+    this._waiting = [];
+  }
+}
 
 /**
  * SSH Connection implementation using ssh2 library
@@ -427,6 +552,8 @@ export class SSHConnection implements ISSHConnection {
   // Sudo mode state — scoped to this connection only, cleared on disconnect
   private _sudoMode: boolean = false;
   private _sudoPassword: string | null = null;
+  /** This server has answered a question of _whileAnswering() */
+  private _answersPings = false;
 
   private readonly _onStateChange = new vscode.EventEmitter<ConnectionState>();
   public readonly onStateChange = this._onStateChange.event;
@@ -486,7 +613,8 @@ export class SSHConnection implements ISSHConnection {
         sftp.realpath('.', (err, home) => (err ? reject(new SFTPError(`Failed to find the home folder: ${err.message}`, err)) : resolve(home)));
       });
     }
-    const home = (await this.exec('echo ~')).trim();
+    const output = await this.exec(shCommandWithMarker('echo ~'));
+    const home = (outputAfterMarker(output) ?? output).trim(); // a login script can print text before it
     if (home) return home;
     // Fallback only when the shell could not expand ~. Never build `/home/`
     // (the shared parent of all home dirs) from an empty username.
@@ -1370,7 +1498,7 @@ export class SSHConnection implements ISSHConnection {
   private _sftpPromise: Promise<SFTPWrapper> | null = null;
 
   /**
-   * Memoized remote search-tool profile (rg/fd/locate/mdfind + grep flavor + OS +
+   * Memoized remote search-tool profile (rg/fd/locate + grep flavor + OS +
    * nproc). Probed lazily on the first 'auto' search and cached for the
    * connection lifetime. A fresh SSHConnection is created on every (re)connect,
    * so this naturally resets; disconnect() also clears it defensively.
@@ -1406,7 +1534,6 @@ export class SSHConnection implements ISSHConnection {
           fd: !!tools.fd,
           plocate: !!tools.plocate,
           locate: !!tools.locate,
-          mdfind: !!tools.mdfind,
         });
         return tools;
       } catch (err) {
@@ -1433,7 +1560,6 @@ export class SSHConnection implements ISSHConnection {
     if (tool === 'rg') t.rg = undefined;
     else if (tool === 'fd') t.fd = undefined;
     else if (tool === 'locate') { t.plocate = undefined; t.locate = undefined; }
-    else if (tool === 'mdfind') t.mdfind = undefined;
     else if (tool === 'xargs-grep') t.xargsFlavor = 'other'; // no parallel greps next time
     infoLog('search-fallback', 'tool-degraded', { connectionId: this.id, tool, degraded: t.degraded });
   }
@@ -2159,6 +2285,74 @@ export class SSHConnection implements ISSHConnection {
   // All sudo methods use SSH exec channels (not local shell).
   // Password is written to channel stdin, never in the command string.
 
+  /**
+   * Start a sh script as root whose input stays open and whose output is followed while it runs.
+   * Resolves when sudo has let it in; the password is only sent when sudo asks, see _sudoExecRaw().
+   */
+  private async _openSudoChannel(script: string, password: string, signal?: AbortSignal): Promise<ClientChannel> {
+    const nonce = crypto.randomBytes(8).toString('hex');
+    const prompt = `SSHLITE_SUDO_PASS:${nonce}:`;
+    const ready = `SSHLITE_SUDO_READY:${nonce}:\n`;
+    // As an argument of the first sh the script is quoted only once, so it does not get too long
+    const command = `${shCommand(`exec sudo -S -p ${prompt} -- sh -c "$1"`)} sh ${quoteForAnyShell(`echo ${ready.trim()} >&2; ${script}`)}`;
+    const stream = await this._execChannel(command);
+    return new Promise((resolve, reject) => {
+      let said = '';
+      let answered = false;
+      const done = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        stream.stderr.removeListener('data', onData);
+        stream.removeListener('close', onClose);
+        stream.removeListener('error', onError);
+      };
+      const refuse = (reason: string) => {
+        done();
+        infoLog('sudo', 'search/refused', { host: this.host.name, reason });
+        stream.on('error', () => undefined);
+        stream.close();
+        reject(new SFTPError(reason));
+      };
+      const onAbort = () => refuse('Search stopped');
+      const onError = (err: Error) => refuse(`Sudo stream error: ${err.message}`);
+      const onClose = () => {
+        const text = Buffer.from(said.split(prompt).join(''), 'latin1').toString('utf8').trim();
+        refuse(text || `sudo ended on ${this.host.name} before the search started`);
+      };
+      const onData = (data: Buffer) => {
+        said += data.toString('latin1');
+        const at = said.indexOf(ready);
+        if (at >= 0) {
+          done();
+          // What came with it belongs to the script; the caller listens before the next turn
+          stream.stderr.pause();
+          const rest = said.slice(at + ready.length);
+          if (rest) stream.stderr.unshift(Buffer.from(rest, 'latin1'));
+          setImmediate(() => stream.stderr.resume());
+          resolve(stream);
+          return;
+        }
+        const category = this.categorizeSudoError(said);
+        const asks = said.split(prompt).length - 1;
+        if (category || asks > 1) {
+          refuse(this.sudoErrorMessage(category ?? 'auth'));
+        } else if (asks === 1 && !answered) {
+          answered = true;
+          stream.write(password + '\n');
+        }
+      };
+      const timer = setTimeout(() => refuse('sudo did not respond within 60s'), 60_000);
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      stream.stderr.on('data', onData);
+      stream.on('close', onClose);
+      stream.on('error', onError);
+    });
+  }
+
   /** Escape a path for safe use in single-quoted shell strings */
   private escapePath(p: string): string {
     return p.replace(/'/g, "'\\''");
@@ -2857,69 +3051,65 @@ export class SSHConnection implements ISSHConnection {
   }
 
   /**
-   * List files and subdirectories at one level of a directory (non-recursive).
-   * Used by the search worker pool for file-level parallelism.
-   * Returns both files (with optional name filter) and subdirectories in a single SSH call.
-   * Links to files are files; links to folders are left out, so a loop of links cannot be
-   * walked. `missing` and `unreadable` name what could not be listed. Rejects when the list is
-   * not whole or a name cannot be used in a later command; the caller then searches the folder
-   * as a whole.
+   * Do something that can be silent for long, and give up when the server is gone. The keepalive of
+   * the connection takes two minutes for that, or for ever when it is off. Only what is silent is
+   * asked, and only a server that has answered such a question before.
    */
-  async listEntries(
-    dirPath: string,
-    filePattern?: string
-  ): Promise<{ files: string[]; dirs: string[]; missing?: string[]; unreadable?: string[] }> {
-    if (this.state !== ConnectionState.Connected || !this._client) {
-      throw new SFTPError('Not connected');
-    }
-    if (this._isWindowsServer) throw new SFTPError('A Windows server is searched one whole folder at a time');
-    const { stdout, stderr } = await this.execWithExitCode(
-      shCommandWithMarker(MARK_STDERR + buildListEntriesCommand(dirPath, filePattern)));
-    const output = outputAfterMarker(stdout);
-    if (output === undefined) throw new SFTPError(`${this.host.name} did not run the command that lists ${dirPath}`);
-    const [files, dirs, end] = output.split(`${LIST_MARKER}\n`);
-    const { missing, unreadable, toolError } = parseSearchStderr(outputAfterMarker(stderr) ?? stderr, [dirPath]);
-    if (toolError || end === undefined) {
-      throw new SFTPError(`The list of ${dirPath} was cut short${toolError && `: ${toolError}`}`);
-    }
-    // A name in another encoding is lost in the decoding, and csh takes no line break in a command
-    if (/[\ufffd\n]/.test(files + dirs)) throw new SFTPError(`${dirPath} has a name that cannot be used in a command`);
-    return {
-      files: files.split('\0').filter(Boolean).sort(),
-      dirs: dirs.split('\0').filter(Boolean).sort(),
-      missing,
-      unreadable,
+  private async _whileAnswering<T>(signal: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const end = new AbortController();
+    const onAbort = () => end.abort();
+    if (signal?.aborted) onAbort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const client = this._client as unknown as SshClientParts | null;
+    let waiting = false;
+    let checks = 0;
+    let received = client?._sock?.bytesRead;
+    const ask = () => {
+      if (waiting || !client?._protocol?.ping || !client._callbacks || !client._sock?.writable) return;
+      waiting = true;
+      client._callbacks.push(() => { // as the keepalive of ssh2: answers come in the order of the questions
+        waiting = false;
+        this._answersPings = true;
+      });
+      client._protocol.ping();
     };
+    if (!this._answersPings) ask();
+    let timer: NodeJS.Timeout | undefined;
+    const silent = new Promise<never>((_, reject) => {
+      timer = setInterval(() => {
+        const now = client?._sock?.bytesRead;
+        if (now !== received || !waiting) checks = 0;
+        else checks++;
+        if (now === received) ask();
+        received = now;
+        // Checks and not the clock: that goes on while the computer sleeps
+        if (checks < SILENT_CHECKS || !this._answersPings) return;
+        clearInterval(timer);
+        infoLog('search-exec', 'server-silent', { connectionId: this.id });
+        reject(new SFTPError(`${this.host.name} has not answered for ${SILENT_CHECKS * SILENCE_CHECK_MS / 1000} seconds`));
+        end.abort();
+      }, SILENCE_CHECK_MS);
+    });
+    try {
+      return await Promise.race([work(end.signal), silent]);
+    } finally {
+      clearInterval(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   /**
-   * Search for files/content in a remote directory using grep/find
+   * Search for files/content in a remote directory using grep/find. In Sudo Mode it runs as root.
    * @param searchPath - Directory or directories to search in
    * @param pattern - Search pattern (for content search)
    * @param options - Search options
    * @returns Array of search results
    */
-  async searchFiles(
-    searchPath: string | string[],
-    pattern: string,
-    options: {
-      searchContent?: boolean; // Search file contents (grep) vs filenames (find)
-      caseSensitive?: boolean;
-      regex?: boolean; // Use regex matching (default: false = literal string matching)
-      wholeWord?: boolean; // Match whole words only (grep -w flag)
-      filePattern?: string; // File glob pattern (e.g., *.ts) — comma-separated for multiple
-      excludePattern?: string; // Exclude pattern (e.g., node_modules, *.test.ts)
-      maxResults?: number;
-      signal?: AbortSignal; // Abort signal to cancel the search
-      findType?: 'f' | 'd' | 'both'; // For find: files, directories, or both (default: 'f')
-      nativeTools?: 'auto' | 'off'; // Use rg/fd/etc when detected ('auto') or never ('off', default)
-      fileList?: boolean; // Content search: searchPath are files that listEntries just returned, without patterns
-      patternRoot?: string; // The folder that patterns with a path start at, when searchPath is a folder below it
-      // Told what could not be searched: start folders that do not exist, unreadable files and
-      // folders; `failed` says why a tool stopped halfway, so rows can be missing
-      onSkipped?: (skipped: { missing: string[]; unreadable: string[]; failed?: string }) => void;
-    } = {}
-  ): Promise<SearchResultRow[]> {
+  searchFiles(searchPath: string | string[], pattern: string, options: SearchFilesOptions = {}): Promise<SearchResultRow[]> {
+    return this._whileAnswering(options.signal, (signal) => this._searchFiles(searchPath, pattern, { ...options, signal }));
+  }
+
+  private async _searchFiles(searchPath: string | string[], pattern: string, options: SearchFilesOptions): Promise<SearchResultRow[]> {
     if (this.state !== ConnectionState.Connected || !this._client) {
       throw new SFTPError('Not connected');
     }
@@ -2944,11 +3134,30 @@ export class SSHConnection implements ISSHConnection {
     const validatedMaxResults = validateMaxResults(maxResults);
     const searchPaths = Array.isArray(searchPath) ? searchPath : [searchPath];
 
+    // One row more than wanted tells whether there are more
+    const stopAt = options.onLimit && validatedMaxResults > 0 ? validatedMaxResults + 1 : 0;
+    const live = options.onResults && new LiveRows(options.onResults, signal);
+    let rowCount = 0;
+    const budget = { ms: 2000 };
+    const onRow = (row: SearchResultRow) => {
+      if (row.match !== undefined) cutLongText(row, pattern, { caseSensitive, regex, wholeWord }, budget);
+      rowCount++;
+      if (stopAt === 0 || rowCount < stopAt) live?.add(row);
+    };
+
     if (this._isWindowsServer) {
-      return this._searchWindows({
-        pattern, searchPaths, searchContent, caseSensitive, regex, wholeWord, filePattern, excludePattern,
-        maxResults: validatedMaxResults, findType: options.findType || 'f', patternRoot: options.patternRoot, signal,
-      }, options.onSkipped);
+      try {
+        const { rows, limited } = await this._searchWindows({
+          pattern, searchPaths, searchContent, caseSensitive, regex, wholeWord, filePattern, excludePattern,
+          maxResults: stopAt || validatedMaxResults, findType: options.findType || 'f', patternRoot: options.patternRoot, signal, onRow,
+        }, stopAt, options.onSkipped);
+        if (signal?.aborted) return [];
+        live?.flush();
+        if (limited) options.onLimit?.();
+        return live ? rows : await this._enrichAndSort(rows, signal);
+      } finally {
+        live?.drop();
+      }
     }
 
     // Resolve which tools to use. 'auto' lazily probes the server once per
@@ -2959,20 +3168,41 @@ export class SSHConnection implements ISSHConnection {
     if (nativeMode === 'auto') {
       try {
         tools = await this.getRemoteSearchTools();
+        if (this._sudoMode) tools = toolsForRoot(tools);
       } catch {
         tools = LEGACY_TOOLS;
       }
       if (signal?.aborted) return [];
     }
 
+    // Who follows the search needs a command that sends its rows at once and tells how far it is
+    const followed = options.workers !== undefined || live || options.onProgress;
+    const workers = followed ? Math.min(10, Math.max(1, Math.floor(options.workers ?? 8) || 1)) : undefined;
     const contentOpts: ContentSearchOpts = {
       pattern, searchPaths, caseSensitive, regex, wholeWord, filePattern, excludePattern,
-      maxResults: validatedMaxResults, fileList: options.fileList, patternRoot: options.patternRoot,
+      maxResults: stopAt || validatedMaxResults, patternRoot: options.patternRoot, workers,
     };
     const filenameOpts: FilenameSearchOpts = {
       pattern, searchPaths, caseSensitive, filePattern, excludePattern,
-      maxResults: validatedMaxResults, findType: options.findType || 'f', fileList: options.fileList,
-      patternRoot: options.patternRoot,
+      maxResults: stopAt || validatedMaxResults, findType: options.findType || 'f',
+      patternRoot: options.patternRoot, workers,
+    };
+    // The server lets every name through that is not UTF-8 or has a line break, see buildFind()
+    const roots = (options.patternRoot ? [options.patternRoot] : searchPaths).map((p) => p.replace(/\/+$/, '') + '/');
+    const filters = roots.map((root) => createPathFilter(filePattern, excludePattern, root));
+    const nameMatches = createNameMatcher(pattern, caseSensitive);
+    const accepts = (path: string) => !/[\ufffd\n]/.test(path) || searchPaths.includes(path) || (
+      roots.some((root, i) => path.startsWith(root) && filters[i].accepts(path.slice(root.length)))
+      && (searchContent || nameMatches(path.slice(path.lastIndexOf('/') + 1))));
+    let filesRead = 0;
+    const execOptions = {
+      searchContent, signal, stopAt, onRow, accepts,
+      // A second command starts to count again
+      onFilesRead: (files: number) => {
+        if (files <= filesRead) return;
+        filesRead = files;
+        options.onProgress?.(files);
+      },
     };
 
     const t0 = Date.now();
@@ -2996,14 +3226,15 @@ export class SSHConnection implements ISSHConnection {
       command: built.command, paths: searchPaths.length,
     });
 
-    let outcome = await this._execSearch(built, { searchContent, signal });
+    let outcome = await this._execSearch(built, execOptions);
+    live?.flush();
     let problems = parseSearchStderr(outcome.stderrText, searchPaths);
 
     // Runtime fallback: a native tool that errored or silently produced nothing
     // (a tool error on stderr; an unreadable folder is none) gets exactly ONE legacy
     // retry. Mark it degraded so later searches on this connection skip it (no wasted
     // failing round trip), unless the regex is to blame and not the tool.
-    if (built.isNative && this.state === ConnectionState.Connected && shouldFallbackToLegacy({
+    if (built.isNative && !live?.used && !outcome.refused && this.state === ConnectionState.Connected && shouldFallbackToLegacy({
       resultCount: outcome.results.length, stderrText: problems.toolError,
       aborted: outcome.aborted, execError: outcome.execError,
     })) {
@@ -3014,7 +3245,8 @@ export class SSHConnection implements ISSHConnection {
       });
       if (!(searchContent && regex) || outcome.execError) this._markToolDegraded(built.tool);
       built = build(true);
-      outcome = await this._execSearch(built, { searchContent, signal });
+      outcome = await this._execSearch(built, execOptions);
+      live?.flush();
       problems = parseSearchStderr(outcome.stderrText, searchPaths);
     }
 
@@ -3026,12 +3258,14 @@ export class SSHConnection implements ISSHConnection {
     }
     if (outcome.results.length === 0 && problems.toolError) {
       infoLog('search-exec', 'tool-error', { connectionId: this.id, tool: built.tool, stderr: outcome.stderrText.slice(0, 200) });
-      throw new SFTPError(searchContent && regex
+      throw new SFTPError(searchContent && regex && !/terminated by signal/.test(problems.toolError)
         ? `This regular expression cannot be used: ${problems.toolError}`
         : `Search failed: ${problems.toolError}`);
     }
-    // At the limit the rest is left out anyway, and the closed pipe can make a tool complain
-    const failed = validatedMaxResults > 0 && outcome.results.length >= validatedMaxResults ? '' : problems.toolError;
+    // At the limit the rest is left out anyway, and the closed pipe can make a tool complain.
+    // Exactly as many rows as wanted are not the limit when the command could send one more.
+    const cut = stopAt > 0 ? outcome.limited : validatedMaxResults > 0 && outcome.results.length >= validatedMaxResults;
+    const failed = cut ? '' : problems.toolError;
     if (failed) {
       infoLog('search-exec', 'tool-error', { connectionId: this.id, tool: built.tool, stderr: outcome.stderrText.slice(0, 200), resultCount: outcome.results.length });
     }
@@ -3043,8 +3277,9 @@ export class SSHConnection implements ISSHConnection {
       connectionId: this.id, tool: built.tool, durationMs: Date.now() - t0,
       bytesReceived: outcome.bytesReceived, lineCount: outcome.lineCount,
       resultCount: outcome.results.length, droppedNoLineNum: outcome.droppedNoLineNum,
-      truncated: validatedMaxResults > 0 && outcome.results.length >= validatedMaxResults,
+      truncated: validatedMaxResults > 0 && outcome.results.length >= validatedMaxResults, filesRead,
     });
+    if (outcome.limited) options.onLimit?.();
     if (outcome.results.length === 0) {
       infoLog('search-exec', 'zero-results', {
         connectionId: this.id, tool: built.tool,
@@ -3053,14 +3288,15 @@ export class SSHConnection implements ISSHConnection {
       });
     }
 
-    return this._enrichAndSort(outcome.results, outcome.uniquePaths, signal);
+    return live ? outcome.results : this._enrichAndSort(outcome.results, signal);
   }
 
-  /** searchFiles() on a Windows server. */
+  /** searchFiles() on a Windows server. Row number `stopAt` only tells that there are more. */
   private async _searchWindows(
     options: WindowsSearchOptions,
+    stopAt: number,
     onSkipped?: (skipped: { missing: string[]; unreadable: string[]; failed?: string }) => void,
-  ): Promise<SearchResultRow[]> {
+  ): Promise<{ rows: SearchResultRow[]; limited: boolean }> {
     const t0 = Date.now();
     const { searchContent, maxResults, signal } = options;
     // The command itself is encoded, so the log says what it does
@@ -3068,7 +3304,7 @@ export class SSHConnection implements ISSHConnection {
     let found: WindowsSearchOutcome;
     const release = await this._windowsSearches.acquire();
     try {
-      if (signal?.aborted) return [];
+      if (signal?.aborted) return { rows: [], limited: false };
       found = await searchWindowsServer((command) => this._execChannel(command), options);
     } catch (err) {
       infoLog('search-exec', 'exec-error', { connectionId: this.id, tool: 'powershell', errorMessage: (err as Error).message });
@@ -3076,17 +3312,19 @@ export class SSHConnection implements ISSHConnection {
     } finally {
       release();
     }
-    if (found.aborted || signal?.aborted) return [];
+    if (found.aborted || signal?.aborted) return { rows: [], limited: false };
     const { rows, missing, unreadable, failed } = found;
+    const limited = stopAt > 0 && rows.length >= stopAt;
+    if (limited) rows.length = stopAt - 1;
     infoLog('search-exec', 'exec-done', {
       connectionId: this.id, tool: 'powershell', durationMs: Date.now() - t0, resultCount: rows.length,
       missing: missing.length, unreadable: unreadable.length, failed: failed.slice(0, 200),
-      truncated: maxResults > 0 && rows.length >= maxResults,
+      truncated: limited || (maxResults > 0 && rows.length >= maxResults),
     });
     if (missing.length > 0 || unreadable.length > 0 || failed) {
       onSkipped?.({ missing, unreadable, ...(failed ? { failed } : {}) });
     }
-    return this._enrichAndSort(rows, new Set(rows.map((r) => r.path)), signal);
+    return { rows, limited };
   }
 
   /**
@@ -3099,19 +3337,18 @@ export class SSHConnection implements ISSHConnection {
    * `basePath`, matched on the file name and filtered by the include and exclude
    * patterns, exactly like the live search.
    */
-  async searchIndexed(
-    basePath: string,
-    pattern: string,
-    options: {
-      caseSensitive?: boolean; filePattern?: string; excludePattern?: string; maxResults?: number; signal?: AbortSignal;
-    } = {},
-  ): Promise<{ results: SearchResultRow[]; dbMTimeMs: number | null; tool: 'plocate' | 'locate' } | null> {
+  searchIndexed(basePath: string, pattern: string, options: IndexSearchOptions = {}): Promise<IndexSearchResult | null> {
+    return this._whileAnswering(options.signal, (signal) => this._searchIndexed(basePath, pattern, { ...options, signal }));
+  }
+
+  private async _searchIndexed(basePath: string, pattern: string, options: IndexSearchOptions): Promise<IndexSearchResult | null> {
     if (this.state !== ConnectionState.Connected || !this._client) {
       throw new SFTPError('Not connected');
     }
     const { caseSensitive = false, maxResults = 2000, signal } = options;
     if (this._isWindowsServer) return null; // no such index there: a live search
-    const tools = await this.getRemoteSearchTools();
+    const found = await this.getRemoteSearchTools();
+    const tools = this._sudoMode ? toolsForRoot(found) : found;
     const toolName: 'plocate' | 'locate' = tools.plocate ? 'plocate' : 'locate';
     const built = buildLocateCommand(basePath, pattern, caseSensitive, tools);
     if (!built) {
@@ -3133,10 +3370,10 @@ export class SSHConnection implements ISSHConnection {
 
     const prefix = basePath.endsWith('/') ? basePath : basePath + '/';
     const nameMatches = createNameMatcher(pattern, caseSensitive);
-    const pathFilter = createPathFilter(options.filePattern ?? '', options.excludePattern ?? '');
+    const pathFilter = createPathFilter(options.filePattern ?? '', options.excludePattern ?? '', basePath);
     const limit = validateMaxResults(maxResults) || Infinity;
     const before = outcome.results.length;
-    const anchored = [...outcome.uniquePaths].map((path): SearchResultRow => ({ path }))
+    const anchored = [...new Set(outcome.results.map((r) => r.path))].map((path): SearchResultRow => ({ path }))
       .filter((r) => r.path.startsWith(prefix)
         && nameMatches(r.path.slice(r.path.lastIndexOf('/') + 1))
         && pathFilter.accepts(r.path.slice(prefix.length)))
@@ -3144,8 +3381,7 @@ export class SSHConnection implements ISSHConnection {
       .slice(0, limit);
     infoLog('search-exec', 'locate-anchor-filter', { connectionId: this.id, tool: toolName, before, after: anchored.length });
 
-    const uniquePaths = new Set(anchored.map((r) => r.path));
-    const results = await this._enrichAndSort(anchored, uniquePaths, signal);
+    const results = await this._enrichAndSort(anchored, signal);
     const dbMTimeMs = await this._getIndexDbAge();
     return { results, dbMTimeMs, tool: toolName };
   }
@@ -3165,36 +3401,51 @@ export class SSHConnection implements ISSHConnection {
   /**
    * Run a single built search command and parse its output. Never rejects —
    * resolves with an outcome object so the caller can decide whether to fall
-   * back to the legacy command. Honors the abort signal (SIGTERM + close).
+   * back to the legacy command. Honors the abort signal (SIGTERM + close). Rows and progress
+   * are told when they arrive. Row number `stopAt` ends the command and is left out: it only
+   * tells that there are more (`limited`).
    */
   private _execSearch(
     built: BuiltSearchCommand,
-    opts: { searchContent: boolean; signal?: AbortSignal },
+    opts: {
+      searchContent: boolean; signal?: AbortSignal; stopAt?: number; accepts?: (path: string) => boolean;
+      onRow?: (row: SearchResultRow) => void; onFilesRead?: (files: number) => void;
+    },
   ): Promise<{
     results: SearchResultRow[];
-    uniquePaths: Set<string>;
+    limited: boolean;
     stderrText: string;
     execError: boolean;
     errorMessage?: string;
     aborted: boolean;
+    refused?: boolean; // by sudo: another command would be, too
     lineCount: number;
     bytesReceived: number;
     droppedNoLineNum: number;
   }> {
-    const { searchContent, signal } = opts;
-    const command = shCommandWithMarker(MARK_STDERR + built.command);
-    logSSHCommand(this.host.name, command);
+    const { searchContent, signal, stopAt = 0 } = opts;
+    const script = MARK_STDERR + endWithInput(built.command);
+    const command = shCommandWithMarker(script);
+    const password = this._sudoMode ? this._sudoPassword : null;
+    logSSHCommand(this.host.name, `${password ? '[sudo] ' : ''}${command}`);
 
     const empty = () => ({
-      results: [] as SearchResultRow[], uniquePaths: new Set<string>(), stderrText: '',
+      results: [] as SearchResultRow[], limited: false, stderrText: '',
       execError: false, aborted: false, lineCount: 0, bytesReceived: 0, droppedNoLineNum: 0,
     });
 
     return new Promise((resolve) => {
-      this._execChannel(command).then((stream) => {
-        if (signal?.aborted) {
-          try { stream.signal('TERM'); } catch { /* signal not supported */ }
+      const started = password ? this._openSudoChannel(withMarker(script), password, signal) : this._execChannel(command);
+      started.then((stream) => {
+        stream.write('\n'); // see endWithInput()
+        const endCommand = () => {
+          // sudo hands a signal to the first sh only, and what that has started would go on.
+          // The end of the input ends all of it
+          if (!password) try { stream.signal('TERM'); } catch { /* signal not supported */ }
           stream.close();
+        };
+        if (signal?.aborted) {
+          endCommand();
           resolve({ ...empty(), aborted: true });
           return;
         }
@@ -3202,8 +3453,7 @@ export class SSHConnection implements ISSHConnection {
         let aborted = false;
         const onAbort = () => {
           aborted = true;
-          try { stream.signal('TERM'); } catch { /* signal not supported */ }
-          stream.close();
+          endCommand();
         };
         if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
@@ -3215,8 +3465,26 @@ export class SSHConnection implements ISSHConnection {
           resolve(val);
         };
 
-        const outputChunks: Buffer[] = [];
+        const results: SearchResultRow[] = [];
+        const output = this._createRowParser(searchContent, built.tool, (row) => {
+          if (settled || opts.accepts?.(row.path) === false) return;
+          results.push(row);
+          opts.onRow?.(row);
+          if (results.length === stopAt) {
+            results.pop();
+            endCommand();
+            settle(outcome(true));
+          }
+        });
         const errorChunks: Buffer[] = [];
+        const errorText = () => {
+          const errors = Buffer.concat(errorChunks).toString('utf8');
+          return (outputAfterMarker(errors) ?? errors).replace(FILES_READ_LINES, '');
+        };
+        const outcome = (limited: boolean, stderrText = errorText()) => ({
+          results, limited, stderrText, execError: false, aborted: false,
+          lineCount: output.lineCount, bytesReceived: output.bytesReceived, droppedNoLineNum: output.droppedNoLineNum,
+        });
 
         stream.on('error', (err: Error) => {
           infoLog('search-exec', 'stream-error', { connectionId: this.id, errorMessage: err.message });
@@ -3225,103 +3493,122 @@ export class SSHConnection implements ISSHConnection {
         stream.stderr.on('error', (err: Error) => {
           settle({ ...empty(), execError: true, errorMessage: err.message });
         });
-        stream.on('data', (data: Buffer) => { outputChunks.push(data); });
+        // ssh2 ends the connection when pings get no answer, and on a slow link the answer waits behind
+        // megabytes of rows. Output shows as well that the server is there.
+        const alive = () => (this._client as unknown as { _resetKA?: () => void } | null)?._resetKA?.();
+        stream.on('data', alive);
+        stream.stderr.on('data', alive);
+        stream.on('data', (data: Buffer) => { if (!aborted && !settled) output.add(data); });
+        let filesRead = 0;
+        let lastLine = '';
         stream.stderr.on('data', (data: Buffer) => {
           errorChunks.push(data);
+          if (opts.onFilesRead && !aborted && !settled) {
+            const said = lastLine + data.toString('latin1');
+            lastLine = said.slice(said.lastIndexOf('\n') + 1);
+            const before = filesRead;
+            for (const [, files] of said.matchAll(FILES_READ_LINES)) filesRead += Number(files);
+            if (filesRead > before) opts.onFilesRead(filesRead);
+          }
           diagLog('search-exec', 'stderr-chunk', { connectionId: this.id, tool: built.tool, stderr: data.toString('utf8').slice(0, 200) });
         });
 
-        stream.on('close', async (code: number | null | undefined, exitSignal?: string) => {
+        stream.on('close', (code: number | null | undefined, exitSignal?: string) => {
           if (aborted) { settle({ ...empty(), aborted: true }); return; }
+          if (settled) return;
           // Cut off halfway: what arrived so far must not pass for the whole result.
           if (this.hasNoResult(code, exitSignal)) {
             settle({ ...empty(), execError: true, errorMessage: this.noResultMessage() });
             return;
           }
-          const outBuf = Buffer.concat(outputChunks);
-          const bytesReceived = outBuf.length;
-          const output = outputAfterMarker(outBuf.toString('utf8'));
+          output.end();
           // Some login shells report a killed command as exit code 128 + signal
           const endedBy = exitSignal || ((code ?? 0) > 128 ? (code ?? 0) - 128 : '');
-          const errors = Buffer.concat(errorChunks).toString('utf8');
-          const stderrText = (outputAfterMarker(errors) ?? errors)
-            + (endedBy ? `\nsh: terminated by signal ${endedBy}\n` : '');
-          if (output === undefined) {
+          const stderrText = errorText() + (endedBy ? `\nsh: terminated by signal ${endedBy}\n` : '');
+          if (!output.started) {
             settle({ ...empty(), stderrText, execError: true, errorMessage: `${this.host.name} did not run the search command. ${stderrText.trim()}`.trim() });
             return;
           }
-          const parsed = await this._parseSearchOutput(
-            output, searchContent, built.tool === 'fd', () => aborted,
-          );
-          if (parsed.abortedDuringParse) { settle({ ...empty(), aborted: true }); return; }
-          settle({
-            results: parsed.results, uniquePaths: parsed.uniquePaths, stderrText,
-            execError: false, aborted: false, lineCount: parsed.lineCount,
-            bytesReceived, droppedNoLineNum: parsed.droppedNoLineNum,
-          });
+          // The server counts lines, and a file name with a line break in it takes two
+          settle(outcome(stopAt > 0 && output.lineCount >= stopAt, stderrText));
         });
       }).catch((err: Error) => {
-        resolve({ ...empty(), execError: true, errorMessage: err.message });
+        resolve({ ...empty(), aborted: !!signal?.aborted, execError: true, errorMessage: err.message, refused: !!password });
       });
     });
   }
 
   /**
-   * Parse raw search output into result rows, yielding to the event loop every
-   * PARSE_CHUNK lines so a huge response cannot trip the extension-host watchdog.
+   * Turns the output of a search command into rows while it arrives. The work comes in small
+   * pieces, so a huge result cannot trip the extension-host watchdog.
    * Content lines without a line number (notes on binary files) are dropped.
-   * `normalizeTrailingSlash` trims fd's directory slashes.
    */
-  private async _parseSearchOutput(
-    output: string,
-    searchContent: boolean,
-    normalizeTrailingSlash: boolean,
-    isAborted: () => boolean,
-  ): Promise<{ results: SearchResultRow[]; uniquePaths: Set<string>; droppedNoLineNum: number; lineCount: number; abortedDuringParse: boolean }> {
-    const results: SearchResultRow[] = [];
-    const uniquePaths = new Set<string>();
-    let droppedNoLineNum = 0;
-    const PARSE_CHUNK = 500;
-    const lines = output.split('\n');
+  private _createRowParser(searchContent: boolean, tool: SearchTool, onRow: (row: SearchResultRow) => void) {
+    const parser = {
+      started: false, bytesReceived: 0, lineCount: 0, droppedNoLineNum: 0,
+      add: (data: Buffer) => {
+        parser.bytesReceived += data.length;
+        // Cut at line ends, as bytes: a chunk can end inside a letter
+        const cut = data.lastIndexOf(10) + 1;
+        if (cut === 0) {
+          if (held < MOST_OF_A_LINE) pieces.push(data);
+          held += data.length;
+          return;
+        }
+        const text = Buffer.concat([...pieces, data.subarray(0, cut)]).toString('utf8');
+        pieces = cut < data.length ? [data.subarray(cut)] : [];
+        held = data.length - cut;
+        take(text);
+      },
+      end: () => { if (pieces.length > 0) parser.add(Buffer.from('\n')); },
+    };
+    let pieces: Buffer[] = [];
+    let held = 0; // bytes of the unfinished line
+    let noise = ''; // what the login script printed
     let nameStart = ''; // the first part of a file name with a line break in it
-
-    for (let i = 0; i < lines.length; i++) {
-      if (i > 0 && i % PARSE_CHUNK === 0) {
-        await new Promise<void>((resolveYield) => setImmediate(resolveYield));
-        if (isAborted()) return { results, uniquePaths, droppedNoLineNum, lineCount: lines.length, abortedDuringParse: true };
-        diagLog('search-exec', 'parse-progress', { connectionId: this.id, parsedLines: i, resultCount: results.length });
+    const take = (text: string) => {
+      if (!parser.started) {
+        noise += text;
+        const own = outputAfterMarker(noise);
+        if (own === undefined) return;
+        parser.started = true;
+        noise = '';
+        text = own;
       }
-      const line = nameStart + lines[i];
+      const lines = text.split('\n');
+      lines.pop();
+      parser.lineCount += lines.length;
+      for (const line of lines) takeLine(line);
+    };
+    const takeLine = (text: string) => {
+      const line = nameStart + text;
       nameStart = '';
-      if (!line) continue;
-
+      if (!line) return;
       if (searchContent) {
         // grep/rg output: "path NUL line:match", or "path:line:match" from a grep without
         // that option; a name may contain a colon, so that one is split at the line number.
-        const split = /\0(\d+):/.exec(line) ?? /:(\d+):/.exec(line);
+        // ripgrep always writes the NUL: without it the line is a note on a binary file.
+        const split = /\0(\d+):/.exec(line) ?? (tool === 'rg' ? null : /:(\d+):/.exec(line));
         if (!split) {
           if (line.startsWith('/') && !/: binary file matches/.test(line)) nameStart = line + '\n';
-          else droppedNoLineNum++;
-          continue;
+          else parser.droppedNoLineNum++;
+          return;
         }
-        const filePath = line.substring(0, split.index);
-        uniquePaths.add(filePath);
-        results.push({
-          path: filePath,
+        onRow({
+          path: line.substring(0, split.index),
           line: parseInt(split[1], 10),
           match: line.substring(split.index + split[0].length).trim(),
         });
       } else {
         // find/fd output: just paths, with a NUL byte for a line break in a name
         let trimmedPath = line.replace(/\0/g, '\n');
-        if (normalizeTrailingSlash && trimmedPath.length > 1 && trimmedPath.endsWith('/')) {
+        if (tool === 'fd' && trimmedPath.length > 1 && trimmedPath.endsWith('/')) {
           trimmedPath = trimmedPath.slice(0, -1);
         }
-        uniquePaths.add(trimmedPath);
-        results.push({ path: trimmedPath });
+        onRow({ path: trimmedPath });
       }
-    }
-    return { results, uniquePaths, droppedNoLineNum, lineCount: lines.length, abortedDuringParse: false };
+    };
+    return parser;
   }
 
   /**
@@ -3332,7 +3619,6 @@ export class SSHConnection implements ISSHConnection {
    */
   private async _enrichAndSort(
     results: SearchResultRow[],
-    uniquePaths: Set<string>,
     signal?: AbortSignal,
   ): Promise<SearchResultRow[]> {
     const statsMap = new Map<string, { size: number; modified: Date; permissions: string }>();
@@ -3349,7 +3635,7 @@ export class SSHConnection implements ISSHConnection {
       const stateChange = this.onStateChange((state) => { if (state !== ConnectionState.Connected) stop(); });
       signal?.addEventListener('abort', stop, { once: true });
       if (signal?.aborted || this.state !== ConnectionState.Connected) stop();
-      else void this._loadDetails(uniquePaths, statsMap, () => stopped).then(stop);
+      else void this._loadDetails(results, statsMap, () => stopped).then(stop);
     });
 
     for (const result of results) {
@@ -3361,25 +3647,16 @@ export class SSHConnection implements ISSHConnection {
       }
     }
 
-    results.sort((a, b) => {
-      const pathCompare = a.path.localeCompare(b.path);
-      if (pathCompare !== 0) return pathCompare;
-      if (a.line !== undefined && b.line !== undefined) {
-        return a.line - b.line;
-      }
-      return 0;
-    });
-
-    return results;
+    return sortRows(results);
   }
 
   /** The stat calls of _enrichAndSort(); never rejects. */
   private async _loadDetails(
-    uniquePaths: Set<string>,
+    results: SearchResultRow[],
     statsMap: Map<string, { size: number; modified: Date; permissions: string }>,
     isStopped: () => boolean,
   ): Promise<void> {
-    const pathsToStat = Array.from(uniquePaths).slice(0, 30);
+    const pathsToStat = [...new Set(results.map((r) => r.path))].slice(0, 30);
     const STAT_BATCH_SIZE = 5;
 
     try {

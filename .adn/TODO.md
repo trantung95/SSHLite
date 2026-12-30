@@ -7,7 +7,7 @@
 Docker containers (list, logs, shell), access for AI agents through MCP (Model Context Protocol), a translated interface. Decided against: folder synchronisation in both directions (lost data), dashboards that refresh by themselves, anything installed on the server.
 
 ## Native search tools -- SHIPPED (core) in this change
-- Per-connection auto-detection of ripgrep / fd / parallel-grep / mdfind / plocate (`sshLite.searchNativeTools`, default `auto`). Content search uses `rg --no-ignore --hidden` (grep parity) or `find -print0 | xargs -0 -P grep` on multi-core/busybox; filename search uses `fd` or `find -prune`; macOS uses `mdfind`. Universal `find -prune` + guarded `LC_ALL=C` apply on every server. Three-tier runtime fallback (detection / execution-stderr / degrade-and-remember) guarantees grep/find is always the safety net. Pure builders in `src/connection/searchCommandBuilder.ts`; fixed a latent busybox `grep --include` silent-0-results bug. Unit-tested (`searchCommandBuilder.test.ts` + SSHConnection native-tools tests); docker regression suite in `src/integration/docker-ssh-search-tools.test.ts` (run `npm run test:docker:search-tools`, needs Docker).
+- Per-connection auto-detection of ripgrep / fd / parallel-grep / plocate (`sshLite.searchNativeTools`, default `auto`). Content search uses `rg --no-ignore --hidden` (grep parity) or `find -print0 | xargs -0 -P grep` on multi-core/busybox; filename search uses `fd` or `find -prune`; macOS uses `mdfind`. Universal `find -prune` + guarded `LC_ALL=C` apply on every server. Three-tier runtime fallback (detection / execution-stderr / degrade-and-remember) guarantees grep/find is always the safety net. Pure builders in `src/connection/searchCommandBuilder.ts`; fixed a latent busybox `grep --include` silent-0-results bug. Unit-tested (`searchCommandBuilder.test.ts` + SSHConnection native-tools tests); docker regression suite in `src/integration/docker-ssh-search-tools.test.ts` (run `npm run test:docker:search-tools`, needs Docker).
 
 ### FOLLOW-UP A -- Opt-in indexed filename search UI (plocate/locate) -- SHIPPED
 - Webview toggle (`useIndexBtn`, ⚡) next to find-files in `webview-src/search/`, shown only in filename mode, default OFF per tab, NOT a persisted setting. `useIndex` flows through the `search` postMessage.
@@ -49,3 +49,42 @@ The full OAuth + Drive REST implementation is already in the codebase (`GoogleDr
 - Use `diagLog` (gated by `sshLite.diagnosticLogging`) for high-frequency paths; `infoLog` for state transitions
 - Include timing (duration ms) for every async operation: connect, file read/write, command exec, SFTP ops
 - Log command execution time per command so slow/timeout-prone servers are visible in the output channel
+
+## Roadmap: the best next steps, in order (collected 2026-12-29)
+Proposal, not started. Sources: the known bugs above, the 18 issues of this repository, open issues of vscode-sshfs, vscode-sftp and Remote Edit, and the README files of 709 Marketplace extensions that mention SSH (Secure Shell). A number such as "90 of 709" is how many of those README files mention the word. It shows how common a feature is, not how much users want it. Every gap was checked in the code of this repository. Size: S = small, M = medium, L = large.
+
+### Step 1: finish what is started
+1. Release the search rewrite (the "Unreleased" part of `CHANGELOG.md`, 43 changed files not committed on 2026-12-29). New features touch the same files, so it goes first.
+2. Known bug 5 before all other bugs (S): on FTP (File Transfer Protocol) "Delete with Backup" deletes without a backup. Do not offer a backup where `supportsServerBackup` is false. The bulk delete in `src/extension.ts` (`sshLite.deleteRemote`) promises the same and offers nothing else, so fix both.
+3. Known bugs 1, 2, 3, 4, 6 and 7 (S each).
+
+### Step 2: connect to every server that `ssh` can reach
+1. **Jump hosts** (M, 90 of 709; asked for in Remote Edit issue 36): `ProxyJump` in `~/.ssh/config` is ignored today, so the connection goes straight to an address that cannot be reached. Support several hops, and a field in Add Host. ssh2 can do it with `forwardOut` and the `sock` option.
+   - Solve first: the connection id is `host:port:user`. Two servers with the same private address behind different jump hosts would share one id, and with it saved passwords, host keys and backups. Existing ids must stay as they are.
+2. **`Include` in `~/.ssh/config`** (S): hosts in included files are not listed. The `ssh-config` package does not follow `Include` (checked by running it).
+3. **All `IdentityFile` lines** (S): only the first one is used.
+4. **Read `~/.ssh/known_hosts`** (S to M): host keys are kept only in the extension's own storage, so a server that `ssh` already trusts asks again. Read only, never write.
+5. **`ProxyCommand` and proxies: SOCKS5 and HTTP** (M, 34 of 709 mention SOCKS): after jump hosts. `ProxyCommand` runs a local program, so ask before the first run.
+
+### Step 3: daily file work
+1. **Drop files from the computer on the tree, and upload several files or a folder** (M, 98 of 709 mention dragging): Upload File takes one file, and the tree accepts only its own rows. Download already handles folders.
+2. **Change permissions** (S, 130 of 709): Properties only shows them.
+3. **Follow a log file from its menu** (S to M, 25 of 709): it exists only in the preview of large files.
+4. **Extract and create archives on the server** (S; asked for in Remote Edit issue 30).
+5. **Warn before an upload overwrites a newer file on the server**: check first what the present conflict check covers.
+
+### Step 4: many servers
+1. **Folders or groups for servers** (M, 163 of 709): only grouping by protocol exists. Batch Command, search and monitor could then take a group.
+2. **Reverse port forwarding, `-R`** (M, 47 of 709) and **SOCKS, `-D`** (M).
+3. **Import from PuTTY, WinSCP and FileZilla** (M, 29 of 709): helps people who switch. Never import passwords without asking.
+
+### Step 5: consider, only when users ask
+- **Docker containers** (L, 182 of 709): list, logs, shell, restart. Fits "do it with a click", but it is a new area.
+- **Access for AI agents** through MCP (Model Context Protocol) (L, 77 of 709): off by default, allowed servers only, every change confirmed. A mistake here runs commands on real servers.
+- **Translated interface** (M, 69 of 709).
+
+### Do not build
+- **Folder synchronisation in both directions**: a large source of lost data, against "true data", and other tools do it.
+- **Dashboards that refresh by themselves**: against "no polling by default".
+- **Anything installed on the server.**
+- **X11 forwarding, ZModem, terminal triggers**: few users, much upkeep.

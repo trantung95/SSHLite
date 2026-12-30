@@ -89,7 +89,7 @@ jest.mock('../providers/VirtualDocProviders', () => ({
   RemoteCronDocumentProvider: jest.fn().mockImplementation(() => ({ refresh: jest.fn(), dispose: jest.fn() })),
 }));
 
-import { getConnectedConnections, pickConnection, pickMultiConnection } from './sshToolsCommands';
+import { getConnectedConnections, pickConnection, pickMultiConnection, registerSshToolsCommands } from './sshToolsCommands';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -230,6 +230,19 @@ describe('pickConnection - tree item arguments', () => {
 });
 
 // ─── pickMultiConnection ─────────────────────────────────────────────────────
+
+it('tells which connections were picked for a tool', async () => {
+  const onPicked = jest.fn();
+  registerSshToolsCommands({ log: jest.fn(), logResult: jest.fn(), onPicked } as any);
+  const [a, b] = [connectedConn('a', 'A'), connectedConn('b', 'B')];
+  await pickConnection('pick', a);
+  expect(onPicked.mock.calls).toEqual([[a.id]]);
+  mockGetAllConnections.mockReturnValue([a, b]);
+  (vscode.window.showQuickPick as jest.Mock).mockResolvedValueOnce([{ conn: a }, { conn: b }]);
+  await pickMultiConnection('pick');
+  expect(onPicked.mock.calls).toEqual([[a.id], [a.id], [b.id]]);
+  registerSshToolsCommands({ log: jest.fn(), logResult: jest.fn() } as any);
+});
 
 describe('pickMultiConnection', () => {
   beforeEach(() => jest.clearAllMocks());

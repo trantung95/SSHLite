@@ -25,12 +25,84 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
     // State
     let scopes = [];
     let serverList = [];       // New cross-server search model
-    let globalMaxSearchProcesses = 20; // Updated from state messages
+    let globalMaxSearchProcesses = 2; // Updated from state messages
     // --- Tab state management ---
     // Each tab (kept or Current) owns its own isolated state.
+    let tabCount = 0;
+
+    /** What a search found: its rows by server and file. Every server of the search is there, also without rows. */
+    function noResults(scopeServers) {
+      const found = { servers: new Map(), count: 0, fileCount: 0 };
+      for (const s of scopeServers) serverOf(found, s.id, s.name);
+      return found;
+    }
+
+    function serverOf(tab, connectionId, name) {
+      let server = tab.servers.get(connectionId);
+      if (!server) {
+        server = { kind: 'server', connectionId, name, files: [], byPath: new Map(), tree: null, count: 0 };
+        tab.servers.set(connectionId, server);
+      }
+      return server;
+    }
+
+    function addResults(tab, results) {
+      for (const result of results) {
+        const server = serverOf(tab, result.connectionId, result.connectionName);
+        let file = server.byPath.get(result.path);
+        if (!file) {
+          file = { kind: 'file', connectionId: result.connectionId, path: result.path, count: 0, matches: [], server, folder: null };
+          server.byPath.set(result.path, file);
+          server.files.push(file);
+          tab.fileCount++;
+          if (server.tree) addToTree(server.tree, file);
+        }
+        // Not the whole result: each has its own copy of the path
+        const { line, match, cutStart, cutEnd } = result;
+        if (match !== undefined || line !== undefined) file.matches.push({ line, match, cutStart, cutEnd });
+        file.count++;
+        for (let folder = file.folder; folder; folder = folder.parent) folder.count++;
+        server.count++;
+        tab.count++;
+      }
+    }
+
+    /** The folders and files of one server. It is only built for the tree view, and grows with the search from then on. */
+    function treeOf(server) {
+      if (!server.tree) {
+        server.tree = Object.assign(newFolder('', null), { server });
+        for (const file of server.files) addToTree(server.tree, file);
+      }
+      return server.tree;
+    }
+
+    function newFolder(name, parent) {
+      return { kind: 'folder', name, parent, indent: parent ? parent.indent + 1 : -1, count: 0, folders: new Map(), files: [], sorted: null };
+    }
+
+    function addToTree(root, file) {
+      const parts = file.path.split('/').filter(Boolean);
+      file.name = parts.pop() || file.path;
+      let folder = root;
+      for (const part of parts) {
+        let next = folder.folders.get(part);
+        if (!next) {
+          next = newFolder(part, folder);
+          folder.folders.set(part, next);
+          folder.sorted = null;
+        }
+        folder = next;
+      }
+      file.folder = folder;
+      file.indent = folder.indent + 1;
+      folder.files.push(file);
+      folder.sorted = null;
+      for (let above = folder; above; above = above.parent) above.count += file.count;
+    }
+
     function createTabState(overrides) {
       return Object.assign({
-        id: Date.now().toString(),
+        id: String(++tabCount),
         query: '',
         include: '',
         exclude: '',
@@ -39,46 +111,69 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
         wholeWord: false,
         findFilesMode: false,
         useIndex: false,
-        results: [],
-        scopeServers: [],
+        ...noResults([]),
         hitLimit: false,
         limit: 2000,
         searchId: null,
         searching: false,
+        outcome: null,        // How the search ended: 'done', 'cancelled' or 'error'
+        error: '',
+        completedCount: 0,
+        totalCount: 0,
+        filesRead: undefined, // Only some servers tell
         notices: [],          // What the search did not cover
+        notSearched: [],      // Servers that were not, or not completely, searched
         searched: null,       // Query and options the shown rows were found with
-        timestamp: Date.now(),
-        expandedFiles: new Set(),
-        expandedTreeNodes: new Set(),
-        treeViewFirstExpand: true,
-        searchExpandState: 2,
+        searchExpandState: 2, // 0 = all closed, 1 = all open, 2 = servers and folders open, files closed
+        toggled: new Set(),   // The servers, folders and files that are not as searchExpandState says
         viewMode: 'list',
+        scrollTop: 0,         // Where the list was when another tab was opened
       }, overrides || {});
     }
 
     let resultTabs = [];              // Array of kept tab state objects
     let activeTabId = null;           // null = Current tab
     let currentTab = createTabState(); // The "Current" tab's state (always exists)
-    let tabSearchIdMap = {};          // { searchId: tabId } — routes searchBatch to kept tabs
 
-    // Per-tab state aliases (updated by save/restore on tab switch)
+    // Search options on screen (updated by save/restore on tab switch)
     let caseSensitive = false;
     let useRegex = false;
     let wholeWord = false;
     let findFilesMode = false;
     let useIndex = false;
-    let expandedFiles = new Set();
-    let viewMode = 'list';
-    let expandedTreeNodes = new Set();
-    let treeViewFirstExpand = true;
-    let searchExpandState = 2;
 
     // Global state (shared across all tabs)
     let sortOrder = 'checked';
-    let currentDisplayScopeServers = [];
-    let lastClickedServerIndex = -1;
-    let currentSearchId = 0;
+    let lastToggledServerId = null; // Where a Shift range starts
     let stateReceived = false;
+    let hint = '';                  // Why the last click on Search started nothing
+    let heldUntil = 0;              // The mouse button is down; not trusted for longer than this
+    let pressedAt = { x: 0, y: 0 };
+
+    /** Run now, or when the mouse button is up again: a click is lost when its target is replaced */
+    function whenReleased(run) {
+      if (performance.now() < heldUntil) setTimeout(() => whenReleased(run), 50);
+      else run();
+    }
+
+    /** Replace the content of a part of the page. The same control there keeps the keyboard focus. */
+    function replaceContent(part, html, afterwards = () => undefined, isSame = (el) => true) {
+      const old = document.activeElement;
+      // Only when the page has the focus, or it would be taken away from the editor
+      const hadFocus = old && part.contains(old) && document.hasFocus();
+      part.innerHTML = html;
+      afterwards();
+      if (!hadFocus) return;
+      const name = (el) => el.className.split(' ')[0];
+      const same = ['id', 'data-server-id', 'data-path-idx', 'data-path', 'data-connection', 'data-line', 'data-tab-id'];
+      const again = [...part.querySelectorAll('[tabindex], button, input')]
+        .find((el) => name(el) === name(old) && same.every((a) => el.getAttribute(a) === old.getAttribute(a)) && isSame(el))
+        || [...part.querySelectorAll('.server-row')].find((el) => el.dataset.serverId === old.dataset.serverId);
+      if (!again) return;
+      const { scrollTop } = resultsScroller;
+      again.focus({ preventScroll: true });
+      resultsScroller.scrollTop = scrollTop;
+    }
 
     function getActiveTabState() {
       if (activeTabId) return resultTabs.find(function(t) { return t.id === activeTabId; });
@@ -89,6 +184,15 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
       return resultTabs.concat(currentTab).find(function(t) { return t.searchId === searchId; });
     }
 
+    /** The tab a search message belongs to, undefined when that tab is closed or searches something else now */
+    function tabOf(message) {
+      return message.searchId ? findTabBySearchId(message.searchId) : currentTab;
+    }
+
+    function canSearch() {
+      return serverList.length > 0 ? serverList.some(s => s.checked && !s.disabled) : scopes.length > 0;
+    }
+
     // Search or Cancel button, whichever fits the tab on screen
     function updateSearchButtons() {
       const searching = getActiveTabState().searching;
@@ -97,7 +201,11 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
     }
 
     function renderNotices() {
-      const notices = getActiveTabState().notices;
+      const tab = getActiveTabState();
+      const notices = [...tab.notices];
+      if (tab.count > 0 && tab.outcome === 'cancelled') notices.unshift('Search cancelled. These are the results found until then.');
+      if (tab.count > 0 && tab.outcome === 'error') notices.unshift('Error: ' + tab.error);
+      if (hint && tab.searched) notices.unshift(hint);
       searchNotices.textContent = '';
       for (const notice of notices) {
         const line = document.createElement('div');
@@ -107,22 +215,21 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
       searchNotices.style.display = notices.length > 0 ? 'block' : 'none';
     }
 
+    /** What is typed and set on screen */
+    function inputState() {
+      return {
+        query: searchInput.value, include: includeInput.value, exclude: excludeInput.value,
+        caseSensitive, useRegex, wholeWord, findFilesMode, useIndex,
+      };
+    }
+
+    /** The options as a search uses them: Whole Word and Regular Expression do not apply to file names */
+    function searchOptions() {
+      return { caseSensitive, regex: useRegex && !findFilesMode, wholeWord: wholeWord && !findFilesMode, findFiles: findFilesMode };
+    }
+
     function saveCurrentInputState() {
-      var tab = getActiveTabState();
-      if (!tab) return;
-      tab.query = searchInput.value;
-      tab.include = includeInput.value;
-      tab.exclude = excludeInput.value;
-      tab.caseSensitive = caseSensitive;
-      tab.useRegex = useRegex;
-      tab.wholeWord = wholeWord;
-      tab.findFilesMode = findFilesMode;
-      tab.useIndex = useIndex;
-      tab.viewMode = viewMode;
-      tab.searchExpandState = searchExpandState;
-      tab.expandedFiles = new Set(expandedFiles);
-      tab.expandedTreeNodes = new Set(expandedTreeNodes);
-      tab.treeViewFirstExpand = treeViewFirstExpand;
+      Object.assign(getActiveTabState(), inputState(), { scrollTop: resultsScroller.scrollTop });
     }
 
     function restoreTabState(tab) {
@@ -134,38 +241,33 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
       wholeWord = tab.wholeWord || false;
       findFilesMode = tab.findFilesMode || false;
       useIndex = tab.useIndex || false;
-      viewMode = tab.viewMode || 'list';
-      searchExpandState = tab.searchExpandState != null ? tab.searchExpandState : 2;
-      expandedFiles = new Set(tab.expandedFiles || []);
-      expandedTreeNodes = new Set(tab.expandedTreeNodes || []);
-      treeViewFirstExpand = tab.treeViewFirstExpand != null ? tab.treeViewFirstExpand : true;
-      // Update toggle button UI
-      caseSensitiveBtn.classList.toggle('active', caseSensitive);
-      wholeWordBtn.classList.toggle('active', wholeWord);
-      regexBtn.classList.toggle('active', useRegex);
-      findFilesBtn.classList.toggle('active', findFilesMode);
-      updateUseIndexBtn();
-      searchInput.placeholder = findFilesMode ? 'Find Files by Name' : 'Search';
+      hint = '';
+      updateToggles();
       updateSearchButtons();
       renderNotices();
     }
 
-    // The indexed-search toggle is only meaningful for filename search, so it is
-    // shown only in find-files mode and its active state reflects `useIndex`.
-    function updateUseIndexBtn() {
-      if (!useIndexBtn) return;
+    function updateToggles() {
+      caseSensitiveBtn.classList.toggle('active', caseSensitive);
+      for (const [button, on, title] of [[wholeWordBtn, wholeWord, 'Match Whole Word'], [regexBtn, useRegex, 'Use Regular Expression']]) {
+        button.classList.toggle('active', on && !findFilesMode);
+        button.disabled = findFilesMode;
+        button.title = title + (findFilesMode ? ' (not used when finding files by name)' : '');
+      }
+      findFilesBtn.classList.toggle('active', findFilesMode);
+      findFilesBtn.title = findFilesMode
+        ? 'Search File Content \u2014 search for text inside files'
+        : 'Find Files by Name \u2014 search for filenames instead of file content';
+      searchInput.placeholder = findFilesMode ? 'File name (* and ? are wildcards)' : 'Search';
+      // Indexed search is only meaningful for filename search, so its button is shown only then
       useIndexBtn.style.display = findFilesMode ? 'inline-block' : 'none';
       useIndexBtn.classList.toggle('active', useIndex);
     }
 
-    function cleanupTab(tab) {
-      // LITE: free memory
-      if (tab) {
-        tab.results = [];
-        tab.scopeServers = [];
-        tab.expandedFiles = null;
-        tab.expandedTreeNodes = null;
-      }
+    /** A kept tab goes away: stop its search on the server */
+    function dropTab(tab) {
+      resultTabs = resultTabs.filter(function(t) { return t !== tab; });
+      if (tab.searching && tab.searchId) vscode.postMessage({ type: 'cancelSearch', searchId: tab.searchId });
     }
 
     // Elements
@@ -187,6 +289,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
     const searchNotices = document.getElementById('searchNotices');
     const resultsHeader = document.getElementById('resultsHeader');
     const resultsContainer = document.getElementById('resultsContainer');
+    const resultsScroller = resultsContainer.parentElement; // .results-section
     const patternToggle = document.getElementById('patternToggle');
     const patternChevron = document.getElementById('patternChevron');
     const patternFields = document.getElementById('patternFields');
@@ -195,12 +298,12 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
 
     // Initialize
     function init() {
-      // Search only on Enter key press
-      searchInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          performSearch();
-        }
-      });
+      // Search only on Enter key press, not on the one that ends typing a word in Japanese or Chinese
+      for (const input of [searchInput, includeInput, excludeInput]) {
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.isComposing) performSearch();
+        });
+      }
 
       // Search button click
       searchBtn.addEventListener('click', () => {
@@ -219,46 +322,38 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
         patternChevron.classList.toggle('collapsed', isExpanded);
       });
 
-      // Pattern inputs - trigger search on Enter only
-      includeInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          performSearch();
-        }
-      });
-      excludeInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          performSearch();
+      // What is not a real button but acts like one
+      document.addEventListener('keydown', (e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"], [data-node], .match-item, .tree-match-item')) {
+          e.preventDefault();
+          e.target.click();
         }
       });
 
       // Toggle buttons
       caseSensitiveBtn.addEventListener('click', () => {
         caseSensitive = !caseSensitive;
-        caseSensitiveBtn.classList.toggle('active', caseSensitive);
+        updateToggles();
         performSearch();
       });
 
       wholeWordBtn.addEventListener('click', () => {
         wholeWord = !wholeWord;
-        wholeWordBtn.classList.toggle('active', wholeWord);
+        updateToggles();
         performSearch();
       });
 
       regexBtn.addEventListener('click', () => {
         useRegex = !useRegex;
-        regexBtn.classList.toggle('active', useRegex);
+        updateToggles();
         performSearch();
       });
 
       // Find files mode toggle
       findFilesBtn.addEventListener('click', () => {
         findFilesMode = !findFilesMode;
-        findFilesBtn.classList.toggle('active', findFilesMode);
-        searchInput.placeholder = findFilesMode ? 'Find Files by Name' : 'Search';
-        findFilesBtn.title = findFilesMode
-          ? 'Search File Content \u2014 search for text inside files'
-          : 'Find Files by Name \u2014 search for filenames instead of file content';
-        updateUseIndexBtn();
+        updateToggles();
+        performSearch();
       });
 
       // Indexed (plocate) filename search toggle \u2014 only meaningful in find-files
@@ -266,7 +361,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
       // never become a silent default.
       useIndexBtn.addEventListener('click', () => {
         useIndex = !useIndex;
-        useIndexBtn.classList.toggle('active', useIndex);
+        updateToggles();
       });
 
       // Server list actions
@@ -275,19 +370,65 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
       });
 
       selectAllBtn.addEventListener('click', () => {
-        serverList.forEach(s => {
-          if (!s.disabled) {
-            vscode.postMessage({ type: 'toggleServer', serverId: s.id, checked: true });
-          }
-        });
+        toggleServers(serverList.filter(s => !s.disabled), true);
       });
 
       selectNoneBtn.addEventListener('click', () => {
-        serverList.forEach(s => {
-          if (s.checked) {
-            vscode.postMessage({ type: 'toggleServer', serverId: s.id, checked: false });
-          }
-        });
+        toggleServers(serverList.filter(s => s.checked), false);
+      });
+
+      serverListEl.addEventListener('change', (e) => {
+        if (e.target.classList.contains('server-checkbox')) toggleServer(e.target.dataset.serverId, e.target.checked);
+      });
+
+      serverListEl.addEventListener('keydown', (e) => {
+        const row = e.target.closest('.server-row');
+        if (!row || (e.key !== ' ' && e.key !== 'Enter')) return;
+        e.preventDefault();
+        clickServer(row.dataset.serverId, false);
+      });
+
+      serverListEl.addEventListener('click', (e) => {
+        const has = (name) => e.target.classList.contains(name);
+        const serverId = e.target.dataset.serverId;
+        const row = e.target.closest('.server-row');
+        if (row) {
+          // The checkbox reports its own change
+          if (has('server-checkbox') && !e.shiftKey) return;
+          e.preventDefault();
+          clickServer(row.dataset.serverId, e.shiftKey);
+        } else if (has('path-remove')) {
+          vscode.postMessage({ type: 'removeServerPath', serverId, pathIndex: parseInt(e.target.dataset.pathIdx) });
+        } else if (has('add-path-link')) {
+          openPathField(e.target);
+        } else if (has('processes-value')) {
+          openWorkersField(e.target);
+        } else if (has('processes-reset')) {
+          vscode.postMessage({ type: 'setServerMaxProcesses', serverId, value: null });
+        }
+      });
+
+      resultTabBar.addEventListener('click', onTabClick);
+      resultsHeader.addEventListener('click', onHeaderClick);
+      resultsContainer.addEventListener('click', onResultClick);
+      let lastTop = 0;
+      resultsScroller.addEventListener('scroll', () => {
+        const atEnd = resultsScroller.scrollTop > lastTop && resultsScroller.scrollTop + resultsScroller.clientHeight >= resultsScroller.scrollHeight - 2;
+        drawVisibleParts();
+        if (atEnd) resultsScroller.scrollTop = resultsScroller.scrollHeight; // The rows can be higher than expected
+        lastTop = resultsScroller.scrollTop;
+      });
+      new ResizeObserver(() => (rendered.postponed && resultsScroller.clientHeight > 0 ? renderResults() : drawVisibleParts())).observe(resultsScroller);
+      document.addEventListener('copy', onCopy);
+
+      // The names of the servers stay visible right below the header, which can have several lines
+      new ResizeObserver(() => {
+        resultsScroller.style.setProperty('--results-header-height', Math.floor(resultsHeader.getBoundingClientRect().height) + 'px');
+      }).observe(resultsHeader);
+
+      document.addEventListener('mousedown', (e) => {
+        if (e.button === 0) heldUntil = performance.now() + 1000;
+        pressedAt = { x: e.clientX, y: e.clientY };
       });
 
       // Resizer drag functionality (horizontal - width resize)
@@ -308,11 +449,12 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
       document.addEventListener('mousemove', (e) => {
         if (!isResizing) return;
         const deltaX = e.clientX - startX;
-        const newWidth = Math.max(200, Math.min(window.innerWidth * 0.8, startWidth + deltaX));
+        const newWidth = Math.max(200, Math.min(window.innerWidth * 0.5, startWidth + deltaX));
         controlsSection.style.width = newWidth + 'px';
       });
 
       document.addEventListener('mouseup', () => {
+        heldUntil = 0;
         if (isResizing) {
           isResizing = false;
           resizer.classList.remove('dragging');
@@ -327,37 +469,123 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
 
     // Perform search
     function performSearch() {
-      const query = searchInput.value.trim();
-      // Check if any server is checked (new model) or legacy scopes exist
-      const hasServerScopes = serverList.some(s => s.checked && !s.disabled);
-      if (!query || (!hasServerScopes && scopes.length === 0)) {
-        showNoResults();
+      const query = searchInput.value;
+      if (!canSearch()) {
+        hint = 'Select a server to search';
+        renderNotices();
+        if (!getActiveTabState().searched) renderResults();
         return;
       }
+      if (!query.trim()) return;
 
       vscode.postMessage({
         type: 'search',
         query,
         include: includeInput.value.trim(),
         exclude: excludeInput.value.trim(),
-        caseSensitive,
-        regex: useRegex,
-        wholeWord,
-        findFiles: findFilesMode,
+        ...searchOptions(),
         // Indexed search only applies to filename mode; never leak it to content search.
         useIndex: findFilesMode && useIndex
       });
     }
 
+    function toggleServer(serverId, checked) {
+      lastToggledServerId = serverId;
+      vscode.postMessage({ type: 'toggleServer', serverId, checked });
+    }
+
+    function toggleServers(servers, checked) {
+      if (servers.length > 0) vscode.postMessage({ type: 'toggleServers', serverIds: servers.map(s => s.id), checked });
+    }
+
+    function clickServer(serverId, shiftKey) {
+      const to = serverList.findIndex(s => s.id === serverId);
+      const server = serverList[to];
+      if (!server || server.disabled) return;
+      // The list is sorted again after each tick, so look up where the first server is now
+      const from = shiftKey ? serverList.findIndex(s => s.id === lastToggledServerId) : -1;
+      if (from < 0) {
+        toggleServer(serverId, !server.checked);
+        return;
+      }
+      toggleServers(serverList.slice(Math.min(from, to), Math.max(from, to) + 1).filter(s => !s.disabled), !server.checked);
+      lastToggledServerId = serverId;
+    }
+
+    // '+ Add folder' and Workers: the list is not drawn again while such a field is open
+    let fieldOpen = false;
+    let serversChanged = false;
+
+    /** Enter and leaving the field save, Escape does not */
+    function openField(input, opener, remove, save) {
+      let open = true;
+      const close = (commit, byKey) => {
+        if (!open) return; // Removing the field takes its focus, which calls this again
+        open = false;
+        fieldOpen = false;
+        if (commit) save();
+        remove();
+        if (byKey) opener.focus();
+        if (serversChanged) whenReleased(renderServers);
+      };
+      input.addEventListener('keydown', (e) => {
+        if (e.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return;
+        e.preventDefault();
+        close(e.key === 'Enter', true);
+      });
+      input.addEventListener('blur', () => close(true, false));
+      input.focus();
+      fieldOpen = true;
+    }
+
+    function openPathField(link) {
+      const inputRow = document.createElement('div');
+      inputRow.className = 'path-input-row';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'path-input';
+      input.placeholder = '/path/to/search';
+      inputRow.appendChild(input);
+      link.parentElement.insertBefore(inputRow, link);
+      openField(input, link, () => inputRow.remove(), () => {
+        const path = input.value.trim();
+        if (path) vscode.postMessage({ type: 'addServerPath', serverId: link.dataset.serverId, path });
+      });
+    }
+
+    const WORKERS_TITLE = 'Number of parallel search processes on this server (1 to 10)';
+
+    function openWorkersField(valueEl) {
+      const serverId = valueEl.dataset.serverId;
+      const server = serverList.find(s => s.id === serverId);
+      if (!server) return;
+      const currentVal = server.maxSearchProcesses || globalMaxSearchProcesses;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = '1';
+      input.max = '10';
+      input.title = WORKERS_TITLE;
+      input.value = String(currentVal);
+      input.className = 'processes-input';
+      valueEl.replaceWith(input);
+      openField(input, valueEl, () => input.replaceWith(valueEl), () => {
+        const val = parseInt(input.value, 10);
+        if (val !== currentVal && val >= 1 && val <= 10) vscode.postMessage({ type: 'setServerMaxProcesses', serverId, value: val });
+      });
+      input.select();
+    }
+
     // Render server list (replaces old renderScopes)
     function renderServers() {
+      serversChanged = fieldOpen;
+      if (fieldOpen) return;
       if (serverList.length === 0) {
         serverListEl.innerHTML = '<div class="no-servers">No servers configured.</div>';
         return;
       }
 
       let html = '';
-      serverList.forEach((server, idx) => {
+      serverList.forEach((server) => {
         const statusIcon = server.status === 'connecting' ? '\u{1F504}'
           : server.status === 'failed' ? '\u{274C}'
           : server.connected ? '\u{1F7E2}'
@@ -365,7 +593,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
           : '\u{26AA}';
 
         const statusTitle = server.status === 'connecting' ? 'Connecting to server...'
-          : server.status === 'failed' ? ('Connection failed: ' + escapeHtml(server.error || 'Unknown error'))
+          : server.status === 'failed' ? ('Connection failed: ' + (server.error || 'Unknown error'))
           : server.connected ? 'Include this server in search'
           : server.hasCredential ? 'Include this server \u2014 will auto-connect using saved credentials'
           : 'Save credentials first to search this server';
@@ -377,7 +605,7 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
         const fullTitle = escapeHtml(server.name) + ' (' + escapeHtml(server.username) + ') \u2014 ' + escapeHtml(server.host) + ':' + server.port;
 
         html += '<div class="server-group">';
-        html += '<div class="server-row' + disabledClass + '" tabindex="0" data-server-id="' + escapeHtml(server.id) + '" data-server-idx="' + idx + '" title="' + fullTitle + '">';
+        html += '<div class="server-row' + disabledClass + '" tabindex="0" data-server-id="' + escapeHtml(server.id) + '" title="' + fullTitle + '">';
         html += '<input type="checkbox" class="server-checkbox" data-server-id="' + escapeHtml(server.id) + '"' + checkedAttr + disabledAttr + ' title="' + escapeHtml(statusTitle) + '">';
         html += '<span class="server-name">' + displayName + '</span>';
         html += '<span class="server-status" title="' + escapeHtml(statusTitle) + '">' + statusIcon + '</span>';
@@ -410,11 +638,11 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
 
           // Add folder link (only if server is not disabled)
           if (!server.disabled) {
-            html += '<a class="add-path-link" data-server-id="' + escapeHtml(server.id) + '" title="Add another folder to search on this server">+ Add folder</a>';
+            html += '<a class="add-path-link" data-server-id="' + escapeHtml(server.id) + '" role="button" tabindex="0" title="Add another folder to search on this server">+ Add folder</a>';
           }
         } else if (!server.disabled) {
           html += '<span class="no-paths" title="Server will search from / (root). Click + Add folder to narrow scope.">/ (all files)</span>';
-          html += '<a class="add-path-link" data-server-id="' + escapeHtml(server.id) + '" title="Add another folder to search on this server" style="display:inline-block">+ Add folder</a>';
+          html += '<a class="add-path-link" data-server-id="' + escapeHtml(server.id) + '" role="button" tabindex="0" title="Add another folder to search on this server" style="display:inline-block">+ Add folder</a>';
         } else {
           html += '<span class="no-paths">(no credentials)</span>';
         }
@@ -422,14 +650,14 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
         // Per-server worker count control
         if (!server.disabled) {
           const hasOverride = server.maxSearchProcesses != null;
-          const displayValue = hasOverride ? server.maxSearchProcesses : (globalMaxSearchProcesses || 20);
+          const displayValue = hasOverride ? server.maxSearchProcesses : (globalMaxSearchProcesses || 2);
           const valueClass = hasOverride ? 'processes-value override' : 'processes-value';
-          html += '<div class="server-processes" data-server-id="' + escapeHtml(server.id) + '">';
+          html += '<div class="server-processes">';
           html += '<span class="processes-label">Workers: </span>';
-          html += '<span class="' + valueClass + '">' + displayValue + '</span>';
+          html += '<span class="' + valueClass + '" role="button" tabindex="0" data-server-id="' + escapeHtml(server.id) + '" title="' + WORKERS_TITLE + '">' + displayValue + '</span>';
           if (hasOverride) {
             html += '<span class="processes-default"> (custom)</span>';
-            html += '<button class="processes-reset" title="Reset to default (' + (globalMaxSearchProcesses || 20) + ')">\u00D7</button>';
+            html += '<button class="processes-reset" data-server-id="' + escapeHtml(server.id) + '" title="Reset to default (' + (globalMaxSearchProcesses || 2) + ')">\u00D7</button>';
           } else {
             html += '<span class="processes-default"> (default)</span>';
           }
@@ -440,929 +668,559 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
         html += '</div>';
       });
 
-      serverListEl.innerHTML = html;
-
-      // Wire event handlers
-      // Checkbox toggle
-      serverListEl.querySelectorAll('.server-checkbox').forEach(cb => {
-        cb.addEventListener('change', (e) => {
-          const serverId = e.target.dataset.serverId;
-          const checked = e.target.checked;
-          vscode.postMessage({ type: 'toggleServer', serverId, checked });
-        });
-      });
-
-      // Server row click (toggle checkbox) + shift-click range selection + space key
-      serverListEl.querySelectorAll('.server-row').forEach(row => {
-        row.addEventListener('click', (e) => {
-          // Don't toggle if clicking on checkbox directly or remove button
-          if (e.target.tagName === 'INPUT' || e.target.classList.contains('path-remove')) return;
-
-          const serverId = row.dataset.serverId;
-          const idx = parseInt(row.dataset.serverIdx);
-          const server = serverList.find(s => s.id === serverId);
-          if (!server || server.disabled) return;
-
-          if (e.shiftKey && lastClickedServerIndex >= 0) {
-            // Range selection
-            const from = Math.min(lastClickedServerIndex, idx);
-            const to = Math.max(lastClickedServerIndex, idx);
-            const targetChecked = !server.checked;
-            for (let i = from; i <= to; i++) {
-              const s = serverList[i];
-              if (s && !s.disabled) {
-                vscode.postMessage({ type: 'toggleServer', serverId: s.id, checked: targetChecked });
-              }
-            }
-          } else {
-            // Single toggle
-            vscode.postMessage({ type: 'toggleServer', serverId, checked: !server.checked });
-          }
-          lastClickedServerIndex = idx;
-        });
-
-        // Space key toggle
-        row.addEventListener('keydown', (e) => {
-          if (e.key === ' ' || e.key === 'Enter') {
-            e.preventDefault();
-            const serverId = row.dataset.serverId;
-            const server = serverList.find(s => s.id === serverId);
-            if (server && !server.disabled) {
-              vscode.postMessage({ type: 'toggleServer', serverId, checked: !server.checked });
-            }
-          }
-        });
-      });
-
-      // Path remove buttons
-      serverListEl.querySelectorAll('.path-remove').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const serverId = e.target.dataset.serverId;
-          const pathIdx = parseInt(e.target.dataset.pathIdx);
-          vscode.postMessage({ type: 'removeServerPath', serverId, pathIndex: pathIdx });
-        });
-      });
-
-      // Add folder links
-      serverListEl.querySelectorAll('.add-path-link').forEach(link => {
-        link.addEventListener('click', (e) => {
-          e.preventDefault();
-          const serverId = e.target.dataset.serverId;
-          // Create inline input
-          const container = e.target.parentElement;
-          const inputRow = document.createElement('div');
-          inputRow.className = 'path-input-row';
-          const input = document.createElement('input');
-          input.type = 'text';
-          input.className = 'path-input';
-          input.placeholder = '/path/to/search';
-          inputRow.appendChild(input);
-          container.insertBefore(inputRow, e.target);
-          input.focus();
-
-          const commit = () => {
-            const path = input.value.trim();
-            if (path) {
-              vscode.postMessage({ type: 'addServerPath', serverId, path });
-            }
-            inputRow.remove();
-          };
-
-          input.addEventListener('keydown', (ke) => {
-            if (ke.key === 'Enter') commit();
-            if (ke.key === 'Escape') inputRow.remove();
-          });
-          input.addEventListener('blur', commit);
-        });
-      });
-
-      // Workers: click value to edit
-      serverListEl.querySelectorAll('.processes-value').forEach(el => {
-        el.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const container = el.closest('.server-processes');
-          if (!container) return;
-          const serverId = container.dataset.serverId;
-          const server = serverList.find(s => s.id === serverId);
-          if (!server) return;
-
-          const currentVal = server.maxSearchProcesses || globalMaxSearchProcesses;
-          const input = document.createElement('input');
-          input.type = 'number';
-          input.min = '1';
-          input.max = '50';
-          input.value = String(currentVal);
-          input.className = 'processes-input';
-
-          el.replaceWith(input);
-          input.focus();
-          input.select();
-
-          const commit = () => {
-            const val = parseInt(input.value, 10);
-            if (!isNaN(val) && val >= 1 && val <= 50) {
-              vscode.postMessage({ type: 'setServerMaxProcesses', serverId, value: val });
-            } else {
-              renderServers(); // revert
-            }
-          };
-
-          input.addEventListener('keydown', (ke) => {
-            if (ke.key === 'Enter') { ke.preventDefault(); commit(); }
-            if (ke.key === 'Escape') { ke.preventDefault(); renderServers(); }
-          });
-          input.addEventListener('blur', commit);
-        });
-      });
-
-      // Workers: reset button
-      serverListEl.querySelectorAll('.processes-reset').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const container = btn.closest('.server-processes');
-          if (!container) return;
-          const serverId = container.dataset.serverId;
-          vscode.postMessage({ type: 'setServerMaxProcesses', serverId, value: null });
-        });
-      });
+      replaceContent(serverListEl, html);
     }
 
-    // Debounced progressive render — 100ms debounce for intermediate batches, immediate on done.
+    // Rendering while a search runs.
     //
-    // CHEAP-RENDER FAST PATH:
-    //   After the result-limit is hit the extension keeps sending searchBatch
-    //   messages (one per completing dir listing) with results: [] and a
-    //   bumped completedCount. Each used to trigger a full DOM rebuild of
-    //   every match item. On a wide query like "a" with 10k+ matches on a
-    //   large server, that's ~10 full rebuilds/sec for ~60s — exhausts the
-    //   webview's V8 heap and looks like an "extension crash" to the user.
-    //
-    //   Fix: track the last-rendered result count + scope-server fingerprint
-    //   + view mode + hitLimit. If none of those changed since the last full
-    //   render, skip renderResults and just update the small progress text
-    //   in place via DOM nodes (no innerHTML rewrite of the result list).
-    let renderDebounceTimer = null;
-    let lastRenderedResultCount = -1;
-    let lastRenderedScopeFingerprint = '';
-    let lastRenderedHitLimit = false;
-    let lastRenderedViewMode = '';
+    // Batches arrive much faster than a big list can be drawn. Rows are drawn at most
+    // every 100 ms, and less often when drawing takes long, so that the page stays usable.
+    // Many batches bring no rows (after the limit there can be thousands of them): then
+    // only the text in the header changes.
+    let progressTimer = null;
+    let lastRenderMs = 0;
+    let rendered = {};  // What the results area shows now
+    let nodes = [];     // The servers, folders and files on screen; data-node is the position in here
 
-    // Reset the cheap-render baseline whenever a new search starts, the
-    // active tab switches, or scopes change — otherwise the next render
-    // would skip even though the result set just changed.
-    function resetRenderCache() {
-      lastRenderedResultCount = -1;
-      lastRenderedScopeFingerprint = '';
-      lastRenderedHitLimit = false;
-      lastRenderedViewMode = '';
+    function renderProgress(now) {
+      if (now) {
+        clearTimeout(progressTimer);
+        progressTimer = null;
+        whenReleased(renderChanges);
+      } else if (!progressTimer) {
+        progressTimer = setTimeout(() => whenReleased(renderChanges), Math.max(100, 3 * lastRenderMs));
+      }
     }
 
-    // Update just the header progress text without rebuilding the result list.
-    // Builds child nodes via createElement/textContent — no innerHTML rewrite.
-    function updateProgressHeader(tabResults, completedCount, totalCount, done) {
-      const countEl = resultsHeader.querySelector('.results-count');
-      if (!countEl) return;
-      while (countEl.firstChild) countEl.removeChild(countEl.firstChild);
-      if (tabResults.length === 0 && !done) {
-        countEl.appendChild(document.createTextNode(
-          'Searching... (' + completedCount + '/' + totalCount + ' done)'
-        ));
+    function renderChanges() {
+      progressTimer = null;
+      const tab = getActiveTabState();
+      const sameRows = rendered.tab === tab && rendered.servers === tab.servers && rendered.count === tab.count
+        && rendered.hitLimit === tab.hitLimit;
+      // "Searching..." turns into "No results" where a server has no rows
+      const sameTexts = !rendered.hasEmpty || (rendered.searching === tab.searching && rendered.outcome === tab.outcome);
+      if (sameRows && sameTexts) {
+        diag('search-webview', 'render-skip', {
+          results: tab.count, completedCount: tab.completedCount, totalCount: tab.totalCount,
+        });
+        renderTabBar();
+        renderCount(tab);
         return;
       }
-      const fileCount = new Set(tabResults.map(function (r) {
-        return r.connectionId + ':' + r.path;
-      })).size;
-      countEl.appendChild(document.createTextNode(
-        tabResults.length + ' result' + (tabResults.length !== 1 ? 's' : '') + ' in ' +
-        fileCount + ' file' + (fileCount !== 1 ? 's' : '')
-      ));
-      if (!done) {
-        const sp = document.createElement('span');
-        sp.style.opacity = '0.7';
-        sp.appendChild(document.createTextNode(
-          ' (' + completedCount + '/' + totalCount + ' done...)'
-        ));
-        countEl.appendChild(sp);
-      }
-    }
-
-    function debouncedRenderResults(hitLimit, limit, done, completedCount, totalCount) {
-      if (renderDebounceTimer) {
-        clearTimeout(renderDebounceTimer);
-        renderDebounceTimer = null;
-      }
-      const doRender = () => {
-        const tab = getActiveTabState();
-        const tabResults = tab ? tab.results : [];
-        if (tabResults.length === 0 && !done) {
-          // Still searching, no results yet — show progress indicator.
-          resultsHeader.style.display = 'flex';
-          // Build a minimal header with a single .results-count child so the
-          // cheap path below can find it by selector on the next batch.
-          while (resultsHeader.firstChild) resultsHeader.removeChild(resultsHeader.firstChild);
-          const span = document.createElement('span');
-          span.className = 'results-count';
-          span.appendChild(document.createTextNode(
-            'Searching... (' + completedCount + '/' + totalCount + ' done)'
-          ));
-          resultsHeader.appendChild(span);
-          return;
-        }
-        if (tabResults.length === 0 && done) {
-          showNoResults();
-          return;
-        }
-
-        // Cheap-render fast path: nothing meaningful changed → header only.
-        const scopeFingerprint = (tab.scopeServers || []).map(function (s) { return s.id; }).join(',');
-        const effectiveHitLimit = tab.hitLimit || hitLimit || false;
-        const sameCount = tabResults.length === lastRenderedResultCount;
-        const sameScope = scopeFingerprint === lastRenderedScopeFingerprint;
-        const sameHitLimit = effectiveHitLimit === lastRenderedHitLimit;
-        const sameViewMode = viewMode === lastRenderedViewMode;
-        if (sameCount && sameScope && sameHitLimit && sameViewMode) {
-          diag('search-webview', 'render-skip', {
-            results: tabResults.length, completedCount: completedCount, totalCount: totalCount,
-          });
-          updateProgressHeader(tabResults, completedCount, totalCount, done);
-          return;
-        }
-
-        const scrollTop = resultsContainer.scrollTop;
-        info('search-webview', 'render-full', {
-          results: tabResults.length, completedCount: completedCount, totalCount: totalCount,
-          hitLimit: effectiveHitLimit, viewMode: viewMode,
-        });
-        renderResults(hitLimit, limit);
-        lastRenderedResultCount = tabResults.length;
-        lastRenderedScopeFingerprint = scopeFingerprint;
-        lastRenderedHitLimit = effectiveHitLimit;
-        lastRenderedViewMode = viewMode;
-        if (!done) updateProgressHeader(tabResults, completedCount, totalCount, false);
-        resultsContainer.scrollTop = scrollTop;
-      };
-
-      if (done) {
-        doRender(); // Final batch: render immediately
-      } else {
-        renderDebounceTimer = setTimeout(doRender, 100);
-      }
+      renderResults();
     }
 
     // Render results
-    function renderResults(hitLimit = false, limit = 2000) {
-      // Always update tab bar
+    function renderResults() {
+      const started = performance.now();
+      clearTimeout(progressTimer);
+      progressTimer = null;
       renderTabBar();
 
-      // Determine which data to display from active tab state
       const tab = getActiveTabState();
-      const displayResults = tab.results;
-      const displayScopeServers = tab.scopeServers;
-      const displayHitLimit = tab.hitLimit || hitLimit;
-      const displayLimit = tab.limit || limit;
-      const highlight = highlightRegex(tab.searched);
+      for (const s of tab.notSearched) serverOf(tab, s.connectionId, s.name);
+      const servers = [...tab.servers.values()];
+      for (const server of servers) server.reasons = tab.notSearched.filter((s) => s.connectionId === server.connectionId).map((s) => s.reason);
+      const multiServer = servers.length > 1;
+      const matchCount = tab.count;
+      const { fileCount } = tab;
+      // Without any rows one text is enough, unless it differs per server
+      const showsList = matchCount > 0 || (multiServer && !tab.searching && tab.notSearched.length > 0);
 
-      if (displayResults.length === 0) {
-        if (tab.searching) showSearching(); else showNoResults();
+      const sameList = rendered.tab === tab && rendered.servers === tab.servers && rendered.viewMode === tab.viewMode;
+      if (sameList && rendered.showsList && resultsScroller.clientHeight === 0) {
+        rendered.postponed = true; // Not on screen: the list stays as it is, so that it also keeps its place
         return;
       }
+      const anchor = sameList ? topRow() : null;
+      const focused = nodes[document.activeElement?.dataset?.node];
+      const restore = rendered.tab === tab && rendered.viewMode === tab.viewMode ? selectionAndScroll() : () => undefined;
+      nodes = [];
+      parts = [];
+      drawnParts = [];
+      rendered = {
+        tab, servers: tab.servers, viewMode: tab.viewMode, count: matchCount, hitLimit: tab.hitLimit, searching: tab.searching, outcome: tab.outcome,
+        hasEmpty: servers.some((s) => s.count === 0) || !showsList,
+        // Servers and folders can be closed, not only files
+        hasGroups: multiServer || tab.viewMode === 'tree',
+        showsList,
+        summary: matchCount + ' result' + (matchCount !== 1 ? 's' : '') + ' in ' + fileCount + ' file' + (fileCount !== 1 ? 's' : '')
+          + (multiServer ? ' (' + servers.map((s) => escapeHtml(s.name) + ': ' + s.count).join(', ') + ')' : ''),
+        highlight: highlightRegex(tab.searched), regex: !!(tab.searched && tab.searched.regex),
+      };
+      info('search-webview', 'render-full', {
+        results: matchCount, completedCount: tab.completedCount, totalCount: tab.totalCount, hitLimit: tab.hitLimit, viewMode: tab.viewMode,
+      });
 
-      // Group by file
-      const grouped = {};
-      for (const result of displayResults) {
-        const key = result.connectionId + ':' + result.path;
-        if (!grouped[key]) {
-          grouped[key] = {
-            path: result.path,
-            connectionId: result.connectionId,
-            connectionName: result.connectionName,
-            size: result.size,
-            modified: result.modified,
-            matches: []
-          };
-        }
-        grouped[key].matches.push(result);
+      renderHeader(tab);
+      const { scrollTop } = resultsScroller;
+      if (!showsList) {
+        const reasons = servers.flatMap((s) => s.reasons);
+        replaceContent(resultsContainer, tab.searching
+          ? '<div class="searching">Searching...</div>'
+          : '<div class="no-results">' + escapeHtml(emptyText(tab, reasons) || hint) + '</div>');
+      } else if (resultsScroller.clientHeight === 0) {
+        rendered.postponed = true; // Not on screen, so nothing can be measured
+        replaceContent(resultsContainer, '');
+      } else {
+        measureRows();
+        partScale = 1;
+        const height = servers.reduce((sum, s) => sum + measure(tab, s), 0);
+        partScale = Math.min(1, maxListHeight() / height);
+        replaceContent(resultsContainer, multiServer ? servers.map((s) => nodeHtml(tab, s)).join('') : bodyHtml(tab, servers[0]), () => {
+          resultsScroller.scrollTop = anchor && scrollTop > 0 ? offsetOf(tab, anchor.node) : scrollTop;
+          drawVisibleParts();
+          if (anchor && scrollTop > 0) scrollBackTo(tab, anchor);
+          restore();
+        }, (el) => nodes[el.dataset.node] === focused);
       }
+      resultsContainer.offsetHeight; // Have the layout done here, it is part of the cost
+      lastRenderMs = performance.now() - started;
+    }
 
-      const fileGroups = Object.values(grouped);
-      const fileCount = fileGroups.length;
-      const matchCount = displayResults.length;
+    /** Why there are no rows. For one server of several the texts are shorter. */
+    function emptyText(tab, reasons, oneOfSeveral) {
+      if (reasons.length > 0) return 'Not searched: ' + reasons.join('; ');
+      if (tab.searching) return 'Searching...';
+      if (tab.outcome === 'cancelled') return oneOfSeveral ? 'Cancelled' : 'Search cancelled';
+      if (tab.outcome === 'error') return 'Error: ' + tab.error;
+      if (tab.outcome === 'done') return oneOfSeveral ? 'No results' : 'No results found';
+      return '';
+    }
 
-      // Set display scope servers for child render functions
-      currentDisplayScopeServers = displayScopeServers;
-
-      // Determine multi-server mode from scope servers (not just results)
-      // This ensures server grouping appears even if one server returned zero results
-      const multiServer = displayScopeServers.length > 1;
-
-      // Count results per server for summary display
-      const serverCounts = {};
-      for (const result of displayResults) {
-        const sKey = result.connectionId;
-        if (!serverCounts[sKey]) {
-          serverCounts[sKey] = { name: result.connectionName, count: 0 };
-        }
-        serverCounts[sKey].count++;
+    function renderHeader(tab) {
+      resultsHeader.style.display = rendered.showsList || progressText(tab) ? 'flex' : 'none';
+      if (!rendered.showsList) {
+        replaceContent(resultsHeader, '<span class="results-count"></span>');
+        renderCount(tab);
+        return;
       }
-      const serverNames = multiServer ? displayScopeServers : Object.values(serverCounts);
-
-      // Render header with view toggle buttons
-      resultsHeader.style.display = 'flex';
-      let limitWarning = '';
-      if (displayHitLimit) {
-        limitWarning = ` <span class="limit-warning" title="Click to increase limit">⚠️ Limit ${displayLimit} reached - <a href="#" id="increaseLimitLink">increase limit</a></span>`;
-      }
-      // Show per-server counts when results span multiple servers
-      let serverSummary = '';
-      if (multiServer) {
-        serverSummary = ' (' + displayScopeServers.map(s => {
-          const count = serverCounts[s.id] ? serverCounts[s.id].count : 0;
-          return escapeHtml(s.name) + ': ' + count;
-        }).join(', ') + ')';
-      }
-      const showPinBtn = !activeTabId && displayResults.length > 0;
-      resultsHeader.innerHTML = `
-        <span class="results-count">${matchCount} result${matchCount !== 1 ? 's' : ''} in ${fileCount} file${fileCount !== 1 ? 's' : ''}${serverSummary}</span>
+      const limitWarning = tab.hitLimit
+        ? `<span class="limit-warning" title="Click to increase limit">⚠️ Limit ${tab.limit} reached - <a href="#" id="increaseLimitLink">increase limit</a></span>` : '';
+      const showPinBtn = !activeTabId && tab.count > 0;
+      const expandTitle = getExpandToggleTitle(tab);
+      const viewMode = tab.viewMode;
+      replaceContent(resultsHeader, `
+        <span class="results-count"></span>
         ${limitWarning}
         ${showPinBtn ? '<button id="keepResultsBtn" class="view-toggle-btn" title="Keep Results (Pin)"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:middle"><path d="M10.97 2.29a.75.75 0 0 1 .073.976l-.073.084L9.06 5.26l1.57 1.57 1.73-1.72a.75.75 0 0 1 1.133.976l-.073.084-1.73 1.72.97.97a.75.75 0 0 1-.976 1.133l-.084-.073L9.87 8.19 7.81 10.25l.97.97a.75.75 0 0 1-.976 1.133l-.084-.073-4.5-4.5a.75.75 0 0 1 .976-1.133l.084.073.97.97 2.06-2.06-1.73-1.72a.75.75 0 0 1 .976-1.133l.084.073 1.73 1.72L9.91 2.29a.75.75 0 0 1 1.06 0z"/></svg></button>' : ''}
-        <button id="expandToggleBtn" class="view-toggle-btn" title="${getExpandToggleTitle()}">${getExpandToggleIcon()}</button>
+        ${expandTitle ? `<button id="expandToggleBtn" class="view-toggle-btn" title="${expandTitle}">${EXPAND_ICONS[expandTitle]}</button>` : ''}
         <button id="listViewBtn" class="view-toggle-btn ${viewMode === 'list' ? 'active' : ''}" title="List View">☰</button>
         <button id="treeViewBtn" class="view-toggle-btn ${viewMode === 'tree' ? 'active' : ''}" title="Tree View"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" style="vertical-align: middle;"><path d="M1 2h6v1.5H1zm4 4h6v1.5H5zm0 4h6v1.5H5zM3 3.5h1.5v3H3zm0 4h1.5v3H3z"/></svg></button>
-      `;
+      `);
+      renderCount(tab);
+    }
 
-      // Add view toggle handlers — attached SYNCHRONOUSLY right after innerHTML so
-      // there is no race window where the buttons exist without a click handler.
-      // Previously this was wrapped in setTimeout(() => ..., 0) which left a 1-tick
-      // gap during which clicks were lost — visible during active searches and after
-      // hitting the result limit, where renderResults runs frequently.
-      info('search-webview', 'attach-toggle-handlers', {
-        viewMode, hitLimit: displayHitLimit, fileCount, matchCount,
-      });
-      const listBtn = document.getElementById('listViewBtn');
-      const treeBtn = document.getElementById('treeViewBtn');
-      const expandToggle = document.getElementById('expandToggleBtn');
-      const limitLink = document.getElementById('increaseLimitLink');
-      const keepBtn = document.getElementById('keepResultsBtn');
+    /** How far a running search is, empty when that is not known */
+    function progressText(tab) {
+      if (!tab.searching) return '';
+      const parts = [];
+      if (tab.filesRead !== undefined) parts.push(tab.filesRead + ' file' + (tab.filesRead !== 1 ? 's' : '') + ' read');
+      if (tab.totalCount > (parts.length > 0 ? 1 : 0)) parts.push(tab.completedCount + '/' + tab.totalCount + ' done');
+      return parts.join(', ');
+    }
 
-      if (keepBtn) {
-        keepBtn.addEventListener('click', () => {
-          info('search-webview', 'click-keep', { activeTabId });
-          const activeTab = getActiveTabState();
-          if (!activeTab || activeTab.results.length === 0) return;
-
-          // Save current input state into the tab being kept
-          saveCurrentInputState();
-
-          // Move currentTab to resultTabs (it becomes a kept tab)
-          if (!activeTabId) {
-            resultTabs.push(currentTab);
-            if (resultTabs.length > 10) {
-              const evicted = resultTabs.shift();
-              if (evicted && evicted.searchId) delete tabSearchIdMap[evicted.searchId];
-              if (evicted) cleanupTab(evicted);
-            }
-            // Route future searchBatch for this searchId to the kept tab
-            if (currentTab.searching && currentTab.searchId) {
-              tabSearchIdMap[currentTab.searchId] = currentTab.id;
-              // Notify extension to preserve this search (don't abort on new search)
-              vscode.postMessage({ type: 'keepSearch', searchId: currentTab.searchId });
-            }
-            // Create a fresh Current tab
-            currentTab = createTabState();
-            activeTabId = null;
-          }
-
-          restoreTabState(currentTab);
-          renderTabBar();
-          renderResults();
-        });
+    /** The text at the left of the header */
+    function renderCount(tab) {
+      const countEl = resultsHeader.querySelector('.results-count');
+      if (!countEl) return;
+      const progress = progressText(tab);
+      if (!rendered.showsList) {
+        resultsHeader.style.display = progress ? 'flex' : 'none';
+        countEl.textContent = 'Searching... (' + progress + ')';
+        return;
       }
-      if (expandToggle) {
-        expandToggle.addEventListener('click', () => {
-          // Cycle: 0 → 1 (expand all) → 2 (file level) → 0 (collapse all)
-          const nextState = (searchExpandState + 1) % 3;
-          info('search-webview', 'click-expand-toggle', { from: searchExpandState, to: nextState });
-          applySearchExpandState(nextState, fileGroups);
-          renderResults(displayHitLimit, displayLimit);
-        });
-      }
-      if (listBtn) {
-        listBtn.addEventListener('click', () => {
-          info('search-webview', 'click-list-view', { from: viewMode });
-          viewMode = 'list';
-          renderResults(displayHitLimit, displayLimit);
-        });
-      }
-      if (treeBtn) {
-        treeBtn.addEventListener('click', () => {
-          const wasListMode = viewMode === 'list';
-          info('search-webview', 'click-tree-view', { from: viewMode, firstExpand: treeViewFirstExpand });
-          viewMode = 'tree';
-          // If switching from list to tree for the first time, expand all nodes
-          if (wasListMode && treeViewFirstExpand) {
-            treeViewFirstExpand = false;
-            expandAllTreeNodes(fileGroups);
-          }
-          renderResults(displayHitLimit, displayLimit);
-        });
-      }
-      if (limitLink) {
-        limitLink.addEventListener('click', (e) => {
-          e.preventDefault();
-          info('search-webview', 'click-increase-limit', {});
-          vscode.postMessage({ type: 'increaseLimit' });
-        });
-      }
+      countEl.innerHTML = rendered.summary
+        + (progress ? '<span style="opacity: 0.7"> (' + progress + '...)</span>' : '')
+        + (tab.outcome === 'cancelled' ? ' \u2014 search cancelled' : '');
+    }
 
-      // Render based on view mode
-      if (viewMode === 'tree') {
-        renderTreeView(fileGroups, multiServer, highlight);
+    function onHeaderClick(e) {
+      const button = e.target.closest('#keepResultsBtn, #expandToggleBtn, #listViewBtn, #treeViewBtn, #increaseLimitLink');
+      if (!button) return;
+      const tab = getActiveTabState();
+      info('search-webview', 'click-header', { button: button.id, viewMode: tab.viewMode, searchExpandState: tab.searchExpandState });
+      if (button.id === 'increaseLimitLink') {
+        e.preventDefault();
+        vscode.postMessage({ type: 'increaseLimit' });
+      } else if (button.id === 'keepResultsBtn') {
+        keepResults();
       } else {
-        renderListView(fileGroups, multiServer, highlight);
-      }
-    }
-
-    // Render list view (default)
-    function renderListView(fileGroups, multiServer, highlight) {
-      function renderFileGroup(group) {
-        const fileName = group.path.split('/').pop();
-        const dirPath = group.path.substring(0, group.path.length - fileName.length - 1) || '/';
-        const fileKey = group.connectionId + ':' + group.path;
-        const isExpanded = expandedFiles.has(fileKey);
-
-        return `
-          <div class="file-group" data-file-key="${escapeHtml(fileKey)}">
-            <div class="file-header" data-file-key="${escapeHtml(fileKey)}" data-path="${escapeHtml(group.path)}" data-connection="${escapeHtml(group.connectionId)}">
-              <span class="chevron ${isExpanded ? '' : 'collapsed'}">▼</span>
-              <span class="file-icon">📄</span>
-              <span class="file-name">${escapeHtml(fileName)}</span>
-              <span class="file-path">${escapeHtml(dirPath)}</span>
-              <span class="file-count">${group.matches.length}</span>
-              <button class="reveal-btn" title="Reveal in File Tree" data-path="${escapeHtml(group.path)}" data-connection="${escapeHtml(group.connectionId)}">📍</button>
-            </div>
-            <div class="match-list ${isExpanded ? 'expanded' : ''}" data-file-key="${escapeHtml(fileKey)}">
-              ${group.matches.map(match => `
-                <div class="match-item" data-path="${escapeHtml(match.path)}" data-connection="${escapeHtml(match.connectionId)}" data-line="${match.line || ''}">
-                  <span class="match-line">${match.line || ''}</span>
-                  <span class="match-text">${highlightMatch(match.match || '', highlight)}</span>
-                </div>
-              `).join('')}
-            </div>
-          </div>
-        `;
-      }
-
-      if (multiServer) {
-        // Group file groups by server - pre-populate from currentDisplayScopeServers so all servers appear
-        const serverGroups = {};
-        for (const ss of currentDisplayScopeServers) {
-          serverGroups[ss.id] = { name: ss.name, id: ss.id, files: [] };
-        }
-        for (const group of fileGroups) {
-          if (!serverGroups[group.connectionId]) {
-            serverGroups[group.connectionId] = { name: group.connectionName, id: group.connectionId, files: [] };
-          }
-          serverGroups[group.connectionId].files.push(group);
-        }
-
-        resultsContainer.innerHTML = Object.values(serverGroups).map(server => {
-          const serverKey = 'server:' + server.id;
-          const isServerExpanded = !expandedFiles.has(serverKey + ':collapsed');
-          const totalMatches = server.files.reduce((sum, f) => sum + f.matches.length, 0);
-
-          return `
-            <div class="server-group" data-server-key="${escapeHtml(serverKey)}">
-              <div class="server-header" data-server-key="${escapeHtml(serverKey)}">
-                <span class="chevron ${isServerExpanded ? '' : 'collapsed'}">▼</span>
-                <span class="server-icon">🖥️</span>
-                <span class="server-name">${escapeHtml(server.name)}</span>
-                <span class="server-count">${totalMatches} result${totalMatches !== 1 ? 's' : ''} in ${server.files.length} file${server.files.length !== 1 ? 's' : ''}</span>
-              </div>
-              <div class="server-files ${isServerExpanded ? 'expanded' : ''}" data-server-key="${escapeHtml(serverKey)}">
-                ${server.files.length > 0 ? server.files.map(group => renderFileGroup(group)).join('') : '<div class="no-results" style="padding: 8px 16px;">No results</div>'}
-              </div>
-            </div>
-          `;
-        }).join('');
-      } else {
-        resultsContainer.innerHTML = fileGroups.map(group => renderFileGroup(group)).join('');
-      }
-
-      // Add click handlers for server headers (toggle expand/collapse)
-      resultsContainer.querySelectorAll('.server-header').forEach(header => {
-        header.addEventListener('click', () => {
-          const serverKey = header.dataset.serverKey;
-          const serverGroup = header.closest('.server-group');
-          const serverFiles = serverGroup.querySelector('.server-files');
-          const chevron = header.querySelector('.chevron');
-          const collapseKey = serverKey + ':collapsed';
-
-          if (expandedFiles.has(collapseKey)) {
-            expandedFiles.delete(collapseKey);
-            serverFiles.classList.add('expanded');
-            chevron.classList.remove('collapsed');
-          } else {
-            expandedFiles.add(collapseKey);
-            serverFiles.classList.remove('expanded');
-            chevron.classList.add('collapsed');
-          }
-        });
-      });
-
-      // Add click handlers for file headers (toggle expand/collapse)
-      resultsContainer.querySelectorAll('.file-header').forEach(header => {
-        header.addEventListener('click', (e) => {
-          const fileKey = header.dataset.fileKey;
-          const group = header.closest('.file-group');
-          const matchList = group.querySelector('.match-list');
-          const chevron = header.querySelector('.chevron');
-
-          if (expandedFiles.has(fileKey)) {
-            expandedFiles.delete(fileKey);
-            matchList.classList.remove('expanded');
-            chevron.classList.add('collapsed');
-          } else {
-            expandedFiles.add(fileKey);
-            matchList.classList.add('expanded');
-            chevron.classList.remove('collapsed');
-          }
-        });
-      });
-
-      // Add click handlers for reveal buttons
-      resultsContainer.querySelectorAll('.reveal-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const path = btn.dataset.path;
-          const connectionId = btn.dataset.connection;
-          vscode.postMessage({
-            type: 'revealInTree',
-            result: { path, connectionId }
-          });
-        });
-      });
-
-      addMatchClickHandlers();
-    }
-
-    // Build tree structure from file groups
-    function buildTree(fileGroups) {
-      const tree = Object.create(null); // Folders may be named like a property of Object
-
-      for (const group of fileGroups) {
-        const parts = group.path.split('/').filter(Boolean);
-        let current = tree;
-
-        // Build directory structure
-        for (let i = 0; i < parts.length - 1; i++) {
-          const part = parts[i];
-          if (!current[part]) {
-            current[part] = { _isDir: true, _children: Object.create(null), _matches: [], _connectionId: group.connectionId };
-          }
-          current = current[part]._children;
-        }
-
-        // Add file
-        const fileName = parts[parts.length - 1] || group.path;
-        current[fileName] = {
-          _isDir: false,
-          _path: group.path,
-          _connectionId: group.connectionId,
-          _matches: group.matches
-        };
-      }
-
-      return tree;
-    }
-
-    // Count matches in a tree node recursively
-    function countTreeMatches(node) {
-      if (!node._isDir) {
-        return node._matches ? node._matches.length : 0;
-      }
-      let count = 0;
-      for (const key of Object.keys(node._children)) {
-        count += countTreeMatches(node._children[key]);
-      }
-      return count;
-    }
-
-    // Expand all tree nodes to FILE level (used when first switching to tree view)
-    // Only expands directories, not files - so matches inside files stay collapsed
-    function expandAllTreeNodes(fileGroups) {
-      const tree = buildTree(fileGroups);
-
-      function collectDirectoryKeys(name, node, parentPath) {
-        const nodePath = parentPath ? parentPath + '/' + name : name;
-        const nodeKey = (node._connectionId || '') + ':' + nodePath;
-
-        // Only expand directories, not files
-        // Files stay collapsed so their matches don't show
-        if (node._isDir) {
-          expandedTreeNodes.add(nodeKey);
-          for (const childName of Object.keys(node._children)) {
-            collectDirectoryKeys(childName, node._children[childName], nodePath);
-          }
-        }
-        // Don't add file nodes - they stay collapsed
-      }
-
-      // Collect directory node keys from root level
-      for (const name of Object.keys(tree)) {
-        collectDirectoryKeys(name, tree[name], '');
-      }
-    }
-
-    // Collect tree node keys for expand state (dirs only, or dirs + files)
-    function collectTreeKeys(fileGroups, includeFiles) {
-      const tree = buildTree(fileGroups);
-      function collect(name, node, parentPath) {
-        const nodePath = parentPath ? parentPath + '/' + name : name;
-        const nodeKey = (node._connectionId || '') + ':' + nodePath;
-        if (node._isDir) {
-          expandedTreeNodes.add(nodeKey);
-          for (const childName of Object.keys(node._children)) {
-            collect(childName, node._children[childName], nodePath);
-          }
-        } else if (includeFiles) {
-          expandedTreeNodes.add(nodeKey);
-        }
-      }
-      for (const name of Object.keys(tree)) {
-        collect(name, tree[name], '');
-      }
-    }
-
-    // Apply search expand state: 0=collapsed, 1=all expanded, 2=file level
-    function applySearchExpandState(state, fileGroups) {
-      searchExpandState = state;
-      expandedTreeNodes.clear();
-      expandedFiles.clear();
-
-      if (viewMode === 'tree') {
-        if (state === 0) {
-          // Collapse all: servers collapsed + tree collapsed
-          for (const server of currentDisplayScopeServers) {
-            expandedFiles.add('server:' + server.id + ':collapsed');
-          }
-        } else if (state === 1) {
-          // Expand all: servers expanded + dirs + files
-          collectTreeKeys(fileGroups, true);
+        if (button.id === 'expandToggleBtn') {
+          tab.searchExpandState = nextExpandState(tab);
+          tab.toggled.clear();
         } else {
-          // File level: servers expanded + dirs only
-          collectTreeKeys(fileGroups, false);
+          tab.viewMode = button.id === 'treeViewBtn' ? 'tree' : 'list';
         }
-      } else {
-        // List view
-        if (state === 0) {
-          // Collapse all: servers collapsed + files collapsed
-          for (const server of currentDisplayScopeServers) {
-            expandedFiles.add('server:' + server.id + ':collapsed');
-          }
-        } else if (state === 1) {
-          // Expand all: servers expanded + file match lists expanded
-          for (const group of fileGroups) {
-            expandedFiles.add(group.connectionId + ':' + group.path);
-          }
-        }
-        // State 2: files clear = servers expanded, file match lists collapsed
+        renderResults();
       }
     }
 
-    // Get expand toggle button icon based on current state
-    function getExpandToggleIcon() {
-      if (searchExpandState === 0) return '⊞';  // expand all
-      if (searchExpandState === 1) return '≡';   // to file level
-      return '⊟';                                // collapse all
+    /** Pin: the Current tab becomes a kept tab and stays on screen. A new Current tab takes over what is set. */
+    function keepResults() {
+      const kept = currentTab;
+      resultTabs.push(kept);
+      if (resultTabs.length > 10) dropTab(resultTabs[0]);
+      // Notify extension to preserve this search (don't abort on new search)
+      if (kept.searching && kept.searchId) vscode.postMessage({ type: 'keepSearch', searchId: kept.searchId });
+      currentTab = createTabState({ ...inputState(), viewMode: kept.viewMode });
+      activeTabId = kept.id;
+      renderTabBar();
+      renderHeader(kept);
     }
 
-    // Get expand toggle button tooltip based on current state
-    function getExpandToggleTitle() {
-      if (searchExpandState === 0) return 'Expand All';
-      if (searchExpandState === 1) return 'Collapse to File Level';
-      return 'Collapse All';
+    /** What the button that opens and closes everything does next. It skips steps that change nothing. */
+    function nextExpandState(tab) {
+      if (rendered.hasGroups && opensFiles(tab)) return tab.searchExpandState === 0 ? 2 : 0;
+      if (rendered.hasGroups) return (tab.searchExpandState + 1) % 3;
+      return tab.searchExpandState === 1 ? 2 : 1;
     }
 
-    // Render tree view
-    function renderTreeView(fileGroups, multiServer, highlight) {
-      function renderNode(name, node, indent, parentPath) {
-        const nodePath = parentPath ? parentPath + '/' + name : name;
-        const nodeKey = (node._connectionId || '') + ':' + nodePath;
-        const isExpanded = expandedTreeNodes.has(nodeKey);
+    const EXPAND_ICONS = { 'Expand All': '⊞', 'Collapse to File Level': '≡', 'Collapse All': '⊟' };
 
-        if (node._isDir) {
-          const matchCount = countTreeMatches(node);
-          const childrenHtml = Object.keys(node._children)
-            .sort((a, b) => {
-              // Directories first, then files
-              const aIsDir = node._children[a]._isDir;
-              const bIsDir = node._children[b]._isDir;
-              if (aIsDir && !bIsDir) return -1;
-              if (!aIsDir && bIsDir) return 1;
-              return a.localeCompare(b);
-            })
-            .map(childName => renderNode(childName, node._children[childName], indent + 1, nodePath))
-            .join('');
+    function getExpandToggleTitle(tab) {
+      if (!rendered.hasGroups && opensFiles(tab)) return ''; // Nothing to open
+      const next = nextExpandState(tab);
+      if (next === 1 || (next === 2 && opensFiles(tab))) return 'Expand All';
+      return next === 2 && rendered.hasGroups ? 'Collapse to File Level' : 'Collapse All';
+    }
 
-          return `
-            <div class="tree-node tree-folder" data-node-key="${escapeHtml(nodeKey)}">
-              <div class="tree-folder-header" style="--indent: ${indent};" data-node-key="${escapeHtml(nodeKey)}">
-                <span class="chevron ${isExpanded ? '' : 'collapsed'}">▼</span>
-                <span class="tree-folder-icon">${isExpanded ? '📂' : '📁'}</span>
-                <span class="tree-folder-name">${escapeHtml(name)}</span>
-                <span class="tree-folder-count">(${matchCount})</span>
-              </div>
-              <div class="tree-folder-children ${isExpanded ? 'expanded' : ''}" data-node-key="${escapeHtml(nodeKey)}">
-                ${childrenHtml}
-              </div>
-            </div>
-          `;
-        } else {
-          // File node
-          const matchCount = node._matches ? node._matches.length : 0;
-          const matchesHtml = node._matches ? node._matches.map(match => `
-            <div class="tree-match-item" data-path="${escapeHtml(match.path)}" data-connection="${escapeHtml(match.connectionId)}" data-line="${match.line || ''}">
-              <span class="match-line">${match.line || ''}</span>
-              <span class="match-text">${highlightMatch(match.match || '', highlight)}</span>
-            </div>
-          `).join('') : '';
+    /** Files found by name have no rows; a click opens the file */
+    function opensFiles(tab) {
+      return !!tab.searched && tab.searched.findFiles;
+    }
 
-          return `
-            <div class="tree-node" data-node-key="${escapeHtml(nodeKey)}">
-              <div class="tree-file" style="--indent: ${indent};" data-node-key="${escapeHtml(nodeKey)}" data-path="${escapeHtml(node._path)}" data-connection="${escapeHtml(node._connectionId)}">
-                <span class="chevron ${isExpanded ? '' : 'collapsed'}">▼</span>
-                <span class="tree-file-icon">📄</span>
-                <span class="tree-file-name">${escapeHtml(name)}</span>
-                <span class="tree-file-count">${matchCount}</span>
-                <button class="reveal-btn" title="Reveal in File Tree" data-path="${escapeHtml(node._path)}" data-connection="${escapeHtml(node._connectionId)}">📍</button>
-              </div>
-              <div class="tree-matches ${isExpanded ? 'expanded' : ''}" style="--indent: ${indent};" data-node-key="${escapeHtml(nodeKey)}">
-                ${matchesHtml}
-              </div>
-            </div>
-          `;
+    function isOpen(tab, node) {
+      const byDefault = node.kind === 'file' ? tab.searchExpandState === 1 : tab.searchExpandState !== 0;
+      return byDefault !== tab.toggled.has(node);
+    }
+
+    // Only the rows near the visible ones are in the page.
+    //
+    // A list longer than one part (PART_HEIGHT) is cut into parts. Each is an element as high as its rows
+    // will be, and gets them when it comes near the visible area. A file or folder in a part can
+    // be longer than that itself: then what is in it is cut into parts again.
+    const PART_HEIGHT = 2000;
+    const DRAW_AHEAD = 1000;
+    const KEEP_WITHIN = 20000;
+    // Browsers end an element at 33 million pixels of the screen. The parts of a longer list are less high until drawn.
+    const maxListHeight = () => 30e6 / (window.devicePixelRatio || 1);
+    let parts = [];       // { draw, items } of every part; data-part is the position in here
+    let drawnParts = [];  // The elements that have their rows now
+    let partScale = 1;
+    let rowHeights = {};
+
+    function partsHtml(items, height, draw) {
+      const from = [0];
+      const heights = [0];
+      for (let i = 0; i < items.length; i++) {
+        if (heights[heights.length - 1] >= PART_HEIGHT) {
+          from.push(i);
+          heights.push(0);
+        }
+        heights[heights.length - 1] += height(items[i]);
+      }
+      if (from.length === 1) return draw(items);
+      return from.map((start, i) => `<div class="part waiting" data-part="${parts.push({ items, start, end: from[i + 1], draw }) - 1}" `
+        + `style="height: ${heights[i] * partScale}px;"></div>`).join('');
+    }
+
+    /** Give the parts near the visible area their rows, and take them from parts far away */
+    function drawVisibleParts() {
+      if (resultsScroller.clientHeight === 0) return; // Not on screen: every part would look near
+      for (;;) {
+        // In the order on screen, and never one inside another, so the visible ones can be searched for
+        const waiting = resultsContainer.querySelectorAll('.part.waiting');
+        const view = resultsScroller.getBoundingClientRect();
+        let low = 0;
+        for (let high = waiting.length; low < high;) {
+          const middle = (low + high) >> 1;
+          if (waiting[middle].getBoundingClientRect().bottom < view.top - DRAW_AHEAD) low = middle + 1;
+          else high = middle;
+        }
+        const near = [];
+        for (; low < waiting.length && waiting[low].getBoundingClientRect().top <= view.bottom + DRAW_AHEAD; low++) near.push(waiting[low]);
+        if (near.length === 0) break;
+        for (const el of near) {
+          const { items, start, end, draw } = parts[el.dataset.part];
+          el.innerHTML = draw(items.slice(start, end));
+          el.style.height = '';
+          el.classList.remove('waiting');
+          drawnParts.push(el);
         }
       }
+      if (drawnParts.length > 40) dropFarParts();
+    }
 
-      // Render a tree structure into HTML
-      function renderTree(tree) {
-        return Object.keys(tree)
-          .sort((a, b) => {
-            const aIsDir = tree[a]._isDir;
-            const bIsDir = tree[b]._isDir;
-            if (aIsDir && !bIsDir) return -1;
-            if (!aIsDir && bIsDir) return 1;
-            return a.localeCompare(b);
-          })
-          .map(name => renderNode(name, tree[name], 0, ''))
-          .join('');
-      }
+    function dropFarParts() {
+      const view = resultsScroller.getBoundingClientRect();
+      const selection = document.getSelection();
+      drawnParts = drawnParts.filter((el) => {
+        if (!resultsContainer.contains(el)) return false;
+        const { top, bottom, height } = el.getBoundingClientRect();
+        if (bottom > view.top - KEEP_WITHIN && top < view.bottom + KEEP_WITHIN) return true;
+        if (el.contains(document.activeElement) || (!selection.isCollapsed && selection.containsNode(el, true))) return true;
+        el.style.height = height * partScale + 'px';
+        el.innerHTML = '';
+        el.classList.add('waiting');
+        return false;
+      });
+    }
 
-      if (multiServer) {
-        // Group file groups by server - pre-populate from currentDisplayScopeServers so all servers appear
-        const serverGroups = {};
-        for (const ss of currentDisplayScopeServers) {
-          serverGroups[ss.id] = { name: ss.name, id: ss.id, files: [] };
-        }
-        for (const group of fileGroups) {
-          if (!serverGroups[group.connectionId]) {
-            serverGroups[group.connectionId] = { name: group.connectionName, id: group.connectionId, files: [] };
-          }
-          serverGroups[group.connectionId].files.push(group);
-        }
-
-        resultsContainer.innerHTML = Object.values(serverGroups).map(server => {
-          const serverKey = 'server:' + server.id;
-          const isServerExpanded = !expandedFiles.has(serverKey + ':collapsed');
-          const totalMatches = server.files.reduce((sum, f) => sum + f.matches.length, 0);
-          const serverTree = buildTree(server.files);
-
-          return `
-            <div class="server-group" data-server-key="${escapeHtml(serverKey)}">
-              <div class="server-header" data-server-key="${escapeHtml(serverKey)}">
-                <span class="chevron ${isServerExpanded ? '' : 'collapsed'}">▼</span>
-                <span class="server-icon">🖥️</span>
-                <span class="server-name">${escapeHtml(server.name)}</span>
-                <span class="server-count">${totalMatches} result${totalMatches !== 1 ? 's' : ''} in ${server.files.length} file${server.files.length !== 1 ? 's' : ''}</span>
-              </div>
-              <div class="server-files ${isServerExpanded ? 'expanded' : ''}" data-server-key="${escapeHtml(serverKey)}">
-                ${server.files.length > 0 ? renderTree(serverTree) : '<div class="no-results" style="padding: 8px 16px;">No results</div>'}
-              </div>
-            </div>
-          `;
-        }).join('');
-      } else {
-        const tree = buildTree(fileGroups);
-        resultsContainer.innerHTML = renderTree(tree);
-      }
-
-      // Add server header click handlers
-      resultsContainer.querySelectorAll('.server-header').forEach(header => {
-        header.addEventListener('click', () => {
-          const serverKey = header.dataset.serverKey;
-          const serverGroup = header.closest('.server-group');
-          const serverFiles = serverGroup.querySelector('.server-files');
-          const chevron = header.querySelector('.chevron');
-          const collapseKey = serverKey + ':collapsed';
-
-          if (expandedFiles.has(collapseKey)) {
-            expandedFiles.delete(collapseKey);
-            serverFiles.classList.add('expanded');
-            chevron.classList.remove('collapsed');
+    /** Rows that are selected but not in the page now are copied too */
+    function onCopy(e) {
+      const selection = document.getSelection();
+      if (e.target.matches?.('input') || selection.isCollapsed || getActiveTabState().viewMode === 'tree') return;
+      const range = selection.getRangeAt(0);
+      if (![...resultsContainer.querySelectorAll('.part.waiting')].some((el) => range.intersectsNode(el))) return;
+      const lines = [];
+      const addLines = (root) => {
+        for (const el of root.querySelectorAll('.part.waiting, .server-header, .file-header, .match-item')) {
+          if (el.classList.contains('waiting')) {
+            const { items, start, end, draw } = parts[el.dataset.part];
+            const drawn = document.createElement('div');
+            drawn.innerHTML = draw(items.slice(start, end));
+            addLines(drawn);
+          } else if (el.classList.contains('match-item')) {
+            lines.push(`  ${el.dataset.line}: ${el.querySelector('.match-text')?.textContent ?? ''}`);
           } else {
-            expandedFiles.add(collapseKey);
-            serverFiles.classList.remove('expanded');
-            chevron.classList.add('collapsed');
+            lines.push(el.dataset.path || nodes[el.dataset.node].name);
           }
-        });
-      });
-
-      // Add tree click handlers
-      resultsContainer.querySelectorAll('.tree-folder-header').forEach(header => {
-        header.addEventListener('click', (e) => {
-          const nodeKey = header.dataset.nodeKey;
-          const folder = header.closest('.tree-folder');
-          const children = folder.querySelector('.tree-folder-children');
-          const chevron = header.querySelector('.chevron');
-          const icon = header.querySelector('.tree-folder-icon');
-
-          if (expandedTreeNodes.has(nodeKey)) {
-            expandedTreeNodes.delete(nodeKey);
-            children.classList.remove('expanded');
-            chevron.classList.add('collapsed');
-            icon.textContent = '📁';
-          } else {
-            expandedTreeNodes.add(nodeKey);
-            children.classList.add('expanded');
-            chevron.classList.remove('collapsed');
-            icon.textContent = '📂';
-          }
-        });
-      });
-
-      resultsContainer.querySelectorAll('.tree-file').forEach(file => {
-        file.addEventListener('click', (e) => {
-          const nodeKey = file.dataset.nodeKey;
-          const node = file.closest('.tree-node');
-          const matches = node.querySelector('.tree-matches');
-          const chevron = file.querySelector('.chevron');
-
-          if (expandedTreeNodes.has(nodeKey)) {
-            expandedTreeNodes.delete(nodeKey);
-            matches.classList.remove('expanded');
-            chevron.classList.add('collapsed');
-          } else {
-            expandedTreeNodes.add(nodeKey);
-            matches.classList.add('expanded');
-            chevron.classList.remove('collapsed');
-          }
-        });
-      });
-
-      addMatchClickHandlers();
+        }
+      };
+      addLines(range.cloneContents());
+      e.clipboardData.setData('text/plain', lines.join('\n'));
+      e.preventDefault();
     }
 
-    // Add click handlers for match items (shared by both views)
-    function addMatchClickHandlers() {
-      const items = resultsContainer.querySelectorAll('.match-item, .tree-match-item');
-      const reveals = resultsContainer.querySelectorAll('.reveal-btn');
-      info('search-webview', 'attach-result-handlers', {
-        matchCount: items.length, revealCount: reveals.length, viewMode,
-      });
-      items.forEach(item => {
-        item.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const path = item.dataset.path;
-          const connectionId = item.dataset.connection;
-          const line = item.dataset.line ? parseInt(item.dataset.line) : undefined;
-          info('search-webview', 'click-match', { path, connectionId, line });
-
-          vscode.postMessage({
-            type: 'openResult',
-            result: { path, connectionId },
-            line,
-            query: (getActiveTabState().searched || {}).query
-          });
-        });
-      });
-
-      // Add click handlers for reveal buttons (shared by both views)
-      reveals.forEach(btn => {
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          const path = btn.dataset.path;
-          const connectionId = btn.dataset.connection;
-          info('search-webview', 'click-reveal', { path, connectionId });
-          vscode.postMessage({
-            type: 'revealInTree',
-            result: { path, connectionId }
-          });
-        });
-      });
+    /** How high the rows are with the fonts in use */
+    function measureRows() {
+      const file = { kind: 'file', path: '/x', name: 'x', connectionId: '', count: 1, matches: [], indent: 0 };
+      const folder = { ...newFolder('x', null), indent: 0 };
+      const tab = { ...getActiveTabState(), searchExpandState: 0, toggled: new Set() };
+      const name = tab.viewMode === 'tree' ? 'tree-match-item' : 'match-item';
+      const samples = document.createElement('div');
+      samples.innerHTML = nodeHtml(tab, file) + nodeHtml(tab, folder) + nodeHtml(tab, { ...serverOf({ servers: new Map() }, '', 'x') })
+        + `<div class="${name}"><span class="match-line">1</span><span class="match-text">x</span></div>`;
+      resultsContainer.appendChild(samples);
+      const [fileRow, folderRow, serverRow, matchRow] = [...samples.childNodes].map((el) => el.getBoundingClientRect().height);
+      rowHeights = { file: fileRow, folder: folderRow, server: serverRow, match: matchRow };
+      samples.remove();
     }
 
-    // Show no results
+    /** About how high a server, folder or file is, with everything that is open in it */
+    function measure(tab, node) {
+      if (node.kind === 'file') return node.height = rowHeights.file + (isOpen(tab, node) ? node.matches.length * rowHeights.match : 0);
+      let height = rowHeights[node.kind];
+      if (isOpen(tab, node) || (node.kind === 'server' && tab.servers.size === 1)) {
+        const { folders, files } = node.kind === 'server' && tab.viewMode === 'tree' ? treeOf(node) : node;
+        for (const folder of folders ? folders.values() : []) height += measure(tab, folder);
+        if (tab.searchExpandState !== 1 && tab.toggled.size === 0) height += files.length * rowHeights.file;
+        else for (const file of files) height += measure(tab, file);
+      }
+      return node.height = height;
+    }
+
+    /** The same for what was measured before. A folder can be newer than the last drawing. */
+    function heightOf(tab, node) {
+      return node.kind === 'file' ? measure(tab, node) : node.height ?? measure(tab, node);
+    }
+
+    /** The files and folders in a server or folder, in the order on screen */
+    function childrenOf(tab, node) {
+      if (node.kind === 'server') return tab.viewMode === 'tree' ? childrenOf(tab, treeOf(node)) : node.files;
+      return node.sorted ??= [...[...node.folders.values()].sort(compareNames), ...node.files.sort(compareNames)];
+    }
+
+    /** Before the rows are drawn again: what is selected, and how far open files are scrolled sideways. Returns what restores it. */
+    function selectionAndScroll() {
+      const before = nodes;
+      const scrolled = [...resultsContainer.querySelectorAll('.match-list, .tree-matches')].filter((el) => el.scrollLeft > 0)
+        .map((el) => ({ node: before[el.previousElementSibling.dataset.node], left: el.scrollLeft }));
+      const selection = document.getSelection();
+      const from = !selection.isCollapsed && placeOf(selection.anchorNode, selection.anchorOffset);
+      const to = from && placeOf(selection.focusNode, selection.focusOffset);
+      const rowOf = (node) => (nodes[node.index] === node ? resultsContainer.querySelector(`[data-node="${node.index}"]`) : null);
+      return () => {
+        for (const { node, left } of scrolled) {
+          const row = rowOf(node);
+          if (row) row.nextElementSibling.scrollLeft = left;
+        }
+        const start = to && findPlace(from);
+        const end = to && findPlace(to);
+        if (start && end) selection.setBaseAndExtent(...start, ...end);
+      };
+    }
+
+    /** A place in a row, as the number of characters before it */
+    function placeOf(node, offset) {
+      const row = (node.closest ? node : node.parentElement).closest('.match-item, [data-node]');
+      if (!row || !resultsContainer.contains(row)) return null;
+      const range = document.createRange();
+      range.setStart(row, 0);
+      range.setEnd(node, offset);
+      const { path, connection, line } = row.dataset;
+      return { node: nodes[row.dataset.node], path, connection, line, length: range.toString().length };
+    }
+
+    function findPlace({ node, path, connection, line, length }) {
+      const row = [...resultsContainer.querySelectorAll(node ? '[data-node]' : '.match-item')].find((el) => (node ? nodes[el.dataset.node] === node
+        : el.dataset.path === path && el.dataset.connection === connection && el.dataset.line === line));
+      if (!row) return null;
+      const texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      while (texts.nextNode()) {
+        if (length <= texts.currentNode.length) return [texts.currentNode, length];
+        length -= texts.currentNode.length;
+      }
+      return null;
+    }
+
+    /** The file or folder at the top of the visible area, and where it is */
+    function topRow() {
+      const top = resultsHeader.getBoundingClientRect().bottom;
+      const rows = [...resultsContainer.querySelectorAll('.file-header, .tree-file, .tree-folder-header')];
+      const row = rows.filter((el) => el.getBoundingClientRect().top <= top).pop() || rows[0];
+      return row && { node: nodes[row.dataset.node], top: row.getBoundingClientRect().top };
+    }
+
+    /** New rows came above the visible ones: show the same row at the same place again */
+    function scrollBackTo(tab, { node, top }) {
+      const rowOf = () => (nodes[node.index] === node ? resultsContainer.querySelector(`[data-node="${node.index}"]`) : null);
+      if (!rowOf()) {
+        resultsScroller.scrollTop = offsetOf(tab, node);
+        drawVisibleParts();
+      }
+      const row = rowOf();
+      if (!row) return;
+      resultsScroller.scrollTop += row.getBoundingClientRect().top - top;
+      drawVisibleParts();
+    }
+
+    /** About where a node is in the list */
+    function offsetOf(tab, node) {
+      const parentOf = (n) => {
+        if (n.kind === 'server') return null;
+        const parent = n.kind === 'folder' ? n.parent : tab.viewMode === 'tree' ? n.folder : n.server;
+        return parent.server || parent; // The top folder of a server is not a row
+      };
+      let offset = 0;
+      for (let n = node; n; n = parentOf(n)) {
+        const parent = parentOf(n);
+        const isRow = parent && !(parent.kind === 'server' && tab.servers.size === 1);
+        if (isRow && !isOpen(tab, parent)) {
+          offset = 0; // It is not on screen, but what it is in
+          continue;
+        }
+        const siblings = parent ? childrenOf(tab, parent) : n.kind === 'server' ? [...tab.servers.values()] : [];
+        for (const sibling of siblings.slice(0, siblings.indexOf(n))) offset += heightOf(tab, sibling) * partScale;
+        if (isRow) offset += rowHeights[parent.kind];
+      }
+      return offset;
+    }
+
+    /** A server, folder or file, with what is in it when it is open */
+    function nodeHtml(tab, node) {
+      const open = isOpen(tab, node);
+      if (nodes[node.index] !== node) node.index = nodes.push(node) - 1;
+      const id = ` tabindex="0" data-node="${node.index}"`;
+      const chevron = `<span class="chevron${open ? '' : ' collapsed'}">▼</span>`;
+      const expanded = open ? ' expanded' : '';
+      const body = open ? bodyHtml(tab, node) : '';
+
+      if (node.kind === 'server') {
+        return `<div class="server-group"><div class="server-header"${id}>${chevron}<span class="server-icon">🖥️</span>`
+          + `<span class="server-name">${escapeHtml(node.name)}</span>`
+          + `<span class="server-count">${node.count} result${node.count !== 1 ? 's' : ''} in ${node.files.length} file${node.files.length !== 1 ? 's' : ''}</span>`
+          + `</div><div class="server-files${expanded}">${body}</div></div>`;
+      }
+
+      const indent = `style="--indent: ${node.indent};"`;
+      if (node.kind === 'folder') {
+        return `<div class="tree-node tree-folder"><div class="tree-folder-header" ${indent}${id}>${chevron}`
+          + `<span class="tree-folder-icon">${open ? '📂' : '📁'}</span><span class="tree-folder-name">${escapeHtml(node.name)}</span>`
+          + `<span class="tree-folder-count">(${node.count})</span></div><div class="tree-folder-children${expanded}">${body}</div></div>`;
+      }
+
+      const byName = opensFiles(tab);
+      const opens = byName ? ' opens-file' : '';
+      const target = `data-path="${escapeHtml(node.path)}" data-connection="${escapeHtml(node.connectionId)}"`;
+      const attributes = target + id;
+      const arrow = byName ? '' : chevron;
+      const reveal = `<button class="reveal-btn" title="Reveal in File Tree" ${target}>📍</button>`;
+      if (tab.viewMode === 'tree') {
+        return `<div class="tree-node"><div class="tree-file${opens}" ${indent} ${attributes}>${arrow}<span class="tree-file-icon">📄</span>`
+          + `<span class="tree-file-name">${escapeHtml(node.name)}</span><span class="tree-file-count">${node.count}</span>${reveal}</div>`
+          + (byName ? '' : `<div class="tree-matches${expanded}" ${indent}>${body}</div>`) + '</div>';
+      }
+      const fileName = node.path.split('/').pop();
+      const dirPath = node.path.substring(0, node.path.length - fileName.length - 1) || '/';
+      return `<div class="file-group"><div class="file-header${opens}" ${attributes}>${arrow}<span class="file-icon">📄</span>`
+        + `<span class="file-name">${escapeHtml(fileName)}</span><span class="file-path">${escapeHtml(dirPath)}</span>`
+        + `<span class="file-count">${node.count}</span>${reveal}</div>`
+        + (byName ? '' : `<div class="match-list${expanded}">${body}</div>`) + '</div>';
+    }
+
+    function matchRowsHtml(tab, file) {
+      const name = tab.viewMode === 'tree' ? 'tree-match-item' : 'match-item';
+      const target = `tabindex="0" data-path="${escapeHtml(file.path)}" data-connection="${escapeHtml(file.connectionId)}"`;
+      return partsHtml(file.matches, () => rowHeights.match, (matches) => matches.map((match) => `<div class="${name}" ${target} data-line="${match.line || ''}">`
+        + `<span class="match-line">${match.line || ''}</span>${matchText(match, rendered.highlight)}</div>`).join(''));
+    }
+
+    /** What is in a server, folder or file */
+    function bodyHtml(tab, node) {
+      if (node.kind === 'file') return matchRowsHtml(tab, node);
+      const children = () => partsHtml(childrenOf(tab, node), (child) => heightOf(tab, child), (nodes) => nodes.map((child) => nodeHtml(tab, child)).join(''));
+      if (node.kind === 'folder') return children();
+
+      const note = (text) => '<div class="no-results" style="padding: 8px 16px;">' + escapeHtml(text) + '</div>';
+      if (node.count === 0) return note(emptyText(tab, node.reasons, true));
+      return (node.reasons.length > 0 ? note('Not completely searched: ' + node.reasons.join('; ')) : '') + children();
+    }
+
+    const compareNames = (a, b) => nameCollator.compare(a.name, b.name);
+    const nameCollator = new Intl.Collator();
+
+    function onResultClick(e) {
+      const item = e.target.closest('.reveal-btn, .match-item, .tree-match-item, [data-node]');
+      if (!item) return;
+      // The end of selecting text with the mouse is a click as well
+      const moved = e.detail > 0 && Math.abs(e.clientX - pressedAt.x) + Math.abs(e.clientY - pressedAt.y) > 3;
+      if (moved && !document.getSelection().isCollapsed) return;
+      if (item.dataset.node && !item.classList.contains('opens-file')) {
+        toggleNode(item);
+        return;
+      }
+      const result = { path: item.dataset.path, connectionId: item.dataset.connection };
+      if (item.classList.contains('reveal-btn')) {
+        info('search-webview', 'click-reveal', result);
+        vscode.postMessage({ type: 'revealInTree', result });
+        return;
+      }
+      const line = item.dataset.line ? parseInt(item.dataset.line) : undefined;
+      info('search-webview', 'click-match', { ...result, line });
+      vscode.postMessage({ type: 'openResult', result, line, ...getActiveTabState().searched });
+    }
+
+    /** Open or close a server, folder or file */
+    function toggleNode(header) {
+      const node = nodes[header.dataset.node];
+      const tab = getActiveTabState();
+      if (!tab.toggled.delete(node)) tab.toggled.add(node);
+      const open = isOpen(tab, node);
+      measure(tab, node);
+      if (open && resultsContainer.offsetHeight + node.height > maxListHeight()) {
+        renderResults();
+        return;
+      }
+      const body = header.nextElementSibling;
+      body.classList.toggle('expanded', open);
+      body.innerHTML = open ? bodyHtml(tab, node) : '';
+      drawVisibleParts();
+      header.querySelector('.chevron').classList.toggle('collapsed', !open);
+      if (node.kind === 'folder') header.querySelector('.tree-folder-icon').textContent = open ? '📂' : '📁';
+    }
+
     // Tab bar for kept/pinned results
     function renderTabBar() {
       if (resultTabs.length === 0) {
@@ -1375,8 +1233,9 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
       for (const tab of resultTabs) {
         const isActive = activeTabId === tab.id;
         const indicator = tab.searching ? ' \u27F3' : '';
-        const label = '"' + escapeHtml(tab.query.substring(0, 20)) + (tab.query.length > 20 ? '...' : '') + '" (' + tab.results.length + ')' + indicator;
-        html += '<div class="result-tab' + (isActive ? ' active' : '') + (tab.searching ? ' searching' : '') + '" data-tab-id="' + escapeHtml(tab.id) + '" title="Search: ' + escapeHtml(tab.query) + '">';
+        const query = tab.searched ? tab.searched.query : tab.query;
+        const label = '"' + escapeHtml(query.substring(0, 20)) + (query.length > 20 ? '...' : '') + '" (' + tab.count + ')' + indicator;
+        html += '<div role="button" tabindex="0" class="result-tab' + (isActive ? ' active' : '') + (tab.searching ? ' searching' : '') + '" data-tab-id="' + escapeHtml(tab.id) + '" title="Search: ' + escapeHtml(query) + '">';
         html += '<span class="tab-label">' + label + '</span>';
         html += '<button class="tab-close" data-tab-id="' + escapeHtml(tab.id) + '" title="Close">\u00D7</button>';
         html += '</div>';
@@ -1384,108 +1243,140 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
       // Current/live tab (always last)
       const isCurrentActive = !activeTabId;
       const currentIndicator = currentTab.searching ? ' \u27F3' : '';
-      html += '<div class="result-tab' + (isCurrentActive ? ' active' : '') + (currentTab.searching ? ' searching' : '') + '" data-tab-id="current">';
+      html += '<div role="button" tabindex="0" class="result-tab' + (isCurrentActive ? ' active' : '') + (currentTab.searching ? ' searching' : '') + '" data-tab-id="current">';
       html += '<span class="tab-label">Current' + currentIndicator + '</span>';
       html += '</div>';
-      resultTabBar.innerHTML = html;
-
-      // Wire tab click handlers
-      resultTabBar.querySelectorAll('.result-tab').forEach(tab => {
-        tab.addEventListener('click', (e) => {
-          // Close button
-          if (e.target.classList.contains('tab-close')) {
-            const tabId = e.target.dataset.tabId;
-            const closedTab = resultTabs.find(function(t) { return t.id === tabId; });
-            if (closedTab) {
-              // LITE: cancel the server-side search if this tab owns it
-              if (closedTab.searching && closedTab.searchId) {
-                vscode.postMessage({ type: 'cancelSearch', searchId: closedTab.searchId });
-              }
-              // Clean up routing
-              if (closedTab.searchId) delete tabSearchIdMap[closedTab.searchId];
-              // LITE: free memory
-              cleanupTab(closedTab);
-            }
-            resultTabs = resultTabs.filter(function(t) { return t.id !== tabId; });
-            if (activeTabId === tabId) {
-              activeTabId = null;
-              restoreTabState(currentTab);
-            }
-            renderTabBar();
-            renderResults();
-            return;
-          }
-          // Tab selection — save outgoing, restore incoming
-          const tabId = tab.dataset.tabId;
-          saveCurrentInputState();
-          if (tabId === 'current') {
-            activeTabId = null;
-            restoreTabState(currentTab);
-          } else {
-            activeTabId = tabId;
-            const targetTab = resultTabs.find(function(t) { return t.id === tabId; });
-            if (targetTab) restoreTabState(targetTab);
-          }
-          renderTabBar();
-          // Switching tabs swaps the underlying result set — must force a
-          // full render on the next batch, not the header-only fast path.
-          resetRenderCache();
-          renderResults();
-        });
-      });
-    }
-
-    function showNoResults() {
-      resultsHeader.style.display = 'none';
-      const hasAnyScope = scopes.length > 0 || serverList.some(s => s.checked && !s.disabled);
-      if (searchInput.value.trim() && hasAnyScope) {
-        resultsContainer.innerHTML = '<div class="no-results">No results found</div>';
-      } else if (!hasAnyScope) {
-        resultsContainer.innerHTML = '<div class="no-results">Select a server to search</div>';
-      } else {
-        resultsContainer.innerHTML = '';
+      replaceContent(resultTabBar, html);
+      if (shownTabId !== activeTabId) {
+        // Not scrollIntoView: that also scrolls the results, which are in the same scrolled area
+        const bar = resultTabBar.getBoundingClientRect();
+        const active = resultTabBar.querySelector('.active').getBoundingClientRect();
+        if (active.left < bar.left) resultTabBar.scrollLeft += active.left - bar.left;
+        else if (active.right > bar.right) resultTabBar.scrollLeft += active.right - bar.right;
       }
+      shownTabId = activeTabId;
     }
+    let shownTabId = null;
 
-    // Show searching state
-    function showSearching() {
-      resultsHeader.style.display = 'none';
-      resultsContainer.innerHTML = '<div class="searching">Searching...</div>';
+    function onTabClick(e) {
+      const tabEl = e.target.closest('.result-tab');
+      if (!tabEl) return;
+      const tabId = tabEl.dataset.tabId;
+      if (e.target.classList.contains('tab-close')) {
+        const closedTab = resultTabs.find(function(t) { return t.id === tabId; });
+        if (closedTab) dropTab(closedTab);
+        if (activeTabId !== tabId) {
+          renderTabBar();
+          return;
+        }
+        activeTabId = null;
+      } else {
+        // Tab selection — save outgoing, restore incoming
+        saveCurrentInputState();
+        activeTabId = tabId === 'current' ? null : tabId;
+      }
+      restoreTabState(getActiveTabState());
+      renderResults();
+      resultsScroller.scrollTop = getActiveTabState().scrollTop;
+      drawVisibleParts();
     }
 
     // Escape text for use in HTML, also inside a quoted attribute
     function escapeHtml(text) {
       return String(text == null ? '' : text)
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/\r/g, '&#13;');
     }
 
-    // Regular expression that finds what a search matched, null when nothing can be marked
+    // What a word is made of for the search on the server: letters of every language, digits and _
+    const WORD = '\\p{L}\\p{N}_';
+    const WORD_START = `(?<![${WORD}])(?=[${WORD}])`;
+    const WORD_END = `(?<=[${WORD}])(?![${WORD}])`;
+    const ESCAPES = {
+      '\\w': `[${WORD}]`, '\\W': `[^${WORD}]`, '\\<': WORD_START, '\\>': WORD_END, '\\b': `(?:${WORD_START}|${WORD_END})`, '\\-': '-',
+    };
+    const CLASSES = {
+      alpha: '\\p{L}', alnum: '\\p{L}\\p{N}', digit: '0-9', xdigit: '0-9A-Fa-f', upper: '\\p{Lu}', lower: '\\p{Ll}',
+      space: '\\s', blank: ' \\t', punct: '\\p{P}\\p{S}',
+    };
+
+    /**
+     * Regular expression that finds what a search matched, null when nothing can be marked.
+     * Has to agree with src/utils/searchMatch.ts, which finds the place where the editor opens.
+     */
     function highlightRegex(searched) {
       if (!searched || !searched.query) return null;
-      const isRegex = searched.useRegex && !searched.findFilesMode;
-      // [[:alpha:]] is valid JavaScript too, but means something else there
-      if (isRegex && /\[:\w+:\]/.test(searched.query)) return null;
-      let source = isRegex ? searched.query : searched.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (searched.wholeWord && !searched.findFilesMode) source = '(?<!\\w)(?:' + source + ')(?!\\w)';
+      // Some characters need no backslash but may have one; JavaScript refuses that
+      const plainEscape = (text) => (/^\\[^\w^$\\.*+?()[\]{}|/-]$/.test(text) ? text[1] : text);
+      const token = /\\[^]|\[(\^?)(\]?(?:\[:[a-z]+:\]|\\[^]|[^\]\\])*)\]|\{\d+,?\d*\}|[{}\]]/g;
+      let source = !searched.regex
+        ? searched.query.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+        : searched.query.replace(token, (text, negated, inner) => {
+          if (inner !== undefined) {
+            return '[' + negated + inner.replace(/^\]/, '\\]').replace(/\[:([a-z]+):\]|\\[^]/g,
+              (part, name) => (name ? CLASSES[name] || part : part === '\\w' ? WORD : plainEscape(part))) + ']';
+          }
+          if (text[0] === '\\') return ESCAPES[text] || plainEscape(text);
+          return text.length > 1 ? text : '\\' + text;
+        });
+      // Whole word: only an end that is a word character itself needs a boundary, "foo(" is found in "foo(a)"
+      const edge = `(?:(?<![${WORD}])|(?![${WORD}]))`;
+      if (searched.wholeWord) source = `${edge}(?:${source})${edge}`;
       try {
-        return new RegExp(source, searched.caseSensitive ? 'g' : 'gi');
+        return new RegExp(source, searched.caseSensitive ? 'gu' : 'giu');
       } catch {
         return null;
       }
     }
 
-    // Mark what the search matched in a result line
-    function highlightMatch(text, regex) {
-      if (!regex) return escapeHtml(text);
-      let html = '';
-      let end = 0;
-      for (const m of text.matchAll(regex)) {
-        if (!m[0]) continue;
-        html += escapeHtml(text.slice(end, m.index)) + '<span class="match-highlight">' + escapeHtml(m[0]) + '</span>';
-        end = m.index + m[0].length;
+    /**
+     * Whether an expression is done with a line in time. (\w+ ?)*; can need for ever where it does not match,
+     * and nothing can stop it in a page. So it first gets the start of the line, then more and more of it:
+     * the time it needs grows fast, but is still short when it is too long for the whole line.
+     */
+    function isFast(regex, text) {
+      for (let length = 8; length < text.length; length = Math.max(length + 2, Math.floor(length * 1.2))) {
+        const isSlow = () => {
+          const started = performance.now();
+          text.slice(0, length).replace(regex, '');
+          return performance.now() - started > 8;
+        };
+        if (isSlow() && isSlow()) return false; // Once can also be a busy computer
       }
-      return html + escapeHtml(text.slice(end));
+      return true;
+    }
+
+    /**
+     * The line of a row with what the search matched marked. A hit far to the right is brought
+     * into view, and of a very long line only a part is shown: many of them would stop the page.
+     */
+    function matchText(match, regex) {
+      const text = match.match || '';
+      const longest = 2000;
+      if (regex && rendered.regex && !isFast(regex, text)) regex = rendered.highlight = null;
+      let start = 0;
+      let end = Math.min(text.length, longest);
+      let html = '';
+      let done = 0;
+      for (const m of regex ? text.matchAll(regex) : []) {
+        if (!m[0]) continue;
+        if (!html && text.slice(0, m.index).trimStart().length > 40) {
+          start = done = notInsideCharacter(text, m.index - 30);
+          end = Math.min(text.length, start + longest);
+        }
+        if (m.index >= end) break;
+        const hitEnd = Math.min(end, m.index + m[0].length);
+        html += escapeHtml(text.slice(done, m.index)) + '<span class="match-highlight">' + escapeHtml(text.slice(m.index, hitEnd)) + '</span>';
+        done = hitEnd;
+      }
+      html += escapeHtml(text.slice(done, notInsideCharacter(text, end)));
+      const title = start > 0 || end < text.length ? ` title="${escapeHtml(text.slice(0, 10000))}"` : '';
+      return `<span class="match-text"${title}>${start > 0 || match.cutStart ? '\u2026' : ''}${html}${end < text.length || match.cutEnd ? '\u2026' : ''}</span>`;
+    }
+
+    /** Characters like emoji have two halves; a line is not cut between them */
+    function notInsideCharacter(text, index) {
+      return /[\udc00-\udfff]/.test(text.charAt(index)) ? index + 1 : index;
     }
 
     // Handle messages from extension
@@ -1503,173 +1394,113 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
           if (!stateReceived && message.findFilesMode !== undefined) {
             findFilesMode = message.findFilesMode;
             currentTab.findFilesMode = findFilesMode;
-            findFilesBtn.classList.toggle('active', findFilesMode);
-            searchInput.placeholder = findFilesMode ? 'Find Files by Name' : 'Search';
-            updateUseIndexBtn();
           }
           if (!stateReceived && message.wholeWord !== undefined) {
             wholeWord = message.wholeWord;
             currentTab.wholeWord = wholeWord;
-            wholeWordBtn.classList.toggle('active', wholeWord);
           }
+          updateToggles();
           stateReceived = true;
           if (message.sortOrder) {
             sortOrder = message.sortOrder;
             sortToggleBtn.innerHTML = sortOrder === 'checked' ? '\u2191checked' : '\u2191name';
             sortToggleBtn.title = sortOrder === 'checked'
-              ? 'Sort: servers with search paths first'
+              ? 'Sort: ticked servers first, then by name'
               : 'Sort: alphabetical by name';
           }
-          renderServers();
-          if (!message.isSearching) currentTab.searching = false;
+          whenReleased(renderServers);
+          if (!message.isSearching && currentTab.searching) {
+            currentTab.searching = false;
+            renderProgress(false);
+          }
           updateSearchButtons();
-          // Clear stale "Searching..." message when no search is running
-          if (!getActiveTabState().searching && resultsContainer.querySelector('.searching')) {
-            resultsContainer.innerHTML = '';
+          if (hint && canSearch()) {
+            hint = '';
+            renderNotices();
+            if (!getActiveTabState().searched) renderResults();
           }
           break;
 
         case 'searching':
-          currentSearchId = message.searchId || 0;
-          // Update currentTab state for the new search
-          currentTab.searchId = currentSearchId;
-          currentTab.searching = true;
-          currentTab.results = [];
-          currentTab.hitLimit = false;
-          currentTab.notices = [];
-          currentTab.query = message.query || '';
-          currentTab.searched = { query: currentTab.query, caseSensitive, useRegex, wholeWord, findFilesMode };
-          currentTab.scopeServers = message.scopeServers || [];
-          currentTab.searchExpandState = 2;
-          currentTab.expandedFiles = new Set();
-          currentTab.expandedTreeNodes = new Set();
-          currentTab.treeViewFirstExpand = true;
-          // New search: invalidate the cheap-render baseline so the first
-          // batch produces a full render, not a header-only update.
-          resetRenderCache();
-          // Save include/exclude from input fields into currentTab
-          currentTab.include = includeInput.value;
-          currentTab.exclude = excludeInput.value;
-
-          // Reset per-tab aliases
-          searchExpandState = 2;
-          expandedFiles = new Set();
-          expandedTreeNodes = new Set();
-          treeViewFirstExpand = true;
-
-          // Switch to Current tab to see results
-          if (activeTabId) {
-            // The kept tab stays as it was; what was typed there belongs to the new search
-            Object.assign(currentTab, { caseSensitive, useRegex, wholeWord, findFilesMode, useIndex, viewMode });
-            activeTabId = null;
-            restoreTabState(currentTab);
-          }
-          renderTabBar();
+          getActiveTabState().scrollTop = resultsScroller.scrollTop;
+          // What was typed and set belongs to the new search, also when a kept tab is on screen
+          Object.assign(currentTab, inputState(), {
+            query: message.query || '',
+            searchId: message.searchId || null,
+            searching: true,
+            outcome: null,
+            ...noResults(message.scopeServers || []),
+            hitLimit: false,
+            completedCount: 0,
+            totalCount: 0,
+            filesRead: undefined,
+            notices: [],
+            notSearched: [],
+            searched: { query: message.query || '', ...searchOptions() },
+            searchExpandState: 2,
+            toggled: new Set(),
+            viewMode: getActiveTabState().viewMode,
+          });
+          activeTabId = null;
+          hint = '';
+          lastRenderMs = 0;
           renderNotices();
-          showSearching();
+          renderResults();
           updateSearchButtons();
           break;
 
         case 'searchNotice': {
           const noticeTab = findTabBySearchId(message.searchId);
-          if (noticeTab) noticeTab.notices = message.notices || [];
+          if (noticeTab) {
+            noticeTab.notices = message.notices || [];
+            if (message.notSearched) {
+              noticeTab.notSearched = message.notSearched;
+              rendered.count = -1; // Not up to date any more
+              renderProgress(!noticeTab.searching);
+            }
+          }
           renderNotices();
           break;
         }
 
         case 'searchBatch': {
-          var msgSearchId = message.searchId;
-
-          // 1. Check if routed to a kept tab
-          var targetTabId = tabSearchIdMap[msgSearchId];
-          if (targetTabId) {
-            var batchTab = resultTabs.find(function(t) { return t.id === targetTabId; });
-            if (batchTab) {
-              if (message.results && message.results.length > 0) batchTab.results = batchTab.results.concat(message.results);
-              batchTab.hitLimit = message.hitLimit || batchTab.hitLimit;
-              // Track the live limit so the "Limit N reached" warning shows the
-              // actual configured cap, not the createTabState() default of 2000.
-              if (typeof message.limit === 'number' && message.limit > 0) batchTab.limit = message.limit;
-              if (message.done) {
-                batchTab.searching = false;
-                delete tabSearchIdMap[msgSearchId];
-              }
-              if (activeTabId === targetTabId) {
-                debouncedRenderResults(batchTab.hitLimit, batchTab.limit, message.done,
-                  message.completedCount, message.totalCount);
-                updateSearchButtons();
-              } else {
-                renderTabBar(); // update count in tab label
-              }
-              break;
-            }
-          }
-
-          // 2. Stale message check
-          if (msgSearchId && msgSearchId !== currentSearchId) break;
-
-          // 3. Normal current-tab handling — append to currentTab.results
-          if (message.results && message.results.length > 0) currentTab.results = currentTab.results.concat(message.results);
-          currentTab.hitLimit = message.hitLimit || currentTab.hitLimit;
+          const tab = tabOf(message);
+          if (!tab) break;
+          addResults(tab, message.results || []);
+          tab.hitLimit = message.hitLimit || tab.hitLimit;
           // Track the live limit so the "Limit N reached" warning shows the
           // actual configured cap, not the createTabState() default of 2000.
-          if (typeof message.limit === 'number' && message.limit > 0) currentTab.limit = message.limit;
+          if (typeof message.limit === 'number' && message.limit > 0) tab.limit = message.limit;
+          tab.completedCount = message.completedCount;
+          tab.totalCount = message.totalCount;
+          if (message.filesRead !== undefined) tab.filesRead = message.filesRead;
           if (message.done) {
-            currentTab.searching = false;
+            tab.searching = false;
+            tab.outcome = tab.outcome || 'done';
           }
-          // Only re-render if viewing Current tab
-          if (!activeTabId) {
-            debouncedRenderResults(message.hitLimit, message.limit, message.done,
-              message.completedCount, message.totalCount);
-          }
+          renderProgress(message.done);
           updateSearchButtons();
           break;
         }
 
         case 'results': {
-          // Check routing map for kept tabs
-          var resMsgSearchId = message.searchId;
-          var resTargetTabId = tabSearchIdMap[resMsgSearchId];
-          if (resTargetTabId) {
-            var resTab = resultTabs.find(function(t) { return t.id === resTargetTabId; });
-            if (resTab) {
-              resTab.results = message.results || [];
-              resTab.query = message.query || '';
-              resTab.scopeServers = message.scopeServers || [];
-              resTab.hitLimit = message.hitLimit || false;
-              resTab.limit = message.limit || 2000;
-              resTab.searching = false;
-              delete tabSearchIdMap[resMsgSearchId];
-              if (activeTabId === resTargetTabId) {
-                renderResults(message.hitLimit, message.limit);
-              } else {
-                renderTabBar();
-              }
-              updateSearchButtons();
-              break;
-            }
+          // The answer when there was nothing to search: no search was started
+          if (!message.searchId && !message.query) {
+            hint = 'Select a server to search';
+            renderNotices();
+            if (!getActiveTabState().searched) renderResults();
+            break;
           }
-          // Stale message check
-          if (resMsgSearchId && resMsgSearchId !== currentSearchId) break;
-          // Current tab handling
-          currentTab.results = message.results || [];
-          currentTab.query = message.query || '';
-          currentTab.scopeServers = message.scopeServers || [];
-          currentTab.hitLimit = message.hitLimit || false;
-          currentTab.limit = message.limit || 2000;
-          currentTab.searching = false;
-          currentTab.searchExpandState = 2;
-          currentTab.expandedFiles = new Set();
-          currentTab.expandedTreeNodes = new Set();
-          currentTab.treeViewFirstExpand = true;
-          // Reset per-tab aliases
-          searchExpandState = 2;
-          expandedFiles = new Set();
-          expandedTreeNodes = new Set();
-          treeViewFirstExpand = true;
-          if (!activeTabId) {
-            renderResults(message.hitLimit, message.limit);
-          }
+          const tab = tabOf(message);
+          if (!tab) break;
+          Object.assign(tab, noResults(message.scopeServers || []), {
+            hitLimit: message.hitLimit || false,
+            limit: message.limit || 2000,
+            searching: false,
+            outcome: 'done',
+          });
+          addResults(tab, message.results || []);
+          renderProgress(true);
           updateSearchButtons();
           break;
         }
@@ -1677,34 +1508,22 @@ info('search-webview', 'ready', { domReadyMs: Math.round(performance.now()) });
         case 'searchCancelled':
           // Without a searchId all searches were cancelled
           for (const tab of resultTabs.concat(currentTab)) {
-            if (!tab.searching || (message.searchId !== undefined && tab.searchId !== message.searchId)) continue;
+            if (!tab.searchId || tab.outcome || (message.searchId !== undefined && tab.searchId !== message.searchId)) continue;
             tab.searching = false;
-            delete tabSearchIdMap[tab.searchId];
-            if (tab.results.length > 0) tab.notices = ['Search cancelled. These are the results found until then.'];
-            if (tab !== getActiveTabState()) continue;
-            clearTimeout(renderDebounceTimer);
-            renderNotices();
-            if (tab.results.length > 0) {
-              renderResults();
-            } else {
-              resultsHeader.style.display = 'none';
-              resultsContainer.innerHTML = '<div class="no-results">Search cancelled</div>';
-            }
+            tab.outcome = 'cancelled';
           }
+          renderNotices();
           updateSearchButtons();
-          renderTabBar();
+          renderProgress(true);
           break;
 
         case 'error': {
           const errorTab = message.searchId ? findTabBySearchId(message.searchId) : getActiveTabState();
           if (!errorTab) break;
-          errorTab.searching = false;
-          if (errorTab === getActiveTabState()) {
-            resultsHeader.style.display = 'none';
-            resultsContainer.innerHTML = '<div class="no-results">Error: ' + escapeHtml(message.message) + '</div>';
-          }
+          Object.assign(errorTab, { searching: false, outcome: 'error', error: message.message });
+          renderNotices();
           updateSearchButtons();
-          renderTabBar();
+          renderProgress(true);
           break;
         }
 

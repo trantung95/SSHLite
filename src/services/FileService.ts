@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { isUtf8 } from 'buffer';
 import { TextDecoder } from 'util';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { SSHConnection } from '../connection/SSHConnection';
@@ -129,6 +130,22 @@ const FAILED_PLACEHOLDER = /^\/\/ Failed to download [^\r\n]*\r?\n\/\/ Error: [\
 
 /** The image format that is text: it opens in the image viewer, and can be edited in the text editor. */
 const isSvgFile = (fileName: string): boolean => /\.svg$/i.test(fileName);
+
+/** The editor does not count a UTF-8 byte order mark as text, but saved it when the file has one: the server gets it too. */
+function withByteOrderMark(localPath: string, text: string): string {
+  const start = Buffer.alloc(3);
+  try {
+    const file = fs.openSync(localPath, 'r');
+    try {
+      fs.readSync(file, start, 0, 3, 0);
+    } finally {
+      fs.closeSync(file);
+    }
+  } catch {
+    return text; // no local copy
+  }
+  return start.toString('utf-8') === '\uFEFF' && !text.startsWith('\uFEFF') ? `\uFEFF${text}` : text;
+}
 
 /** Encodings an editor may have saved a file in ("files.encoding"), UTF-8 first. */
 const FILE_ENCODINGS = [
@@ -2619,7 +2636,7 @@ export class FileService {
 
     // Capture content immediately at save time - do NOT defer getText() into the
     // setTimeout callback, because the document may be disposed (tab closed) by then
-    const textContent = document.getText();
+    const textContent = withByteOrderMark(localPath, document.getText());
 
     const fileName = path.basename(mapping.remotePath);
 
@@ -2655,7 +2672,7 @@ export class FileService {
         await this.queueUpload(
           localPath, mapping,
           () => this.uploadFileWithAudit(mapping, textContent),
-          () => this.confirmUpload(mapping, textContent)
+          async () => await this.confirmUpload(mapping, textContent) && await this.confirmNotUtf8(mapping)
         );
         console.log(`[SSH Lite Save] Upload completed for ${fileName}`);
       } catch (err) {
@@ -2790,6 +2807,57 @@ export class FileService {
       }
     }
     return true;
+  }
+
+  /**
+   * Ask before saving a file that is not UTF-8 on the server. An upload is always UTF-8, so every
+   * other character would be changed there, also in lines that nobody touched. The editor may have
+   * lost them already: it shows U+FFFD for bytes that it cannot read. False means: do not upload.
+   */
+  private async confirmNotUtf8(mapping: FileMapping, sudoPassword?: string): Promise<boolean> {
+    const connection = ConnectionManager.getInstance().getConnection(mapping.connectionId);
+    // Bytes that are not UTF-8 always leave U+FFFD in the text, so other files need no check
+    if (!connection || mapping.originalContent?.includes('\uFFFD') === false) {
+      return true;
+    }
+    try {
+      const content = await this.readRemoteFile(connection, mapping.remotePath).catch((error) => {
+        if (!sudoPassword || !this.isPermissionDenied(error as Error)) { throw error; }
+        return connection.sudoReadFile(mapping.remotePath, sudoPassword);
+      });
+      if (isUtf8(content)) {
+        return true;
+      }
+    } catch (error) {
+      infoLog('file-service', 'encoding-check-failed', { connectionId: connection.id, remotePath: mapping.remotePath, errorMessage: (error as Error).message });
+      if (mapping.originalContent === undefined) {
+        return true; // nothing says that it is not UTF-8, for example a file that is no longer there
+      }
+    }
+
+    const fileName = path.posix.basename(mapping.remotePath);
+    const answer = await vscode.window.showWarningMessage(
+      `${fileName} is not UTF-8 on ${connection.host.name}. Upload it as UTF-8?`,
+      {
+        modal: true,
+        detail: 'SSH Lite saves text as UTF-8 only. Accented letters and other characters outside plain English would be ' +
+          'changed on the server, also in lines you did not edit, and may be lost for good. ' +
+          'Without the upload, the file on the server stays as it is and your changes stay in the local copy.',
+      },
+      'Upload Anyway'
+    );
+    infoLog('file-service', 'not-utf8', { connectionId: connection.id, remotePath: mapping.remotePath, upload: answer === 'Upload Anyway' });
+    if (answer === 'Upload Anyway') {
+      mapping.originalContent = ''; // no "Revert" to this text: it would write the lost characters
+      return true;
+    }
+    this.uploadSpinners.get(mapping.localPath)?.dispose();
+    this.uploadSpinners.delete(mapping.localPath);
+    vscode.window.setStatusBarMessage(`$(x) Not uploaded: ${fileName}`, 5000);
+    this.uploadingFiles.delete(mapping.localPath);
+    this.failedUploadFiles.add(mapping.localPath);
+    this._onUploadStateChanged.fire();
+    return false;
   }
 
   /**
@@ -2975,7 +3043,8 @@ export class FileService {
 
     try {
       const handled = await this.handlePermissionDenied(connection, path.basename(mapping.remotePath),
-        (password) => this.queueUpload(localPath, mapping, () => saveWithSudo(password)));
+        (password) => this.queueUpload(localPath, mapping, () => saveWithSudo(password),
+          async () => !isCurrent() || await this.confirmNotUtf8(mapping, password)));
       if (!handled && isCurrent()) {
         this.reportFailedSave(connection, mapping, denied.text, error);
       }
@@ -6361,6 +6430,7 @@ export class FileService {
         `${fileName} was not saved as ${userLabel}: it was saved again while the password was asked. Run the command again.`);
       return;
     }
+    if (!await this.confirmNotUtf8(mapping, password)) { return; }
     // An earlier save that still waits would replace this text: it is only needed if this one fails
     const waiting = this.pendingUploads.get(localPath);
     const rootSave = this.rootSaves.get(localPath) ?? { running: 0 };
@@ -6372,7 +6442,8 @@ export class FileService {
     rootSave.running++;
     this.rootSaves.set(localPath, rootSave);
 
-    const content = Buffer.from(newContent, 'utf-8');
+    const text = withByteOrderMark(localPath, newContent);
+    const content = Buffer.from(text, 'utf-8');
     infoLog('sudo', 'manual-save/begin', {
       host: connection.host.name,
       op: 'write',
@@ -6402,7 +6473,7 @@ export class FileService {
           this._onUploadStateChanged.fire();
         }
         rootSave.earlierUpload = undefined;
-        mapping.originalContent = newContent;
+        mapping.originalContent = text;
         mapping.lastRemoteSize = content.length;
         mapping.lastStatSize = undefined;
         mapping.lastSyncTime = Date.now();
@@ -6411,7 +6482,7 @@ export class FileService {
           const local = localContent();
           if (local && !isTextOf(local, newContent) && !(before && local.equals(before))) {
             // A newer text was saved meanwhile. It stays, and is not on the server yet.
-            this.saveFileMetadata(localPath, mapping.remotePath, mapping.connectionId, newContent);
+            this.saveFileMetadata(localPath, mapping.remotePath, mapping.connectionId, text);
             return;
           }
           if (!local || !isTextOf(local, newContent)) {

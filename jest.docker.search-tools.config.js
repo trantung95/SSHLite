@@ -1,5 +1,5 @@
 /** @type {import('ts-jest').JestConfigWithTsJest} */
-// Isolated config for the native-search-tools integration suite (ports 2207/2208).
+// Isolated config for the native-search-tools integration suite (ports 2207, 2208, 2217).
 // Run with: npm run test:docker:search-tools  (requires Docker Desktop running)
 module.exports = {
   // Private home and temp folder, no connections outside this computer
@@ -7,7 +7,7 @@ module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],
-  testMatch: ['**/docker-ssh-search-tools.test.ts'],
+  testMatch: ['**/docker-ssh-search-tools.test.ts', '**/docker-ssh-search-live.test.ts', '**/docker-ssh-search-names.test.ts'],
   moduleFileExtensions: ['ts', 'js', 'json'],
   moduleNameMapper: {
     '^vscode$': '<rootDir>/src/__mocks__/vscode.ts',
