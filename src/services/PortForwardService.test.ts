@@ -143,6 +143,19 @@ describe('PortForwardService', () => {
       );
     });
 
+    it('Retry asks in the way of the caller when it has one', async () => {
+      const mockConn = createMockConnection();
+      (mockConn.forwardPort as jest.Mock).mockRejectedValue(new Error('EADDRINUSE'));
+      (window.showErrorMessage as jest.Mock).mockResolvedValueOnce('Retry');
+      const retry = jest.fn().mockResolvedValue(undefined);
+      const general = jest.spyOn(service, 'promptForwardPort');
+
+      await service.forwardPort(mockConn as any, 3000, 'localhost', 3000, { interactiveCreate: true, retry });
+
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(general).not.toHaveBeenCalled();
+    });
+
     it('removes a partially added tree row before offering Retry', async () => {
       const mockConn = createMockConnection();
       const treeRows = new Set<string>();

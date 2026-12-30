@@ -55,7 +55,7 @@ function safeStep<T>(name: string, fn: () => T): T | undefined
 Create `SSH Lite` output channel, log activation start.
 
 ### Phase 2: Get Singleton Instances
-All 8 services: `ConnectionManager`, `HostService`, `FileService`, `TerminalService`, `PortForwardService`, `CredentialService`, `AuditService`, `ServerMonitorService`.
+All 8 services: `ConnectionManager`, `HostService`, `FileService`, `TerminalService`, `PortForwardService`, `CredentialService`, `AuditService`, `CommandGuard`.
 
 ### Phase 3: Initialize Services (ORDER MATTERS)
 1. `credentialService.initialize(context)` — **MUST be first** (needs SecretStorage)

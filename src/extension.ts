@@ -496,7 +496,11 @@ export function activate(context: vscode.ExtensionContext): void {
   // Before Search is opened: a server whose port or route changes keeps its number of workers
   safeStep('search-panel',     () => SearchPanel.getInstance().loadSortOrder(context));
   safeStep('port-forward-svc', () => portForwardService.initialize(context));
-  safeStep('monitor-panel',    () => { MonitorPanel.initialize(context); MonitorFleetPanel.initialize(context, (id) => SearchPanel.getInstance().keepConnection(id)); });
+  safeStep('monitor-panel',    () => {
+    const keepConnected = (id: string) => SearchPanel.getInstance().keepConnection(id);
+    MonitorPanel.initialize(context, keepConnected);
+    MonitorFleetPanel.initialize(context, keepConnected);
+  });
 
   const folderHistoryService = FolderHistoryService.getInstance();
   safeStep('folder-history-svc', () => folderHistoryService.initialize(context));

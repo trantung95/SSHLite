@@ -442,7 +442,8 @@ export class PortForwardService {
     localPort: number,
     remoteHost: string,
     remotePort: number,
-    options: { interactiveCreate?: boolean; direction?: PortForwardDirection } = {}
+    /** `retry` asks again in the way of the caller, instead of with the general questions */
+    options: { interactiveCreate?: boolean; direction?: PortForwardDirection; retry?: () => Promise<void> } = {}
   ): Promise<void> {
     // Backstop: FTP has no port forwarding. Covers promptForwardPort,
     // activateSavedForward, and restoreSavedForwards (all route through here).
@@ -564,7 +565,7 @@ export class PortForwardService {
           selected: action === 'Retry',
         });
         if (retrySafe && action === 'Retry') {
-          await this.promptForwardPort();
+          await (options.retry ? options.retry() : this.promptForwardPort());
         }
       } else {
         vscode.window.showErrorMessage(unlinked(`Failed to create port forward: ${e.message}`));

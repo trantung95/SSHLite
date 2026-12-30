@@ -61,9 +61,12 @@ export class MonitorPanel implements PageOwner {
   private static readonly panels = new Map<string, MonitorPanel>();
   private static context: vscode.ExtensionContext;
   private static readonly logs = new ServiceLogs();
+  private static onUse: ((connectionId: string) => void) | undefined;
 
-  static initialize(context: vscode.ExtensionContext): void {
+  /** `onUse` hears of each check: a search must not disconnect a server that is being watched. */
+  static initialize(context: vscode.ExtensionContext, onUse?: (connectionId: string) => void): void {
     MonitorPanel.context = context;
+    MonitorPanel.onUse = onUse;
     context.subscriptions.push(
       vscode.workspace.registerTextDocumentContentProvider(SERVICE_LOG_SCHEME, MonitorPanel.logs),
       { dispose: () => MonitorPanel.disposeAll() },
@@ -235,9 +238,11 @@ export class MonitorPanel implements PageOwner {
 
   private async reconnect(): Promise<void> {
     if (this.connection()) { return this.followConnection(); }
+    // Another address, user or route is another id. The old one must not be used behind the user's back.
+    const host = HostService.getInstance().getAllHosts().find((h) => h.id === this.id);
+    if (!host) { throw new Error(`${this.host.name} was changed or removed in the Hosts panel. Open the monitor from its row there.`); }
+    this.host = host;
     this.wantsConnection = true;
-    // It can have been edited since the tab was opened
-    this.host = HostService.getInstance().getAllHosts().find((h) => h.id === this.id) ?? this.host;
     try {
       await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: unlinked(`Connecting to ${this.host.name}...`) },
@@ -276,6 +281,7 @@ export class MonitorPanel implements PageOwner {
 
   private async measure(connection: SSHConnection, byWatch: boolean): Promise<void> {
     clearTimeout(this.timer);
+    MonitorPanel.onUse?.(this.id);
     const run = this.checking = new AbortController();
     this.checkingForWatch = byWatch;
     this.status = 'checking';
@@ -542,7 +548,8 @@ export class MonitorPanel implements PageOwner {
     });
     if (!typed) { return; }
     // It shows its own message when the port cannot be opened.
-    await PortForwardService.getInstance().forwardPort(this.stillConnected(), Number(typed), forwardTarget(open), port, { interactiveCreate: true });
+    await PortForwardService.getInstance().forwardPort(this.stillConnected(), Number(typed), forwardTarget(open), port,
+      { interactiveCreate: true, retry: () => this.forward(port) });
   }
 }
 

@@ -26,6 +26,7 @@ var connections = new Map<string, any>();
 var listeners: Array<() => void> = [];
 var reconnecting = false;
 var savedHosts: Array<{ id: string; name: string }> = [];
+var measured: string[] = [];
 var manager = {
   getConnection: (id: string) => connections.get(id),
   getAllConnections: () => [...connections.values()],
@@ -100,7 +101,8 @@ beforeEach(() => {
   window.showWarningMessage.mockReset().mockResolvedValue(undefined);
   window.showErrorMessage.mockReset().mockResolvedValue(undefined);
   const context = { extensionUri: vscode.Uri.file('/ext'), extensionPath: '/ext', subscriptions: [] } as unknown as vscode.ExtensionContext;
-  MonitorPanel.initialize(context);
+  measured = [];
+  MonitorPanel.initialize(context, (id) => measured.push(id));
   MonitorFleetPanel.initialize(context);
 });
 
@@ -228,6 +230,20 @@ describe('watch', () => {
     expect(view().history.cpu).toEqual([10, null, 10]);
   });
 
+  it('a search hears of each check of Watch, so it does not disconnect the server', async () => {
+    const { panel, send } = await open();
+    await send({ type: 'watch', seconds: 10 });
+    panel._setVisible(false);
+    connections.delete('web');
+    tell();
+    add(); // the search logged in
+    tell();
+    measured = [];
+    panel._setVisible(true);
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(measured).toContain('web');
+  });
+
   it('a short look at another tab leaves no gap', async () => {
     const { panel, send, view } = await open();
     await send({ type: 'watch', seconds: 10 });
@@ -349,8 +365,24 @@ describe('a lost connection', () => {
     expect(activities().filter((a) => a.status === 'running')).toEqual([]);
   });
 
+  it('Reconnect does not use an address or route that was replaced in the Hosts panel', async () => {
+    const { send, view } = await open();
+    connections.delete('web');
+    tell();
+    savedHosts = [{ ...createMockHostConfig({ name: 'web', host: 'web.test', proxyJump: 'bastion' }), id: 'via=jump%20bastion/web' }];
+    await send({ type: 'reconnect' });
+    expect(manager.connect).not.toHaveBeenCalled();
+    expect(window.showErrorMessage.mock.calls[0][0]).toContain('web was changed or removed in the Hosts panel');
+    // A later connection of the old id, if it is listed again, is not measured because of this click
+    add();
+    tell();
+    expect(view().status).toBe('ready');
+    expect(server.collect).toHaveBeenCalledTimes(1);
+  });
+
   it('Reconnect connects and measures', async () => {
     const { send, view } = await open();
+    savedHosts = [{ ...createMockHostConfig({ name: 'web' }), id: 'web' }];
     connections.delete('web');
     tell();
     manager.connect.mockImplementation(async () => { add(); tell(); });
@@ -517,7 +549,11 @@ describe('ports and services', () => {
     expect(window.showInputBox).toHaveBeenCalledTimes(1);
     expect(window.showInputBox.mock.calls[0][0].value).toBe('8080');
     expect(['0', '65536', 'x', '', '80'].map(window.showInputBox.mock.calls[0][0].validateInput).map((v) => v === undefined)).toEqual([false, false, false, false, true]);
-    expect(forwards.forwardPort).toHaveBeenCalledWith(connections.get('web'), 8080, 'localhost', 80, { interactiveCreate: true });
+    expect(forwards.forwardPort).toHaveBeenCalledWith(connections.get('web'), 8080, 'localhost', 80, { interactiveCreate: true, retry: expect.any(Function) });
+    // Retry asks for another port of this computer, and still knows the server and its port
+    await forwards.forwardPort.mock.calls[0][4].retry();
+    expect(window.showInputBox).toHaveBeenCalledTimes(2);
+    expect(forwards.forwardPort.mock.calls[1].slice(1, 4)).toEqual([8080, 'localhost', 80]);
   });
 
   it('restarts a failed service after a question, and only one that was shown', async () => {
