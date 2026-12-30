@@ -92,6 +92,8 @@ it.each([2, 3, 5])('%d windows, after one that was killed: every entry is there 
 it.each(['before', 'half', 'after'])('a window that is killed %s writing: the others go on, and nothing older is lost', async (die) => {
   const count = 100;
   const printed = (await run(count, [undefined, die, undefined, die])).map((output) => Number(output.split('\n').pop()));
+  // The one that is killed can be the last of all. The next window tidies up behind it, without a wait
+  expect(Number((await run(1, [undefined]))[0].split(' ')[0])).toBeLessThan(1000);
   expect(JSON.parse(fs.readFileSync(log, 'utf8')).length).toBeGreaterThan(0);
   // What stops in the middle of an entry is set aside, each time under a new name
   const kept = files().filter((f) => /^audit\.json(\.damaged(-\d+)?)?$/.test(f));

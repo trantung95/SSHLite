@@ -1,4 +1,6 @@
 /** Servers of test-docker/docker-compose.roadmap.yml, and helpers shared by the lab-*.test.ts files. */
+import { execFileSync } from 'child_process';
+import * as net from 'net';
 import type * as vscode from 'vscode';
 import { SSHConnection, setGlobalState } from '../connection/SSHConnection';
 import { ConnectionManager } from '../connection/ConnectionManager';
@@ -32,6 +34,41 @@ export const DISTRIBUTIONS = ['alpineBare', 'debian', 'ubuntu', 'rocky', 'fedora
 export function labHost(port: number, more: Partial<IHostConfig> = {}): IHostConfig {
   const host = { name: `lab-${port}`, host: '127.0.0.1', port, username: 'testuser', source: 'saved' as const, ...more };
   return { ...host, id: buildHostId(host) };
+}
+
+/** What a server says first on a port of this computer; empty without an answer. */
+function greeting(port: number): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.setTimeout(1000, () => socket.destroy());
+    socket.once('data', (data) => { resolve(data.toString()); socket.destroy(); });
+    socket.on('error', () => resolve('')).once('close', () => resolve(''));
+  });
+}
+
+/**
+ * `docker run -d` for a server of a test, until it greets on the port.
+ * Docker Desktop opened no port for 4 of 538 containers whose server ran, also not a minute
+ * later. A new container gets one.
+ */
+export async function startServer(container: string, port: number, ...options: string[]): Promise<void> {
+  let problem = '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      execFileSync('docker', ['rm', '-f', container], { stdio: 'ignore' });
+    } catch { /* it was not there */ }
+    try {
+      execFileSync('docker', ['run', '-d', '--name', container, ...options], { timeout: 60000, stdio: ['ignore', 'ignore', 'pipe'] });
+      for (const end = Date.now() + 15000; Date.now() < end;) {
+        if (/^(SSH-|220)/.test(await greeting(port))) { return; }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      problem = 'no greeting';
+    } catch (error) {
+      problem = (error as Error).message;
+    }
+  }
+  throw new Error(`${container} did not start: ${problem}`);
 }
 
 /** Memory in place of the VS Code storage; `store` shows what was saved. */

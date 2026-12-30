@@ -79,6 +79,25 @@ it.each([
   expect(fs.readdirSync(folder)).toEqual([]);
 });
 
+it('that Linux gave the file number and the time of the one before it is another lock', () => {
+  const put = (pid: number): void => {
+    fs.writeFileSync(file, lockOf(HERE, pid, String(now))); // the same file, as a new one can be on Linux
+    fs.utimesSync(file, 1e9, 1e9);
+  };
+  const lock = new FileLock(file);
+  put(process.ppid);
+  expect(lock.acquire()).toBeUndefined();
+  now = 29_000;
+  put(process.ppid);
+  expect(lock.acquire()).toBeUndefined();
+  now = 31_000; // not the same one for 30 seconds
+  expect(lock.acquire()).toBeUndefined();
+  now = 31_100;
+  put(deadProcess());
+  lock.acquire()!();
+  expect(fs.readdirSync(folder)).toEqual([]);
+});
+
 it('that changes meanwhile is in use, however long that takes', () => {
   const lock = new FileLock(file);
   for (let i = 0; i < 10; i++) {

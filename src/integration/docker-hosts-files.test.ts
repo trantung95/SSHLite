@@ -295,16 +295,39 @@ describe('server backups', () => {
 
   it('files of one name in many folders, saved at the same moment, all get a backup of their own', async () => {
     const folder = `${home(testuser)}/hostsfiles-same`;
-    const files = Array.from({ length: 8 }, (_, i) => `${folder}/${i}/index.js`);
-    await testuser.exec(`for i in 0 1 2 3 4 5 6 7; do mkdir -p ${folder}/$i; echo "text $i" > ${folder}/$i/index.js; done`);
+    const files = Array.from({ length: 8 }, (_, i) => `${folder}/${i}/hostsfiles-index.js`);
+    await testuser.exec(`for i in 0 1 2 3 4 5 6 7; do mkdir -p ${folder}/$i; echo "text $i" > ${folder}/$i/hostsfiles-index.js; done`);
     try {
       const backups = await Promise.all(files.map((file) => service.createServerBackup(testuser, file)));
       const texts = await Promise.all(backups.map(async (backup) => (await testuser.readFile(backup!)).toString()));
       expect(texts).toEqual(files.map((_, i) => `text ${i}\n`));
     } finally {
-      await testuser.exec(`rm -rf ${folder}`);
-      await service.clearServerBackups(testuser);
+      // Not all backups of the account: other test files use it at the same moment
+      await testuser.exec(`rm -rf ${folder} /tmp/.ssh-lite-backups-$(id -u)/hostsfiles-index_*`);
     }
+  }, 30000);
+
+  it('a backup that another window makes meanwhile is not one that could not be deleted', async () => {
+    const file = `${home(plain)}/hostsfiles-busy.txt`;
+    await plain.exec(`echo x > ${file}`);
+    const folder = (await service.createServerBackup(plain, file))!.replace(/\/[^/]*$/, '');
+    const busy = plain.exec(`i=100; while [ $i -lt 1000 ]; do : > ${folder}/hostsfiles-busy_2025-01-02T03-04-05-$i"Z".txt; sleep 0.002; i=$((i+1)); done`);
+    let going = true;
+    void busy.finally(() => { going = false; });
+    let cleared = 0;
+    for (let n = 0; n < 15 && going; n++) { cleared += await service.clearServerBackups(plain); }
+    await busy;
+    expect(cleared).toBeGreaterThan(1);
+
+    await service.createServerBackup(plain, file);
+    await plain.exec(`chmod 500 ${folder}`);
+    try {
+      await expect(service.clearServerBackups(plain)).rejects.toThrow(/^(\d+) of \1 backup\(s\) could not be deleted$/);
+    } finally {
+      await plain.exec(`chmod 700 ${folder}`);
+    }
+    expect(await service.clearServerBackups(plain)).toBeGreaterThan(0);
+    expect(await service.listAllServerBackups(plain)).toEqual([]);
   }, 30000);
 
   it('S8: with two connected accounts the commands of the server row ask which one', async () => {
