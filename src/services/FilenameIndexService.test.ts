@@ -278,6 +278,8 @@ describe('FilenameIndexService', () => {
       await svc.buildIndex(conn, '/big');
       const [search] = await Promise.all([svc.search(conn, '/big', '', false), svc.buildIndex(bigConn(FILES), '/big')]);
       expect(search!.results).toHaveLength(MANY.length);
+      // Node 20 on Windows lists a deleted file until its reader has closed it
+      for (let i = 0; i < 100 && stored().length > 1; i++) await new Promise((resolve) => setTimeout(resolve, 20));
       expect(stored()).toHaveLength(1);
       expect((await svc.search(conn, '/big', '', false))!.results).toHaveLength(FILES.length);
     });
