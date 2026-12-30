@@ -16,7 +16,7 @@ import { expandProxyCommand } from '../connection/proxyCommand';
 import { SSHConnection } from '../connection/SSHConnection';
 import { HostService } from '../services/HostService';
 import type { IHostConfig } from '../types';
-import { LAB, labHost } from './labServers';
+import { LAB, labHost, startServer } from './labServers';
 
 jest.setTimeout(120000);
 
@@ -28,20 +28,9 @@ const started: string[] = [];
 /** A server of its own that a test may change, in the network of the lab. */
 async function throwAway(name: string, image: string, port: number, network = 'front'): Promise<string> {
   const container = `sshlite-roadmap-conn-${name}`;
-  remove(container);
   started.push(container);
-  run('run', '-d', '--name', container, '--network', `sshlite-roadmap_${network}`, '-p', `127.0.0.1:${port}:22`, `sshlite-roadmap-${image}`);
-  for (let i = 0; i < 100; i++) {
-    const greeting = await new Promise<string>((resolve) => {
-      const socket = net.connect(port, '127.0.0.1');
-      socket.setTimeout(1000, () => socket.destroy());
-      socket.once('data', (data) => { resolve(data.toString()); socket.destroy(); });
-      socket.on('error', () => resolve('')).once('close', () => resolve(''));
-    });
-    if (greeting.startsWith('SSH-')) { return container; }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error(`${container} did not start`);
+  await startServer(container, port, '--network', `sshlite-roadmap_${network}`, '-p', `127.0.0.1:${port}:22`, `sshlite-roadmap-${image}`);
+  return container;
 }
 function remove(container: string): void {
   try {

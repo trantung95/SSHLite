@@ -11,7 +11,7 @@ import * as vscode from 'vscode';
 import { SSHConnection } from '../connection/SSHConnection';
 import { PortForwardTreeProvider } from '../providers/PortForwardTreeProvider';
 import { PortForwardService } from '../services/PortForwardService';
-import { DISTRIBUTIONS, LAB, connectLab, useMemoryState } from './labServers';
+import { DISTRIBUTIONS, LAB, connectLab, useMemoryState, startServer } from './labServers';
 
 const HOST_CHECK = 'Yes, Connect';
 const BIG = 100 * 1024 * 1024;
@@ -313,10 +313,8 @@ describe('refusals', () => {
     const name = 'sshlite-roadmap-forward-low';
 
     beforeAll(async () => {
-      await docker('rm', '-f', name);
-      await docker('run', '-d', '--name', name, '--sysctl', 'net.ipv4.ip_unprivileged_port_start=1024',
+      await startServer(name, 23290, '--sysctl', 'net.ipv4.ip_unprivileged_port_start=1024',
         '-p', '127.0.0.1:23290:22', 'sshlite-roadmap-alpine-bare');
-      await until(async () => (await docker('exec', name, 'sh', '-c', 'grep -c ":0016 " /proc/net/tcp || true')).trim() !== '0', 30_000);
     }, 60_000);
 
     afterAll(async () => {

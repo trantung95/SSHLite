@@ -8,7 +8,7 @@ import { FTPConnection } from '../connection/FTPConnection';
 import { FileTreeProvider } from '../providers/FileTreeProvider';
 import { SavedCredential } from '../services/CredentialService';
 import { connectWithRetry } from './ftpTestHelpers';
-import { LAB, labHost } from './labServers';
+import { LAB, labHost, startServer } from './labServers';
 
 /** The connection is registered with the manager, as SSHConnection because the extension does so too. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -68,24 +68,11 @@ export async function throwAway(name: string, service: string, port: number, ...
 
 async function start(name: string, service: string, port: number, options: string[]): Promise<void> {
   const container = `sshlite-roadmap-files-${name}`;
-  removeThrowAway(name);
   // FTP also needs ports for the data, with the same numbers on both sides
   const ftp = service === 'ftp';
   const ports = ftp ? ['-p', `127.0.0.1:${port}:21`, '-p', `127.0.0.1:${port + 1}-${port + 9}:${port + 1}-${port + 9}`] : ['-p', `127.0.0.1:${port}:22`];
   const command = ftp ? ['vsftpd', '/etc/vsftpd.lab.conf', `-opasv_min_port=${port + 1}`, `-opasv_max_port=${port + 9}`] : [];
-  execFileSync('docker', ['run', '-d', '--name', container, ...ports, ...options, `sshlite-roadmap-${service}:latest`, ...command], { stdio: ['ignore', 'ignore', 'pipe'] });
-  for (let i = 0; i < 100; i++) {
-    const greeting = await new Promise<string>((resolve) => {
-      const socket = net.connect(port, '127.0.0.1');
-      socket.setTimeout(1000, () => socket.destroy());
-      socket.once('data', (data) => { resolve(data.toString()); socket.destroy(); });
-      socket.once('error', () => resolve(''));
-      socket.once('close', () => resolve(''));
-    });
-    if (/^(SSH-|220)/.test(greeting)) { return; }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error(`${container} did not start`);
+  await startServer(container, port, ...ports, ...options, `sshlite-roadmap-${service}:latest`, ...command);
 }
 
 export function removeThrowAway(name: string): void {
