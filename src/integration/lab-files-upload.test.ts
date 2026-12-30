@@ -169,9 +169,9 @@ describe('a server with access control lists', () => {
   let connection: any;
   beforeAll(async () => {
     container = await throwAway('lists', 'rocky', 23154);
-    asRoot(container, 'dnf install -y -q sudo >/dev/null 2>&1; echo "testuser ALL=(ALL) ALL" > /etc/sudoers.d/files; mkdir /srv/www; echo a longer old text > /srv/www/root.txt; chmod 640 /srv/www/root.txt; setfacl -m u:admin:rw /srv/www/root.txt; ln /srv/www/root.txt /srv/www/other');
+    asRoot(container, 'echo "testuser ALL=(ALL) ALL" > /etc/sudoers.d/files; mkdir /srv/www; echo a longer old text > /srv/www/root.txt; chmod 640 /srv/www/root.txt; setfacl -m u:admin:rw /srv/www/root.txt; ln /srv/www/root.txt /srv/www/other');
     connection = await connectLab(23154);
-  }, 180000);
+  });
   afterAll(async () => {
     await connection?.disconnect();
     removeThrowAway('lists');
@@ -212,9 +212,10 @@ describe('a login shell that reads quotes in its own way (fish)', () => {
   let connection: any;
   beforeAll(async () => {
     const container = await throwAway('fish', 'fedora', 23155);
-    asRoot(container, 'dnf install -y -q --setopt=install_weak_deps=False fish >/dev/null 2>&1; usermod -s "$(command -v fish)" testuser; echo "testuser ALL=(ALL) ALL" > /etc/sudoers.d/files');
+    asRoot(container, 'set -e; fish=$(command -v fish); usermod -s "$fish" testuser; echo "testuser ALL=(ALL) ALL" > /etc/sudoers.d/files');
     connection = await connectLab(23155);
-  }, 180000);
+    expect(await connection.exec('echo $FISH_VERSION')).toMatch(/^\d/);
+  });
   afterAll(async () => {
     await connection?.disconnect();
     removeThrowAway('fish');

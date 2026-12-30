@@ -212,13 +212,11 @@ it.each(['ubuntu', 'debian', 'alpineBare'] as const)('%s: jobs end when the serv
 
 describe('Alpine with the program zip', () => {
   const base = '/home/testuser/zipped';
-  let container: string;
   let connection: any;
   beforeAll(async () => {
-    container = await throwAway('zip-alpine', 'alpine-bare', 23156);
-    asRoot(container, 'apk add -q zip');
+    await throwAway('zip-alpine', 'bastion-a', 23156);
     connection = await connectLab(23156);
-  }, 120_000);
+  });
   afterAll(async () => {
     await connection?.disconnect();
     removeThrowAway('zip-alpine');

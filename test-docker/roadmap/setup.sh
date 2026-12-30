@@ -16,7 +16,10 @@ elif command -v apt-get >/dev/null; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server zip unzip xz-utils bzip2 procps busybox
   rm -rf /var/lib/apt/lists/*
 elif command -v dnf >/dev/null; then
-  dnf install -y openssh-server shadow-utils passwd tar gzip zip unzip xz bzip2 procps-ng findutils && dnf clean all
+  # Everything a test needs is installed here: a download during a test makes it depend on the mirror
+  . /etc/os-release
+  extra=''; [ "$ID" != fedora ] || extra=fish
+  dnf install -y openssh-server shadow-utils passwd sudo tar gzip zip unzip xz bzip2 procps-ng findutils $extra && dnf clean all
 elif command -v zypper >/dev/null; then
   zypper --non-interactive install openssh-server shadow tar gzip zip unzip xz bzip2 procps findutils && zypper clean -a
 elif command -v pacman >/dev/null; then
