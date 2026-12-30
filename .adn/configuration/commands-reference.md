@@ -276,4 +276,12 @@ Tree item `contextValue` determines which menu items appear. These values are ma
 | Key | Command | When |
 |-----|---------|------|
 | `Ctrl+Shift+P` | (default) | VS Code command palette |
-| Custom bindings in `contributes.keybindings` | Connect, Terminal, Refresh, etc. | Various |
+| `Ctrl+Shift+C` | Connect | Hosts view has the focus |
+| `Ctrl+Shift+T` | Open Terminal | Any place, while a server is connected |
+| `Ctrl+Shift+R` | Refresh | Remote Files has the focus |
+| `Ctrl+Shift+G` | Go to Path | Remote Files has the focus, connected |
+| `Ctrl+Shift+F` | Filter Loaded Files by Name | Remote Files has the focus, connected |
+| `Ctrl+Shift+S` | Advanced Search | Remote Files has the focus, connected |
+| `F2`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Delete` | Rename, copy, cut, paste, delete | Remote Files has the focus |
+
+On macOS `Cmd` takes the place of `Ctrl`, and delete is `Cmd+Backspace`. A `when` clause must use `focusedView`: `view` is only set in menus.

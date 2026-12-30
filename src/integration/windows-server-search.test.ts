@@ -115,7 +115,7 @@ describeWindowsServer('Windows server: search', () => {
     it('searches a list of files that is longer than a command may be', async () => {
       const many = newFolder('many');
       write(many, Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`${(i * 7919 % 100003).toString(36)}-${(i * 104729 % 1000003).toString(36)}-${i}.txt`, `needle ${i}`])));
-      expect((await search(walk(many), 'needle', { fileList: true })).lines).toEqual(expectedLines(walk(many), /needle/));
+      expect((await search(walk(many), 'needle')).lines).toEqual(expectedLines(walk(many), /needle/));
     });
 
     // [Console]::In stopped after the first packets of a long input, more often than not
@@ -123,7 +123,7 @@ describeWindowsServer('Windows server: search', () => {
       const many = newFolder('list');
       write(many, Object.fromEntries(Array.from({ length: 1200 }, (_, i) => [`${(i * 104729 % 1000003).toString(36)}-${(i * 7919 % 100003).toString(36)}-${i}.txt`, `needle ${i}`])));
       const files = walk(many);
-      const found = await Promise.all([1, 2, 3].map(() => search(files, 'needle', { fileList: true })));
+      const found = await Promise.all([1, 2, 3].map(() => search(files, 'needle')));
       for (const { lines, skipped } of found) {
         expect(lines).toEqual(expectedLines(files, /needle/));
         expect(skipped).toBeUndefined();
@@ -250,8 +250,9 @@ describeWindowsServer('Windows server: search', () => {
     const { rows } = await search(dir, 'needle');
     expect(rows.map((r) => [path.posix.basename(r.path), r.line, r.match!.length])).toEqual([
       ...[39999, 79999, 119999, 159999, 199999].map((i) => ['big.log', i + 1, `needle ${i} é`.length]),
-      ['one line.json', 1, 20_000_006], ['one line.json', 2, 8],
+      ['one line.json', 1, 500], ['one line.json', 2, 8], // the text around the match
     ]);
+    expect(rows[5].match).toContain('needle');
   });
 
   describe('files and folders', () => {
@@ -327,7 +328,7 @@ describeWindowsServer('Windows server: search', () => {
       index.initialize(context);
       const all = local(() => true);
       await expect(index.buildIndex(c, remote(dir))).resolves.toMatchObject({ count: all.length });
-      expect(index.search(c, remote(dir), 'C.TS', false, 0, 'src/**', '')?.results.map((r) => r.path)).toEqual([remote(path.join(dir, 'src', 'lib', 'c.ts'))]);
+      expect((await index.search(c, remote(dir), 'C.TS', false, 0, 'src/**', ''))?.results.map((r) => r.path)).toEqual([remote(path.join(dir, 'src', 'lib', 'c.ts'))]);
       await expect(c.searchIndexed(remote(dir), 'x')).resolves.toBeNull();
     });
   });

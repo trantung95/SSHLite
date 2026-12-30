@@ -13,6 +13,7 @@
 
 import { IRemoteFile, ConnectionState } from '../types';
 import * as vscode from 'vscode';
+import * as path from 'path';
 import { createMockConnection, createMockHostConfig, createMockRemoteFile } from '../__mocks__/testHelpers';
 
 // --- Mock service instances (must be declared before jest.mock calls) ---
@@ -1011,6 +1012,20 @@ describe('FileTreeProvider - Change 8: Smart Reveal', () => {
     provider.dispose();
   });
 
+  /** A server that has these files, and the folders they are in; "~" is its home folder. */
+  function serve(mockConn: any, home: string, files: string[]): void {
+    mockConn.listFiles.mockImplementation(async (folder: string) => {
+      const real = folder === '~' ? home : folder;
+      const names = new Set(files.filter((f) => f.startsWith(path.posix.join(real, '/')))
+        .map((f) => path.posix.relative(real, f).split('/')[0]));
+      if (names.size === 0) { throw new Error('No such file'); }
+      return [...names].map((name) => {
+        const p = path.posix.join(real, name);
+        return createMockRemoteFile(name, { path: p, isDirectory: !files.includes(p), connectionId: 'conn-1' });
+      });
+    });
+  }
+
   describe('revealFile() - Case A: file under currentPath', () => {
     it('should load intermediate dirs and return FileTreeItem without changing currentPath', async () => {
       const mockConn = createMockConnection({ id: 'conn-1' });
@@ -1025,20 +1040,7 @@ describe('FileTreeProvider - Change 8: Smart Reveal', () => {
       // Set current path to ~ which resolves to /home/user
       provider.setCurrentPath('conn-1', '~');
 
-      // Mock listFiles for intermediate directories
-      mockConn.listFiles.mockImplementation(async (remotePath: string) => {
-        if (remotePath === '/home/user') {
-          return [
-            createMockRemoteFile('projects', { path: '/home/user/projects', isDirectory: true, connectionId: 'conn-1' }),
-          ];
-        }
-        if (remotePath === '/home/user/projects') {
-          return [
-            createMockRemoteFile('app.ts', { path: '/home/user/projects/app.ts', connectionId: 'conn-1' }),
-          ];
-        }
-        return [];
-      });
+      serve(mockConn, '/home/user', ['/home/user/projects/app.ts']);
 
       const result = await provider.revealFile('conn-1', '/home/user/projects/app.ts');
 
@@ -1083,7 +1085,7 @@ describe('FileTreeProvider - Change 8: Smart Reveal', () => {
       provider.setCurrentPath('conn-1', '~');
 
       // File is at /var/log/app.log - outside of /home/user
-      mockConn.listFiles.mockResolvedValue([]);
+      serve(mockConn, '/home/user', ['/home/user/a.txt', '/var/log/app.log']);
 
       const result = await provider.revealFile('conn-1', '/var/log/app.log');
 
@@ -1101,6 +1103,59 @@ describe('FileTreeProvider - Change 8: Smart Reveal', () => {
     });
   });
 
+  describe('revealFile() - a listing older than the file', () => {
+    const HOME = '/home/user';
+    let files: string[];
+    let mockConn: any;
+    const listed = (folder: string): number =>
+      mockConn.listFiles.mock.calls.filter((c: string[]) => c[0] === folder).length;
+    /** Show a folder as the tree does: its listing is read and kept. */
+    const load = (folder: string): Promise<unknown> => (provider as any).loadDirectory(mockConn, folder);
+
+    beforeEach(async () => {
+      files = [`${HOME}/sub/old.txt`, '/srv/a.txt'];
+      mockConn = createMockConnection({ id: 'conn-1' });
+      mockConn.resolveHomePath.mockResolvedValue(HOME);
+      serve(mockConn, HOME, files);
+      mockGetConnection.mockReturnValue(mockConn);
+      mockGetAllConnections.mockReturnValue([mockConn]);
+      mockGetAllConnectionsWithReconnecting.mockReturnValue({ active: [mockConn], reconnecting: [] });
+      provider.setCurrentPath('conn-1', '~');
+      await load('~');
+      await load(`${HOME}/sub`);
+      mockConn.listFiles.mockClear();
+    });
+
+    it('reads the folder again, once, and finds the file', async () => {
+      files.push(`${HOME}/sub/new.txt`);
+      expect((await provider.revealFile('conn-1', `${HOME}/sub/new.txt`))?.file.path).toBe(`${HOME}/sub/new.txt`);
+      expect(listed(`${HOME}/sub`)).toBe(1);
+      expect((provider as any).getCached('conn-1', `${HOME}/sub`).map((f: IRemoteFile) => f.name)).toEqual(['old.txt', 'new.txt']);
+    });
+
+    it('also when a folder above the file is new', async () => {
+      files.push(`${HOME}/fresh/a.txt`);
+      expect(await provider.revealFile('conn-1', `${HOME}/fresh/a.txt`)).toBeDefined();
+      expect((provider as any).getCached('conn-1', '~').map((f: IRemoteFile) => f.name)).toEqual(['sub', 'fresh']);
+    });
+
+    it('checks the listing on screen: "~" is not the same as the home folder by its full name', async () => {
+      files.push(`${HOME}/new.txt`);
+      await load(HOME);
+      expect(await provider.revealFile('conn-1', `${HOME}/new.txt`)).toBeDefined();
+      expect((provider as any).getCached('conn-1', '~').map((f: IRemoteFile) => f.name)).toEqual(['sub', 'new.txt']);
+    });
+
+    it.each([`${HOME}/sub/gone.txt`, `${HOME}/gone/a.txt`, '/srv/gone.txt'])(
+      '%s does not exist: no row to reveal, and the tree stays where it is',
+      async (file) => {
+        expect(await provider.revealFile('conn-1', file)).toBeUndefined();
+        expect(provider.getCurrentPath('conn-1')).toBe('~');
+        expect(mockConn.listFiles.mock.calls.length).toBeLessThanOrEqual(2);
+      }
+    );
+  });
+
   describe('loadIntermediateDirs()', () => {
     it('should cache all directories between fromPath and toPath', async () => {
       const mockConn = createMockConnection({ id: 'conn-1' });
@@ -1110,29 +1165,7 @@ describe('FileTreeProvider - Change 8: Smart Reveal', () => {
       // But we can verify the caching behavior by checking listFiles calls
 
       mockConn.resolveHomePath.mockResolvedValue('/home');
-      mockConn.listFiles.mockImplementation(async (remotePath: string) => {
-        if (remotePath === '/home') {
-          return [
-            createMockRemoteFile('user', { path: '/home/user', isDirectory: true, connectionId: 'conn-1' }),
-          ];
-        }
-        if (remotePath === '/home/user') {
-          return [
-            createMockRemoteFile('projects', { path: '/home/user/projects', isDirectory: true, connectionId: 'conn-1' }),
-          ];
-        }
-        if (remotePath === '/home/user/projects') {
-          return [
-            createMockRemoteFile('src', { path: '/home/user/projects/src', isDirectory: true, connectionId: 'conn-1' }),
-          ];
-        }
-        if (remotePath === '/home/user/projects/src') {
-          return [
-            createMockRemoteFile('app.ts', { path: '/home/user/projects/src/app.ts', connectionId: 'conn-1' }),
-          ];
-        }
-        return [];
-      });
+      serve(mockConn, '/home', ['/home/user/projects/src/app.ts']);
 
       provider.setCurrentPath('conn-1', '~');
       mockGetAllConnections.mockReturnValue([mockConn]);
@@ -1177,7 +1210,7 @@ describe('FileTreeProvider - Change 8: Smart Reveal', () => {
 
       // This should not throw - it gracefully handles permission errors
       const result = await provider.revealFile('conn-1', '/restricted/secret/file.txt');
-      expect(result).toBeDefined();
+      expect(result).toBeUndefined(); // no row to reveal: the caller tells the user
     });
   });
 
@@ -1192,7 +1225,7 @@ describe('FileTreeProvider - Change 8: Smart Reveal', () => {
         reconnecting: [],
       });
 
-      mockConn.listFiles.mockResolvedValue([]);
+      serve(mockConn, '/home/user', ['/home/user/a.txt', '/var/log/app.log']);
 
       provider.setCurrentPath('conn-1', '~');
 
@@ -1218,11 +1251,7 @@ describe('FileTreeProvider - Change 8: Smart Reveal', () => {
         reconnecting: [],
       });
 
-      const listFilesCalls: string[] = [];
-      mockConn.listFiles.mockImplementation(async (remotePath: string) => {
-        listFilesCalls.push(remotePath);
-        return [];
-      });
+      serve(mockConn, '/home/admin', ['/home/admin/a.txt', '/etc/nginx/nginx.conf']);
 
       provider.setCurrentPath('conn-1', '~');
 
@@ -1232,6 +1261,7 @@ describe('FileTreeProvider - Change 8: Smart Reveal', () => {
       // Should have loaded ancestor dirs for:
       // Original path /home/admin: /, /home, /home/admin
       // Target parent /etc/nginx: /, /etc, /etc/nginx
+      const listFilesCalls = mockConn.listFiles.mock.calls.map((c: unknown[]) => c[0]);
       expect(listFilesCalls).toContain('/');
       expect(listFilesCalls).toContain('/home');
       expect(listFilesCalls).toContain('/home/admin');
@@ -1285,7 +1315,7 @@ describe('FileTreeProvider - Change 8: Smart Reveal', () => {
         reconnecting: [],
       });
 
-      mockConn.listFiles.mockResolvedValue([]);
+      serve(mockConn, '/home/user', ['/home/user/a.txt', '/var/log/app.log']);
       provider.setCurrentPath('conn-1', '~');
 
       // When exec fails, resolvedCurrentPath stays as ~

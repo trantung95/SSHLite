@@ -12,7 +12,7 @@ import { StringDecoder } from 'string_decoder';
 import type { ClientChannel } from 'ssh2';
 import { infoLog } from '../utils/diagnosticLog';
 import { powerShellCommand, quoteForPowerShell, withoutProgress } from '../utils/windowsServer';
-import { createNameMatcher, createPathFilter, translateRegex, type PathFilter } from './searchCommandBuilder';
+import { createNameMatcher, createPathFilter, translateRegex, withWordEdges, type PathFilter } from './searchCommandBuilder';
 
 export interface WindowsSearchOptions {
   searchPaths: string[];
@@ -28,6 +28,8 @@ export interface WindowsSearchOptions {
   findType: 'f' | 'd' | 'both';
   patternRoot?: string;
   signal?: AbortSignal;
+  /** Told of every row when it arrives. */
+  onRow?: (row: WindowsSearchOutcome['rows'][number]) => void;
 }
 
 export interface WindowsSearchOutcome {
@@ -52,8 +54,9 @@ const notIn = (not: string, inRun: boolean) => (inRun ? `[^${not}\\n]` : oneChar
 /**
  * Include or exclude patterns as one .NET regex for "/path/below/folder", or '' for none. It may
  * let through too much but never too little: a pattern that it cannot say is left to the client.
+ * `starts` are the search folders, for patterns that are written as a whole path.
  */
-export function roughPathRegex(raw: string, kind: 'include' | 'exclude'): string {
+export function roughPathRegex(raw: string, kind: 'include' | 'exclude', starts: string[] = []): string {
   const patterns: string[] = [];
   let depth = 0;
   let current = '';
@@ -76,13 +79,23 @@ export function roughPathRegex(raw: string, kind: 'include' | 'exclude'): string
       if (kind === 'include') return '';
       continue;
     }
+    const start = starts.filter((s) => s !== '/' && (p === s || p.startsWith(`${s}/`))).sort((a, b) => b.length - a.length)[0];
+    if (start) {
+      if (kind === 'exclude' && starts.length > 1) continue; // for one of the folders only
+      p = p.slice(start.length);
+    }
+    if (/^\.?\/*$/.test(p)) { // the search folder itself
+      if (kind === 'include') return '';
+      continue;
+    }
     let anchored = /^\.?\//.test(p);
-    p = p.replace(/^\.?\/+/, '');
-    if (p.endsWith('/')) p = p.replace(/\/+$/, '') + (kind === 'include' ? '/**' : '');
+    p = anchored ? p.replace(/^\.?\/+/, '') : p.replace(/^\./, '*.');
+    p = p.replace(/\/+$/, '');
     while (p.startsWith('**/')) {
       anchored = false;
       p = p.slice(3);
     }
+    if (kind === 'include') p = p.replace(/(^|\/)\*$/, '$1**');
     const segments = p.split('/');
     let regex = '';
     segments.forEach((segment, i) => {
@@ -90,7 +103,7 @@ export function roughPathRegex(raw: string, kind: 'include' | 'exclude'): string
       if (segment === '**' && (anchored || segments.length > 1)) regex += last ? '.*' : '(?:.*/)?';
       else regex += segmentRegex(segment) + (last ? '' : '/');
     });
-    parts.push(`${anchored ? '^' : ''}/${regex}$`);
+    parts.push(`${anchored ? '^' : ''}/${regex}${kind === 'include' && segments[segments.length - 1] !== '**' ? '(?:/.*)?' : ''}$`);
   }
   return parts.join('|');
 }
@@ -128,14 +141,18 @@ const RIPGREP_CLASSES: Array<[string, string]> = [
  * equal in .NET.
  */
 export function toDotNetRegex(pattern: string, isRegex: boolean, wholeWord = false): string {
-  const lines = pattern.split('\n').map((line) => (isRegex ? fromStartOfRun(convertRegex(translateRegex(line, 'rg')), wholeWord) : escapeRegex(line)));
+  const lines = pattern.split('\n').map((line) => {
+    const regex = isRegex ? line : escapeRegex(line);
+    const edged = wholeWord ? withWordEdges(regex) : regex;
+    return isRegex ? fromStartOfRun(convertRegex(translateRegex(edged, 'rg'))) : edged;
+  });
   const all = lines.length > 1 ? lines.map((l) => `(?:${l})`).join('|') : lines[0];
   try {
-    new RegExp(all.replace(/-\[\\n\]\]/g, ']')); // finds a missing bracket before it costs a command, or "a)(b" becomes valid below
+    new RegExp(all.replace(/-\[\\n\]\]/g, ']')); // finds a missing bracket before it costs a command
   } catch (err) {
     throw new Error((err as Error).message.replace(/^Invalid regular expression: .*: /s, ''));
   }
-  return wholeWord ? `(?<!\\w)(?:${all})(?!\\w)` : all;
+  return all;
 }
 
 /**
@@ -143,7 +160,7 @@ export function toDotNetRegex(pattern: string, isRegex: boolean, wholeWord = fal
  * it matches from the start of a run of such characters. .NET does not know that and tries from
  * every character, which took minutes for a log with long lines.
  */
-function fromStartOfRun(regex: string, wholeWord: boolean): string {
+function fromStartOfRun(regex: string): string {
   const alternatives = [''];
   let depth = 0;
   for (const token of regex.match(/\\.|\[(?:\\.|[^\]\\])*\]|[^]/g) ?? []) {
@@ -155,8 +172,7 @@ function fromStartOfRun(regex: string, wholeWord: boolean): string {
   return alternatives.map((text) => {
     const run = /^(\.|\\w|\[(?:\\.|[^\]\\])+\])[*+]/.exec(text)?.[1];
     if (run === '.') return `^${text}`;
-    // A whole word may begin inside the run
-    return run && !wholeWord ? `(?<!${run})${text}` : text;
+    return run ? `(?<!${run})${text}` : text;
   }).join('|');
 }
 
@@ -413,11 +429,12 @@ $line=(New-Object IO.StreamReader((New-Object IO.FileStream((New-Object Microsof
  */
 export function buildWindowsSearch(o: WindowsSearchOptions, starts: string[], find: string, secondsToArrive = 300): { command: string; input: string } {
   const literal = (value: string | number | boolean) => (typeof value === 'string' ? quoteForPowerShell(value) : typeof value === 'number' ? value : `$${value}`);
+  const roots = o.patternRoot ? [o.patternRoot] : starts;
   const values: Record<string, string | number | boolean> = {
     find, root: o.patternRoot ?? '', max: o.maxResults,
     // CultureInvariant; IgnoreCase; Multiline and Compiled
     flags: 512 + (o.caseSensitive ? 0 : 1) + (o.searchContent ? 10 : 0),
-    include: roughPathRegex(o.filePattern, 'include'), exclude: roughPathRegex(o.excludePattern, 'exclude'),
+    include: roughPathRegex(o.filePattern, 'include', roots), exclude: roughPathRegex(o.excludePattern, 'exclude', roots),
     files: o.findType !== 'd', folders: o.findType !== 'f',
   };
   const script = [
@@ -437,12 +454,15 @@ const MAX_SLOW_FILES = 3;
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 
 /** Does a live search of `start` return this path? Folders above `start` and itself are never excluded. */
-function createRowFilter(filter: PathFilter, patternRoot = ''): (path: string, start: string) => boolean {
+function createRowFilter(include: string, exclude: string, patternRoot = ''): (path: string, start: string) => boolean {
+  const filters = new Map<string, PathFilter>();
   let folder = '';
   let folderExcluded = false;
   return (path, start) => {
     const root = (patternRoot || start).replace(/\/$/, '');
     const rel = path.slice(root.length + 1) || nameOf(path);
+    const filter = filters.get(root) ?? createPathFilter(include, exclude, root);
+    filters.set(root, filter);
     if (!filter.includes(rel)) return false;
     if (path === start) return true;
     if (filter.excludes(rel)) return false;
@@ -490,7 +510,7 @@ export async function searchWindowsServer(
   const { command, input } = buildWindowsSearch({ ...options, patternRoot }, starts, find);
   const { signal, searchContent, maxResults } = options;
   const { rows } = outcome;
-  const accepts = createRowFilter(createPathFilter(options.filePattern, options.excludePattern), patternRoot);
+  const accepts = createRowFilter(options.filePattern, options.excludePattern, patternRoot);
   const nameMatches = createNameMatcher(options.pattern, options.caseSensitive);
   const stream = await exec(command);
 
@@ -506,6 +526,7 @@ export async function searchWindowsServer(
   };
   const add = (row: WindowsSearchOutcome['rows'][number]) => {
     rows.push(row);
+    options.onRow?.(row);
     if (maxResults > 0 && rows.length >= maxResults) {
       limitReached = true;
       stop();
@@ -535,7 +556,7 @@ export async function searchWindowsServer(
       case 'E': ended = true; break;
     }
   };
-  const pathOnly = createRowFilter(createPathFilter('', options.excludePattern), patternRoot);
+  const pathOnly = createRowFilter('', options.excludePattern, patternRoot);
   const excluded = (path: string) => !pathOnly(path, start);
 
   const errors: Buffer[] = [];

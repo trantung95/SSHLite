@@ -1,0 +1,34 @@
+# The search against the sshd of a real Mac, on 127.0.0.1 of the runner. By hand only.
+name: macOS search
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  search:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        tools: [macos, brew] # only what macOS has, and with ripgrep and fd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - if: matrix.tools == 'brew'
+        run: |
+          brew install -q ripgrep fd
+          echo 'export PATH=/opt/homebrew/bin:$PATH' >> ~/.zshenv
+          echo 'export PATH=/opt/homebrew/bin:$PATH' >> ~/.bashrc
+      - name: Start the SSH server
+        run: |
+          D=$HOME/sshlite-mac; mkdir -p $D; cd $D
+          ssh-keygen -q -t ed25519 -N '' -f host_key; ssh-keygen -q -t ed25519 -N '' -f user_key
+          cp user_key.pub authorized_keys; chmod 600 authorized_keys
+          printf 'Port 2222\nListenAddress 127.0.0.1\nHostKey %s/host_key\nAuthorizedKeysFile %s/authorized_keys\nStrictModes no\nUsePAM no\nPidFile none\nMaxSessions 50\nSubsystem sftp internal-sftp\n' $D $D > cfg
+          /usr/sbin/sshd -f $D/cfg -E $D/log
+          echo "SSHLITE_MACOS_SERVER={\"port\":2222,\"dir\":\"$D\",\"username\":\"$USER\"}" >> $GITHUB_ENV
+      - run: npx jest --config jest.macos.config.js --no-coverage --forceExit

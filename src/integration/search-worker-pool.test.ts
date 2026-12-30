@@ -1,16 +1,8 @@
 /**
- * Search Worker Pool Integration Tests
- *
- * Tests the file-level worker pool search flow across SearchPanel + SSHConnection:
- * - Worker pool correctly discovers files via listEntries() and searches via searchFiles()
- * - Directory traversal at multiple levels with file batching
- * - Correct progressive searchBatch messages (totalCount grows, completedCount increases)
- * - Fallback to recursive grep when listEntries fails
- * - System dir exclusion at root / with worker pool
- * - Multi-server parallel search with worker pools
- * - File pattern filtering at listing stage
- * - Byte-based batching for cross-OS command line safety
- * - Max results hit stops workers early
+ * One search over several servers and folders, from SearchPanel to the connection:
+ * - one command per picked folder, with the patterns as they were typed
+ * - searchBatch messages whose numbers add up
+ * - a folder that fails does not hide the results of the others
  */
 
 import { SearchPanel } from '../webviews/SearchPanel';
@@ -72,7 +64,7 @@ interface ServerSearchEntry {
   checked: boolean;
   connected: boolean;
   disabled: boolean;
-  searchPaths: Array<{ path: string; isFile?: boolean; redundantOf?: string }>;
+  searchPaths: Array<{ path: string; isFile?: boolean }>;
   status?: 'connecting' | 'failed';
   error?: string;
   credential: null;
@@ -89,7 +81,7 @@ function createServerEntry(overrides: Partial<ServerSearchEntry> & { id: string;
   };
 }
 
-describe('Integration: Search Worker Pool', () => {
+describe('Integration: search over servers and folders', () => {
   let panel: SearchPanel;
 
   beforeEach(() => {
@@ -112,334 +104,63 @@ describe('Integration: Search Worker Pool', () => {
     return (panel as any).performSearch(query, include, exclude, caseSensitive, regex, findFiles);
   }
 
-  describe('directory traversal with file batching', () => {
-    it('should discover and search files across 3 directory levels', async () => {
-      setMockConfig('sshLite.searchParallelProcesses', 2);
-
-      const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
-      const conn = createMockConnection({ id: 'svr1', host });
-
-      // Level 0: /opt has 2 files and 1 subdir
-      // Level 1: /opt/lib has 3 files and 1 subdir
-      // Level 2: /opt/lib/deep has 1 file, no subdirs
-      (conn.listEntries as jest.Mock)
-        .mockResolvedValueOnce({ files: ['/opt/readme.md', '/opt/config.ts'], dirs: ['/opt/lib'] })
-        .mockResolvedValueOnce({ files: ['/opt/lib/a.ts', '/opt/lib/b.ts', '/opt/lib/c.ts'], dirs: ['/opt/lib/deep'] })
-        .mockResolvedValueOnce({ files: ['/opt/lib/deep/d.ts'], dirs: [] });
-
-      // searchFiles returns results for each batch
-      (conn.searchFiles as jest.Mock)
-        .mockResolvedValueOnce([{ path: '/opt/config.ts', line: 5, match: 'hello' }])
-        .mockResolvedValueOnce([{ path: '/opt/lib/a.ts', line: 1, match: 'hello' }])
-        .mockResolvedValueOnce([{ path: '/opt/lib/deep/d.ts', line: 10, match: 'hello' }]);
-
-      panel.setServerList([createServerEntry({
-        id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/opt' }],
-      })]);
-      panel.setConnectionResolver(() => conn as any);
-
-      const postMessageSpy = setupMockPanel();
-      await performSearch('hello');
-
-      // Verify listEntries was called for all 3 levels
-      expect(conn.listEntries).toHaveBeenCalledTimes(3);
-      expect(conn.listEntries).toHaveBeenCalledWith('/opt', undefined);
-      expect(conn.listEntries).toHaveBeenCalledWith('/opt/lib', undefined);
-      expect(conn.listEntries).toHaveBeenCalledWith('/opt/lib/deep', undefined);
-
-      // Verify searchFiles was called with file arrays (not directory paths)
-      expect(conn.searchFiles).toHaveBeenCalledTimes(3);
-      expect(conn.searchFiles).toHaveBeenCalledWith(
-        expect.arrayContaining(['/opt/config.ts', '/opt/readme.md']),
-        'hello',
-        expect.any(Object)
-      );
-
-      // Verify progressive results
-      const batches = postMessageSpy.mock.calls.filter((c: any[]) => c[0].type === 'searchBatch');
-      expect(batches.length).toBeGreaterThanOrEqual(6); // 3 dir listings + 3 file searches
-
-      // Final batch should be done
-      const lastBatch = batches[batches.length - 1][0];
-      expect(lastBatch.done).toBe(true);
-      expect(lastBatch.totalResults).toBe(3);
+  /** Connected servers with picked folders; `answer` stands for the server side */
+  function setup(servers: Record<string, string[]>, answer: (folder: string, id: string) => Promise<any[]>) {
+    const conns = Object.keys(servers).map((id) => {
+      const conn = createMockConnection({ id, host: createMockHostConfig({ id, name: id }) });
+      (conn.searchFiles as jest.Mock).mockImplementation((folder: string) => answer(folder, id));
+      return conn;
     });
+    panel.setServerList(conns.map((conn) => createServerEntry({
+      id: conn.id, hostConfig: conn.host as any, searchPaths: servers[conn.id].map((path) => ({ path })),
+    })));
+    panel.setConnectionResolver((id) => conns.find((c) => c.id === id) as any);
+    const spy = setupMockPanel();
+    return {
+      calls: conns.map((conn) => (conn.searchFiles as jest.Mock).mock.calls),
+      batches: () => spy.mock.calls.map((c) => c[0]).filter((m) => m.type === 'searchBatch'),
+    };
+  }
+  const hit = (path: string) => ({ path, line: 1, match: 'hit' });
 
-    it('should handle directories with only subdirs (no files)', async () => {
-      setMockConfig('sshLite.searchParallelProcesses', 2);
-
-      const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
-      const conn = createMockConnection({ id: 'svr1', host });
-
-      // /root has only subdirs, no files
-      (conn.listEntries as jest.Mock)
-        .mockResolvedValueOnce({ files: [], dirs: ['/root/sub1', '/root/sub2'] })
-        .mockResolvedValueOnce({ files: ['/root/sub1/a.ts'], dirs: [] })
-        .mockResolvedValueOnce({ files: ['/root/sub2/b.ts'], dirs: [] });
-
-      (conn.searchFiles as jest.Mock).mockResolvedValue([]);
-
-      panel.setServerList([createServerEntry({
-        id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/root' }],
-      })]);
-      panel.setConnectionResolver(() => conn as any);
-
-      setupMockPanel();
-      await performSearch('test');
-
-      // Should traverse all levels
-      expect(conn.listEntries).toHaveBeenCalledTimes(3);
-      // searchFiles called for files in sub1 and sub2
-      expect(conn.searchFiles).toHaveBeenCalledTimes(2);
-    });
-
-    it('should handle empty directories gracefully', async () => {
-      setMockConfig('sshLite.searchParallelProcesses', 2);
-
-      const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
-      const conn = createMockConnection({ id: 'svr1', host });
-
-      (conn.listEntries as jest.Mock).mockResolvedValue({ files: [], dirs: [] });
-
-      panel.setServerList([createServerEntry({
-        id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/empty' }],
-      })]);
-      panel.setConnectionResolver(() => conn as any);
-
-      const postMessageSpy = setupMockPanel();
-      await performSearch('test');
-
-      // Should not crash, searchFiles should not be called
-      expect(conn.searchFiles).not.toHaveBeenCalled();
-
-      // Should still send a searchBatch (dir listing completed)
-      const batches = postMessageSpy.mock.calls.filter((c: any[]) => c[0].type === 'searchBatch');
-      expect(batches.length).toBeGreaterThanOrEqual(1);
-      expect(batches[batches.length - 1][0].done).toBe(true);
-    });
+  it.each([1, 2, 10])('runs one command per folder on every server (%s workers)', async (workers) => {
+    setMockConfig('sshLite.searchParallelProcesses', workers);
+    const s = setup({ svr1: ['/opt', '/srv'], svr2: ['/home'] }, async (folder) => [hit(`${folder}/a.ts`)]);
+    await performSearch('hit');
+    expect(s.calls.map((calls) => calls.map((c) => c[0]))).toEqual([['/opt', '/srv'], ['/home']]);
+    expect(s.batches().flatMap((m) => m.results.map((r: any) => `${r.connectionId}:${r.path}`)).sort())
+      .toEqual(['svr1:/opt/a.ts', 'svr1:/srv/a.ts', 'svr2:/home/a.ts']);
+    expect(s.batches().pop()).toMatchObject({ done: true, totalResults: 3, completedCount: 3, totalCount: 3 });
   });
 
-  describe('fallback behavior', () => {
-    it('should fall back to recursive grep when listEntries fails', async () => {
-      setMockConfig('sshLite.searchParallelProcesses', 2);
-
-      const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
-      const conn = createMockConnection({ id: 'svr1', host });
-
-      (conn.listEntries as jest.Mock).mockRejectedValue(new Error('Permission denied'));
-      (conn.searchFiles as jest.Mock).mockResolvedValue([
-        { path: '/opt/found.ts', line: 1, match: 'test' },
-      ]);
-
-      panel.setServerList([createServerEntry({
-        id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/opt' }],
-      })]);
-      panel.setConnectionResolver(() => conn as any);
-
-      setupMockPanel();
-      await performSearch('test');
-
-      // Should fall back to recursive grep on the directory
-      expect(conn.searchFiles).toHaveBeenCalledTimes(1);
-      expect(conn.searchFiles).toHaveBeenCalledWith('/opt', 'test', expect.any(Object));
-    });
-
-    it('should use single search when parallelProcesses = 1', async () => {
-      setMockConfig('sshLite.searchParallelProcesses', 1);
-
-      const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
-      const conn = createMockConnection({ id: 'svr1', host });
-      (conn.searchFiles as jest.Mock).mockResolvedValue([]);
-
-      panel.setServerList([createServerEntry({
-        id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/opt' }],
-      })]);
-      panel.setConnectionResolver(() => conn as any);
-
-      setupMockPanel();
-      await performSearch('test');
-
-      // Should NOT use worker pool
-      expect(conn.listEntries).not.toHaveBeenCalled();
-      expect(conn.searchFiles).toHaveBeenCalledWith('/opt', 'test', expect.any(Object));
-    });
+  it('counts the finished folders up to the total, and ends once', async () => {
+    const s = setup({ svr1: ['/a', '/b', '/c', '/d'] }, async (folder) => (folder === '/c' ? [] : [hit(`${folder}/x`)]));
+    await performSearch('hit');
+    const batches = s.batches();
+    expect(batches.map((m) => m.completedCount)).toEqual([1, 2, 3, 4]);
+    expect(batches.map((m) => m.totalCount)).toEqual([4, 4, 4, 4]);
+    expect(batches.map((m) => m.done)).toEqual([false, false, false, true]);
   });
 
-  describe('multi-server parallel worker pools', () => {
-    it('should run independent worker pools per server', async () => {
-      setMockConfig('sshLite.searchParallelProcesses', 2);
-
-      const host1 = createMockHostConfig({ id: 'svr1', name: 'Server1' });
-      const host2 = createMockHostConfig({ id: 'svr2', name: 'Server2' });
-      const conn1 = createMockConnection({ id: 'svr1', host: host1 });
-      const conn2 = createMockConnection({ id: 'svr2', host: host2 });
-
-      // Server 1: /opt → 2 files
-      (conn1.listEntries as jest.Mock).mockResolvedValue({
-        files: ['/opt/s1-a.ts', '/opt/s1-b.ts'], dirs: [],
-      });
-      (conn1.searchFiles as jest.Mock).mockResolvedValue([
-        { path: '/opt/s1-a.ts', line: 1, match: 'found' },
-      ]);
-
-      // Server 2: /home → 3 files
-      (conn2.listEntries as jest.Mock).mockResolvedValue({
-        files: ['/home/s2-x.ts', '/home/s2-y.ts', '/home/s2-z.ts'], dirs: [],
-      });
-      (conn2.searchFiles as jest.Mock).mockResolvedValue([
-        { path: '/home/s2-x.ts', line: 5, match: 'found' },
-      ]);
-
-      panel.setServerList([
-        createServerEntry({ id: 'svr1', hostConfig: host1, connected: true, searchPaths: [{ path: '/opt' }] }),
-        createServerEntry({ id: 'svr2', hostConfig: host2, connected: true, searchPaths: [{ path: '/home' }] }),
-      ]);
-      panel.setConnectionResolver((id) => {
-        if (id === 'svr1') return conn1 as any;
-        if (id === 'svr2') return conn2 as any;
-        return undefined;
-      });
-
-      const postMessageSpy = setupMockPanel();
-      await performSearch('found');
-
-      // Both servers should have used worker pools
-      expect(conn1.listEntries).toHaveBeenCalled();
-      expect(conn2.listEntries).toHaveBeenCalled();
-
-      // Both servers should have searched files
-      expect(conn1.searchFiles).toHaveBeenCalled();
-      expect(conn2.searchFiles).toHaveBeenCalled();
-
-      // Final batch should show results from both servers
-      const batches = postMessageSpy.mock.calls.filter((c: any[]) => c[0].type === 'searchBatch');
-      const lastBatch = batches[batches.length - 1][0];
-      expect(lastBatch.done).toBe(true);
-      expect(lastBatch.totalResults).toBe(2);
-    });
+  it('shows and counts a row once that two folders find', async () => {
+    const s = setup({ svr1: ['/opt', '/opt/lib'] }, async () => [hit('/opt/lib/a.ts')]);
+    await performSearch('hit');
+    expect(s.batches().flatMap((m) => m.results)).toHaveLength(1);
+    expect(s.batches().pop().totalResults).toBe(1);
   });
 
-  describe('progressive message accuracy', () => {
-    it('should track totalCount correctly as directory tree is explored', async () => {
-      setMockConfig('sshLite.searchParallelProcesses', 1); // Single worker for predictable ordering
-
-      const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
-      const conn = createMockConnection({ id: 'svr1', host });
-
-      // /opt: 2 files, 2 subdirs
-      // /opt/a: 1 file, 0 subdirs
-      // /opt/b: 1 file, 0 subdirs
-      (conn.listEntries as jest.Mock)
-        .mockResolvedValueOnce({ files: ['/opt/f1.ts', '/opt/f2.ts'], dirs: ['/opt/a', '/opt/b'] })
-        .mockResolvedValueOnce({ files: ['/opt/a/f3.ts'], dirs: [] })
-        .mockResolvedValueOnce({ files: ['/opt/b/f4.ts'], dirs: [] });
-      (conn.searchFiles as jest.Mock).mockResolvedValue([]);
-
-      panel.setServerList([createServerEntry({
-        id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/opt' }],
-      })]);
-      panel.setConnectionResolver(() => conn as any);
-
-      const postMessageSpy = setupMockPanel();
-      await performSearch('test');
-
-      const batches = postMessageSpy.mock.calls
-        .filter((c: any[]) => c[0].type === 'searchBatch')
-        .map((c: any[]) => ({
-          completedCount: c[0].completedCount,
-          totalCount: c[0].totalCount,
-          done: c[0].done,
-          results: c[0].results.length,
-        }));
-
-      // Final batch must be done
-      expect(batches[batches.length - 1].done).toBe(true);
-      expect(batches[batches.length - 1].completedCount).toBe(batches[batches.length - 1].totalCount);
-
-      // completedCount should always be ≤ totalCount
-      for (const batch of batches) {
-        expect(batch.completedCount).toBeLessThanOrEqual(batch.totalCount);
-      }
-    });
-
-    it('should deduplicate results across file batches', async () => {
-      setMockConfig('sshLite.searchParallelProcesses', 2);
-
-      const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
-      const conn = createMockConnection({ id: 'svr1', host });
-
-      (conn.listEntries as jest.Mock).mockResolvedValue({
-        files: ['/opt/a.ts', '/opt/b.ts'], dirs: [],
-      });
-
-      // Return same result from both batches (duplicate)
-      const sameResult = { path: '/opt/a.ts', line: 1, match: 'dup' };
-      (conn.searchFiles as jest.Mock).mockResolvedValue([sameResult]);
-
-      panel.setServerList([createServerEntry({
-        id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/opt' }],
-      })]);
-      panel.setConnectionResolver(() => conn as any);
-
-      const postMessageSpy = setupMockPanel();
-      await performSearch('dup');
-
-      const batches = postMessageSpy.mock.calls.filter((c: any[]) => c[0].type === 'searchBatch');
-      const lastBatch = batches[batches.length - 1][0];
-
-      // totalResults should deduplicate (same path:line from same connection)
-      expect(lastBatch.totalResults).toBe(1); // not 2
-    });
+  it.each(['*.ts', '*.{ts,tsx}'])('hands the include pattern %s to the connection as typed', async (include) => {
+    const s = setup({ svr1: ['/opt'] }, async () => []);
+    await performSearch('hit', include);
+    expect(s.calls[0][0][2].filePattern).toBe(include);
   });
 
-  describe('file pattern filtering', () => {
-    it('should pass simple include pattern to listEntries', async () => {
-      setMockConfig('sshLite.searchParallelProcesses', 2);
-
-      const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
-      const conn = createMockConnection({ id: 'svr1', host });
-      (conn.listEntries as jest.Mock).mockResolvedValue({ files: [], dirs: [] });
-      (conn.searchFiles as jest.Mock).mockResolvedValue([]);
-
-      panel.setServerList([createServerEntry({
-        id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/opt' }],
-      })]);
-      panel.setConnectionResolver(() => conn as any);
-
-      setupMockPanel();
-      await performSearch('test', '*.ts');
-
-      // Simple pattern should be passed to listEntries
-      expect(conn.listEntries).toHaveBeenCalledWith('/opt', '*.ts');
+  it('keeps the results of the other folders when one fails', async () => {
+    const s = setup({ svr1: ['/bad', '/good'] }, async (folder) => {
+      if (folder === '/bad') throw new Error('Permission denied');
+      return [hit('/good/a.ts')];
     });
-
-    it('should NOT pass brace patterns to listEntries (find doesnt support them)', async () => {
-      setMockConfig('sshLite.searchParallelProcesses', 2);
-
-      const host = createMockHostConfig({ id: 'svr1', name: 'Server1' });
-      const conn = createMockConnection({ id: 'svr1', host });
-      (conn.listEntries as jest.Mock).mockResolvedValue({ files: [], dirs: [] });
-      (conn.searchFiles as jest.Mock).mockResolvedValue([]);
-
-      panel.setServerList([createServerEntry({
-        id: 'svr1', hostConfig: host, connected: true,
-        searchPaths: [{ path: '/opt' }],
-      })]);
-      panel.setConnectionResolver(() => conn as any);
-
-      setupMockPanel();
-      await performSearch('test', '*.{ts,tsx}');
-
-      // Brace pattern should NOT be passed to listEntries
-      expect(conn.listEntries).toHaveBeenCalledWith('/opt', undefined);
-    });
+    await performSearch('hit');
+    expect(s.batches().pop()).toMatchObject({ done: true, totalResults: 1, completedCount: 2, totalCount: 2 });
   });
 });

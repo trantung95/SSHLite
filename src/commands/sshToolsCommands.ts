@@ -21,7 +21,11 @@ export interface ToolsContext {
   envProvider: RemoteEnvDocumentProvider;
   cronProvider: RemoteCronDocumentProvider;
   outputChannel: vscode.OutputChannel;
+  /** Told which connections the user picked for a tool. */
+  onPicked?: (connectionId: string) => void;
 }
+
+let onPicked: ToolsContext['onPicked'];
 
 export function getConnectedConnections(): SSHConnection[] {
   // Every SSH Tool runs a remote command (exec). Exclude FTP connections so the
@@ -78,6 +82,12 @@ function rowName(arg: unknown): string {
 }
 
 export async function pickConnection(prompt: string, preselect?: unknown): Promise<SSHConnection | undefined> {
+  const connection = await askForConnection(prompt, preselect);
+  if (connection) onPicked?.(connection.id);
+  return connection;
+}
+
+async function askForConnection(prompt: string, preselect?: unknown): Promise<SSHConnection | undefined> {
   const resolved = resolvePreselect(preselect);
   if (resolved && resolved.length === 0) {
     // Never fall back to another server: the user clicked this one.
@@ -109,10 +119,13 @@ export async function pickMultiConnection(prompt: string): Promise<SSHConnection
     conns.map((c) => ({ label: c.host.name, description: `${c.host.username}@${c.host.host}`, conn: c, picked: true })),
     { placeHolder: prompt, canPickMany: true, ignoreFocusOut: true }
   );
-  return picks ? picks.map((p: any) => p.conn) : [];
+  const connections: SSHConnection[] = picks ? picks.map((p: any) => p.conn) : [];
+  for (const connection of connections) onPicked?.(connection.id);
+  return connections;
 }
 
 export function registerSshToolsCommands(ctx: ToolsContext): vscode.Disposable[] {
+  onPicked = ctx.onPicked;
   const disposables: vscode.Disposable[] = [];
   disposables.push(...registerProcessAndServiceCommands(ctx));
   disposables.push(...registerEnvAndCronCommands(ctx));

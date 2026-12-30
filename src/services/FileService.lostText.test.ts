@@ -1007,3 +1007,110 @@ describe('fourth review of these fixes', () => {
     expect(openTab(local).text).toBe(NEWER);
   });
 });
+
+describe('a file that is not UTF-8', () => {
+  // "é" is one byte here. The editor shows a replacement character for it, and would save that one.
+  const LATIN1 = Buffer.from('name=caf\u00e9\nport=1\n', 'latin1');
+  const TEXT = '/srv/latin1.txt';
+  const UPLOAD = 'Upload Anyway';
+  const asked = (): unknown[][] => window.showWarningMessage.mock.calls.filter((c: any[]) => /is not UTF-8/.test(c[0]));
+
+  beforeEach(() => put(TEXT, LATIN1));
+
+  it('is not written to the server when the question is not answered with "Upload Anyway"', async () => {
+    const doc = openTab(await open(TEXT));
+    await ctrlS(doc, doc.text.replace('port=1', 'port=2'));
+    await tick(60);
+
+    expect(server[TEXT]).toEqual(LATIN1);
+    expect(asked()).toHaveLength(1);
+    expect(asked()[0].slice(1)).toEqual([expect.objectContaining({ modal: true }), UPLOAD]); // "Cancel" is there by itself
+    // Not uploaded, and it shows; the changes stay here
+    expect(service.isFileUploadFailed(doc.uri.fsPath)).toBe(true);
+    expect(disk(doc.uri.fsPath)).toContain('port=2');
+    await service.refreshSingleFile(doc.uri.fsPath, mapping(doc.uri.fsPath), true);
+    expect(doc.text).toContain('port=2');
+  });
+
+  it('is written after "Upload Anyway"; the next save asks nothing, as the file is UTF-8 now', async () => {
+    const doc = openTab(await open(TEXT));
+    window.showWarningMessage.mockResolvedValueOnce(UPLOAD);
+    await ctrlS(doc, 'port=2\n');
+    await tick(60);
+    expect(server[TEXT].toString()).toBe('port=2\n');
+    // A "Revert" to the text of the editor would write the replacement characters
+    expect(service.getBackupHistory(ID, TEXT)).toEqual([]);
+
+    await ctrlS(doc, 'port=3\n');
+    await tick(60);
+    expect(server[TEXT].toString()).toBe('port=3\n');
+    expect(asked()).toHaveLength(1);
+  });
+
+  it('asks also in UTF-16, and for "Save as root"', async () => {
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('port=1\n', 'utf16le')]);
+    put(TEXT, utf16);
+    const local = await download(TEXT);
+    const doc = tab(local, 'port=1\n');
+    await ctrlS(doc, 'port=2\n');
+    await tick(60);
+    expect(server[TEXT]).toEqual(utf16);
+
+    await service.saveAsRootCommand(conn, mapping(local), 'port=2\n');
+    expect(server[TEXT]).toEqual(utf16);
+    expect(asked()).toHaveLength(2);
+  });
+
+  it('asks also when the text of the server was not read since the reconnect', async () => {
+    const doc = openTab(await open(TEXT));
+    mapping(doc.uri.fsPath).originalContent = undefined;
+    await ctrlS(doc, 'port=2\n');
+    await tick(60);
+    expect(server[TEXT]).toEqual(LATIN1);
+  });
+
+  it('asks also when only root may read it: "Permission denied", then "Save with sudo"', async () => {
+    const doc = openTab(await open(TEXT));
+    mapping(doc.uri.fsPath).originalContent = undefined; // reconnected, and Sudo Mode is off again
+    conn.capabilities.supportsSudo = true;
+    conn.readFile.mockRejectedValue(new Error('Permission denied'));
+    conn.sudoReadFile = jest.fn(async () => Buffer.from(server[TEXT]));
+    conn.enableSudoMode = jest.fn();
+    failUpload = new Error('Permission denied');
+    service.promptSudoAction = jest.fn(async () => 'once');
+    await ctrlS(doc, 'port=2\n');
+    await tick(80);
+    expect(service.promptSudoAction).toHaveBeenCalledTimes(1);
+    expect(asked()).toHaveLength(1);
+    expect(server[TEXT]).toEqual(LATIN1);
+  });
+
+  it('nothing changes for UTF-8: no question and no extra read, also with a real replacement character in it', async () => {
+    put(A, 'caf\u00e9 \u4f60\n');
+    const doc = openTab(await open(A));
+    conn.readFile.mockClear();
+    await ctrlS(doc, 'caf\u00e9 \u4f60 2\n');
+    await tick(60);
+    expect(conn.readFile).not.toHaveBeenCalled();
+    await ctrlS(doc, 'broken long ago: \uFFFD\n');
+    await tick(60);
+    await ctrlS(doc, 'broken long ago: \uFFFD!\n');
+    await tick(60);
+    expect(server[A].toString()).toBe('broken long ago: \uFFFD!\n');
+    expect(asked()).toEqual([]);
+  });
+
+  it('a UTF-8 byte order mark, which the editor does not count as text, stays', async () => {
+    const BOM = '\uFEFF';
+    put(TEXT, `${BOM}a=1\n`);
+    const local = await download(TEXT);
+    const doc = tab(local, 'a=1\n');
+    doc.save = async () => { fs.writeFileSync(local, BOM + doc.text); return true; };
+    await ctrlS(doc, 'a=2\n');
+    await tick(60);
+    expect(server[TEXT].toString()).toBe(`${BOM}a=2\n`);
+    await service.saveAsRootCommand(conn, mapping(local), 'a=3\n');
+    expect(server[TEXT].toString()).toBe(`${BOM}a=3\n`);
+    expect(asked()).toEqual([]);
+  });
+});

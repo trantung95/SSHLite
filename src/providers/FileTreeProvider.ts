@@ -2156,7 +2156,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       );
 
       try {
-        // Execute find command on remote server (fd / mdfind when available)
+        // Execute find command on remote server (fd when available)
         const results = await connection.searchFiles(currentPath, pattern, {
           searchContent: false, // Filename search
           caseSensitive: false,
@@ -2360,15 +2360,6 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       }
     }
 
-    // Check if file is already visible (parent cached and file exists in it)
-    const cachedFiles = this.getCached(connectionId, parentPath);
-    if (cachedFiles) {
-      const fileExists = cachedFiles.some(f => f.name === fileName || f.path === remotePath);
-      if (fileExists) {
-        return this.createFileTreeItem(connectionId, remotePath);
-      }
-    }
-
     // Resolve ~ to absolute path for case routing (home now cached above).
     let resolvedCurrentPath = currentPath;
     if (currentPath === '~' || currentPath.startsWith('~/')) {
@@ -2378,8 +2369,27 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       }
     }
 
+    // The folder on screen is kept under the name it was opened with, which can be "~"
+    const listingOf = (folder: string): string =>
+      folder === resolvedCurrentPath && this.getCached(connectionId, currentPath) ? currentPath : folder;
+
+    // Check if file is already visible (parent cached and file exists in it)
+    const cachedFiles = this.getCached(connectionId, listingOf(parentPath));
+    if (cachedFiles) {
+      const fileExists = cachedFiles.some(f => f.name === fileName || f.path === remotePath);
+      if (fileExists) {
+        return this.createFileTreeItem(connectionId, remotePath);
+      }
+    }
+
+    const isUnderCurrentPath = remotePath.startsWith(resolvedCurrentPath + '/') || resolvedCurrentPath === '/';
+    if (!await this.isListed(connection, isUnderCurrentPath ? resolvedCurrentPath : '/', remotePath, listingOf)) {
+      infoLog('file-tree', 'reveal-not-listed', { connectionId, remotePath });
+      return undefined; // the caller says so; VS Code would only say "Cannot resolve tree item"
+    }
+
     // Case A: File is under current path → expand tree down to file
-    if (remotePath.startsWith(resolvedCurrentPath + '/') || resolvedCurrentPath === '/') {
+    if (isUnderCurrentPath) {
       // Register before triggering refresh so the callback is in place.
       const visiblePromise = this.waitUntilVisible(connectionId, remotePath);
 
@@ -2419,6 +2429,31 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
 
     await visiblePromise;
     return this.createFileTreeItem(connectionId, remotePath);
+  }
+
+  /**
+   * Whether every folder from fromPath down lists the next part of the path. A listing without
+   * it can be older than the file, so that folder is read again, once.
+   */
+  private async isListed(
+    connection: SSHConnection, fromPath: string, remotePath: string, listingOf: (folder: string) => string
+  ): Promise<boolean> {
+    let folder = fromPath;
+    for (const name of path.posix.relative(fromPath, remotePath).split('/')) {
+      const child = path.posix.join(folder, name);
+      const isThere = (files: IRemoteFile[]): boolean => files.some((f) => f.name === name || f.path === child);
+      const listing = listingOf(folder);
+      try {
+        const cached = this.getCached(connection.id, listing);
+        if (!(cached && isThere(cached)) && !isThere(await this.loadDirectory(connection, listing, false))) {
+          return false;
+        }
+      } catch {
+        return false; // the folder does not exist or may not be read
+      }
+      folder = child;
+    }
+    return true;
   }
 
   /**
@@ -2557,7 +2592,7 @@ export class FileTreeProvider implements vscode.TreeDataProvider<TreeItem>, vsco
       const filterConfig = vscode.workspace.getConfiguration('sshLite');
       const maxResults = filterConfig.get<number>('filterMaxResults', 500);
 
-      // Search for files/folders matching the pattern (fd / mdfind when available)
+      // Search for files/folders matching the pattern (fd when available)
       const results = await connection.searchFiles(basePath, pattern, {
         searchContent: false,
         caseSensitive: false,

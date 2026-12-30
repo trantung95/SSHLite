@@ -1,6 +1,6 @@
 /**
  * Jest global setup for the isolated native-search-tools docker suite.
- * Starts the search-tools (2207) and busybox (2208) servers and waits for SSH.
+ * Starts the search-tools (2207), busybox (2208) and GNU (2217) servers and waits for SSH.
  */
 
 import { execSync } from 'child_process';
@@ -12,6 +12,7 @@ const COMPOSE_FILE = path.join(__dirname, 'docker-compose.search-tools.yml');
 const SERVERS = [
   { host: '127.0.0.1', port: 2207, username: 'testuser', password: 'testpass' },
   { host: '127.0.0.1', port: 2208, username: 'testuser', password: 'testpass' },
+  { host: '127.0.0.1', port: 2217, username: 'testuser', password: 'testpass' },
 ];
 
 function tryConnect(config: typeof SERVERS[0]): Promise<boolean> {

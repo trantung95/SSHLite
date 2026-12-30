@@ -196,7 +196,7 @@ describe('review of the native tools', () => {
       await conn.execWithExitCode(shCommand(`mkdir -p ${DIR} && cd ${DIR} && i=0; while [ $i -lt 1000 ]; do echo needle > "'a'$i"; i=$((i+1)); done`));
       const files = Array.from({ length: 1000 }, (_, i) => `${DIR}/'a'${i}`);
       for (const nativeTools of ['auto', 'off'] as const) {
-        expect(sortedPaths(await conn.searchFiles(files, 'needle', { maxResults: 0, nativeTools, fileList: true }))).toEqual([...files].sort());
+        expect(sortedPaths(await conn.searchFiles(files, 'needle', { maxResults: 0, nativeTools }))).toEqual([...files].sort());
       }
     } finally {
       await conn.exec(`rm -rf ${DIR}`);

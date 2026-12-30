@@ -36,52 +36,39 @@ User configures search:
 User presses Enter or clicks Search
     │
     ▼
-Webview sends: { type: 'search', query, include, exclude, mode }
+Webview sends: { type: 'search', query, include, exclude, findFiles, useIndex, options }
     │
     ▼
 SearchPanel.performSearch()
     │
     ├─ Cancel any un-kept running search (kept searches continue in parallel)
     │
-    ├─ Auto-connect disconnected servers:
-    │   For each checked + disconnected server with credential:
-    │     → connectionManager.connectWithCredential()
-    │     → Track as auto-connected
+    ├─ For each checked server, all at the same time:
+    │   ├─ Connect if needed (saved credential, key file, default key or SSH agent)
+    │   ├─ Folders: the picked ones, or / if there are none
+    │   ├─ One command per folder, at most five at once per server
+    │   │     searchFiles(folder, query, { workers, onResults, onProgress, onLimit, signal })
+    │   ├─ Rows arrive live → searchBatch every 100 ms or 500 rows:
+    │   │     { searchId, results, totalResults, completedCount, totalCount,
+    │   │       filesRead, hitLimit, limit, done }
+    │   └─ One row more than searchMaxResults → end what still runs
     │
-    ├─ For each checked + connected server:
-    │   │
-    │   ├─ Filter out redundant child paths (isChildPath)
-    │   ├─ Default to / if no explicit paths
-    │   │
-    │   ├─ File-level worker pool (if parallelProcesses > 1):
-    │   │   ├─ Seed work queue with search path (or filtered subdirs at root)
-    │   │   ├─ N workers consume from shared queue:
-    │   │   │   ├─ DIR item → listEntries(path) → batch files (32KB) + add subdirs
-    │   │   │   └─ FILES item → searchFiles(filePaths[], query)
-    │   │   ├─ Filter system dirs if root / + searchExcludeSystemDirs
-    │   │   └─ Fallback: if listEntries fails → one recursive command for that dir
-    │   │
-    │   ├─ Single search (fallback when parallelProcesses = 1):
-    │   │   └─ searchFiles(path, query, options)
-    │   │
-    │   ├─ Each completed batch → sends searchBatch:
-    │   │   { type: 'searchBatch', results, totalResults,
-    │   │     completedCount, totalCount, hitLimit, done }
-    │   └─ Stop at searchMaxResults limit
+    ├─ searchNotice: what was skipped, unreadable or not searched, with the reason
+    ├─ Last searchBatch with done: true
     │
     ▼
 Webview displays results progressively (list or tree view)
     │
     ├─ Results appended as each searchBatch arrives
-    ├─ Debounced re-render (100ms), immediate on done
+    ├─ Drawn at most every 100 ms, at once on done; only the rows near the visible part
     ├─ Progress header: "42 results in 8 files (3/7 done...)"
     ├─ Grouped by server (tree) or flat (list)
-    ├─ Click result → webview sends: { type: 'openResult', result }
+    ├─ Click result → webview sends: { type: 'openResult', result, line, query, options }
     │
     ▼
 SearchPanel handles openResult:
     │
-    ├─ Call openFileCallback(connectionId, path, line)
+    ├─ Call openFileCallback(connectionId, path, line, query, options)
     │   → Opens file in editor at specific line
     └─ File opens in VS Code editor with cursor at match line
 ```
@@ -95,9 +82,10 @@ SearchPanel handles openResult:
 ```
 For each checked server:
   ├─ Connected? → Use directly
-  ├─ Disconnected + has saved credential? → Auto-connect
+  ├─ Disconnected + has a saved credential, a key or an SSH agent? → Auto-connect
   │   → Track server as "auto-connected"
-  └─ Disconnected + no credential? → Skip with warning
+  ├─ Login or reconnect already running? → Wait for it
+  └─ Disconnected + no credential? → Not searched, with the reason
 ```
 
 ### Auto-Disconnect (after search)
@@ -105,6 +93,7 @@ For each checked server:
 ```
 For each auto-connected server:
   ├─ Had results? → Keep connected (user may open files)
+  ├─ Used by the user or by another search? → Keep connected
   └─ No results? → Disconnect (clean up)
 ```
 
@@ -125,21 +114,13 @@ searchPanel.addScope(remotePath, connection, isFile);
 //   paths: ["/home/user", "/var/log", "/etc"]
 ```
 
-### Redundancy Detection
+### Which Folders Are Searched
 
 ```
-Same-user child paths (including root):
-  /                   ← parent (searched, catches all)
-  /home/user          ← child (grayed out, skipped)
-  /home/user/project  ← child (grayed out, skipped)
-
-Cross-user overlaps:
-  root@srv:/           ← searched
-  admin@srv:/var/log   ← warning (different user, different permissions)
-
-Implicit root:
-  Server checked with no paths → defaults to / search
-  Adding /home/user → auto-inserts / first, child marked redundant
+Server checked, no folders      → /
+Folders added                   → exactly these folders, no / is added
+Folder inside another folder    → both searched, each row shown once
+Same folder, two users          → both searched, with a warning (permissions can differ)
 ```
 
 ---
@@ -150,11 +131,12 @@ Implicit root:
 1. New search only aborts un-kept searches (kept searches continue in parallel)
 2. Cancel button in webview → postMessage({ type: 'cancelSearch', searchId? })
 3. Extension aborts AbortController for targeted search → signal propagates to its tasks
-4. SSHConnection sends SIGTERM to remote grep/find processes, then stream.close()
+4. SSHConnection sends SIGTERM and closes the channel; a watcher in the command (endWithInput)
+   sees its input end and stops the grep/find processes, also for root and old servers
 5. searchId guard: every postMessage and counter mutation checks:
    if (signal.aborted || !this.activeSearches.has(searchId)) return
 6. cancelSearch(searchId) cancels a specific search; cancelSearch() cancels all
-7. finally block removes this search from activeSearches and cleans up only its pools
+7. finally block removes this search from activeSearches
 8. Webview routes searchBatch to kept tabs via tabSearchIdMap[searchId]
 9. Prevents: stale results, corrupted progress, activity leaks, cross-search interference
 ```
@@ -167,4 +149,4 @@ Implicit root:
 |---------|---------|--------|
 | `searchMaxResults` | `2000` | Max results before stopping |
 | `filterMaxResults` | `1000` | Max results for file filter |
-| `searchParallelProcesses` | `5` | Default parallel workers per folder (per-server overridable, min 1). Auto-throttled for user ops and multi-search |
+| `searchParallelProcesses` | `2` | Parallel search processes per server, 1 to 10. Each server can override it |

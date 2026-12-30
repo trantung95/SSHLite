@@ -36,7 +36,7 @@ RUN adduser -D -s /bin/bash usernopasswd && \
 # case 5 of docker-ssh-sudo.test.ts).
 # One account per test suite: suites run at the same time, and after a right password in one
 # of them sudo takes a wrong password in another one that uses the same account.
-RUN for u in userpasswd pwcron pwfiles pwcrud pwconnect; do \
+RUN for u in userpasswd pwcron pwfiles pwcrud pwconnect pwsearch pwwrong; do \
       adduser -D -s /bin/bash $u && \
       echo "$u:pwsecret" | chpasswd && \
       printf '%s\n' \

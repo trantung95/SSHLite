@@ -1755,7 +1755,7 @@
           "default": 2,
           "minimum": 1,
           "maximum": 10,
-          "description": "Default parallel search workers per server. Each server can override this in the search panel. Reduced automatically when other operations are active. Total active workers across all servers is also globally capped (see code) to keep the extension host responsive."
+          "description": "Parallel search processes per server, shared by the folders searched at once. Each server can override this in the search panel."
         },
         "sshLite.searchUseDefaultExcludes": {
           "type": "boolean",
@@ -1860,25 +1860,25 @@
         "command": "sshLite.refreshFiles",
         "key": "ctrl+shift+r",
         "mac": "cmd+shift+r",
-        "when": "view == sshLite.fileExplorer"
+        "when": "focusedView == sshLite.fileExplorer"
       },
       {
         "command": "sshLite.goToPath",
         "key": "ctrl+shift+g",
         "mac": "cmd+shift+g",
-        "when": "view == sshLite.fileExplorer && sshLite.hasConnections"
+        "when": "focusedView == sshLite.fileExplorer && sshLite.hasConnections"
       },
       {
         "command": "sshLite.filterFiles",
         "key": "ctrl+shift+f",
         "mac": "cmd+shift+f",
-        "when": "view == sshLite.fileExplorer && sshLite.hasConnections"
+        "when": "focusedView == sshLite.fileExplorer && sshLite.hasConnections"
       },
       {
         "command": "sshLite.showSearch",
         "key": "ctrl+shift+s",
         "mac": "cmd+shift+s",
-        "when": "view == sshLite.fileExplorer && sshLite.hasConnections"
+        "when": "focusedView == sshLite.fileExplorer && sshLite.hasConnections"
       },
       {
         "command": "sshLite.renameRemote",

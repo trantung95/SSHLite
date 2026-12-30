@@ -23,16 +23,17 @@ const START = 'SSHLITE_OUTPUT_START\n';
 
 describe('roughPathRegex', () => {
   const paths = ['a.ts', 'A.TS', 'src/a.ts', 'src/lib/a.ts', 'lib/src/x', 'src', 'x/src/a.ts', 'a,b', 'a(b).js', 'node_modules/a.ts', '😀.txt', 'é.txt',
-    'x.y.log', 'xaylog', 'a b.md', '[a].ts', '{x}', 'src/{x}', '$x^', '.env', 'a/b/c/d.js', 'a/d.js'];
+    'x.y.log', 'xaylog', 'a b.md', '[a].ts', '{x}', 'src/{x}', '$x^', '.env', 'a/b/c/d.js', 'a/d.js', 'src1/x/file'];
   const patterns = ['*', '*.ts', '*.{ts,js}', '?.txt', '??.txt', 'src', 'src/', '/src', './src/a.ts', 'src/**', 'src/**/a.ts', '**/src', '**/src/*', 'a/**/d.js',
-    '**', '/**', './**', '*.y.log', 'a(b).js', '$x^', '[a].ts', '[!a]*', 'a\\ b.md', '{x}', '{src,a}/**', '{a, b}*', 'a{b', '*.ts, src, *.md', ' , ', '', '{*,x}*/a.ts', 'src/a.ts/'];
+    '**', '/**', './**', '*.y.log', 'a(b).js', '$x^', '[a].ts', '[!a]*', 'a\\ b.md', '{x}', '{src,a}/**', '{a, b}*', 'a{b', '*.ts, src, *.md', ' , ', '', '{*,x}*/a.ts', 'src/a.ts/',
+    './', '.', '/', './*', 'a/*', '**/*', 'src**', 'a**', '.**', '/w/app/', '/w/app/*', '/w/app/src/', '/w/app'];
 
   it.each(patterns)('never leaves out what "%s" includes, and never cuts off what it keeps', (pattern) => {
-    const include = new RegExp(roughPathRegex(pattern, 'include'));
-    const rough = roughPathRegex(pattern, 'exclude');
+    const include = new RegExp(roughPathRegex(pattern, 'include', ['/w/app']));
+    const rough = roughPathRegex(pattern, 'exclude', ['/w/app']);
     for (const p of paths) {
-      if (createPathFilter(pattern, '').includes(p)) expect([p, include.test(`/${p}`)]).toEqual([p, true]);
-      if (rough && !createPathFilter('', pattern).excludes(p)) expect([p, new RegExp(rough).test(`/${p}`)]).toEqual([p, false]);
+      if (createPathFilter(pattern, '', '/w/app').includes(p)) expect([p, include.test(`/${p}`)]).toEqual([p, true]);
+      if (rough && !createPathFilter('', pattern, '/w/app').excludes(p)) expect([p, new RegExp(rough).test(`/${p}`)]).toEqual([p, false]);
     }
   });
 
@@ -75,7 +76,9 @@ describe('toDotNetRegex', () => {
     for (const p of ['.*foo', '.+foo$', '[^"]*foo', '[^"]+ foo', '\\w+ foo', '\\d+ foo', '\\W+foo', '\\S+ foo', '\\s*foo', '.*?foo', '.*foo|bar', 'bar|[a-z]* foo', '(.*)foo', '.*',
       '[a|]*foo', '(a|b).*foo|\\w+$', 'a\\Wb', 'a\\Sb', 'a\\S+b', 'a[^z]b', '^.\\W+foo', '.*\\bfoo']) {
       for (const word of [false, true]) {
-        const plain = new RegExp(word ? `(?<!\\w)(?:${p})(?!\\w)` : p, 'u');
+        // The rule of VS Code: only an end that is a letter, digit or _ must be at the edge of a word
+        const edge = (c: string) => (word && /\w/.test(c) ? '\\b' : '');
+        const plain = new RegExp(edge(p[0]) + p + edge(p[p.length - 1]), 'u');
         const ours = new RegExp(toDotNetRegex(p, true, word).replace(/\\p\{Z\}/g, ' ')); // JavaScript has no \\p without the flag "u"
         expect([p, word, lines.filter((l) => ours.test(l))]).toEqual([p, word, lines.filter((l) => plain.test(l))]);
       }
@@ -115,6 +118,17 @@ describe('searchWindowsServer', () => {
   it('applies the patterns itself and leaves out what they exclude from the notes', async () => {
     const { run } = server(`${START}S/C:/x\nP/C:/x/[a]/b.ts\nM1:n\nP/C:/x/c.ts\nM1:n\nD/C:/x/[a]\nD/C:/x/d\nE\n`);
     expect(await run({ excludePattern: '\\[a\\]' })).toMatchObject({ rows: [{ path: '/C:/x/c.ts' }], unreadable: ['/C:/x/d'] });
+  });
+
+  it('tells of every row when it arrives', async () => {
+    const { stream, run } = server(`${START}S/C:/x\nP/C:/x/a\nM1:n\n`, []);
+    const onRow = jest.fn();
+    const search = run({ onRow });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(onRow.mock.calls).toEqual([[{ path: '/C:/x/a', line: 1, match: 'n' }]]);
+    stream.emit('data', Buffer.from('E\n'));
+    stream.emit('close', 0);
+    expect((await search).rows).toHaveLength(1);
   });
 
   it('ends the script when the limit is reached', async () => {

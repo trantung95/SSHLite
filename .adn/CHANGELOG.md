@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased
+
+- **Search panel**: the search button and the include and exclude fields are no longer cut off when the left part is narrow. The option buttons move to a second line instead.
+
+### Search: speed
+
+- **One command per folder.** The panel ran one SSH command for each directory it met, so a tree with many directories took minutes on a slow network. It now runs one command for each folder you picked, and the Workers setting is the number of parallel processes inside that command.
+- **Large files no longer wait for each other**: with several workers each file over 16 MB is read by a process of its own, and matches in small files are shown before the larger files next to them are read.
+- **A regular expression such as `(\w+\s?)+;` no longer freezes the editor** when a match lies in a very long line. The result list does not mark the match of such an expression.
+- **Reveal in File Tree works before the SSH Lite view was opened**: the first click said "Revealed" but showed nothing.
+- **Rows appear while the search runs.** On servers with GNU tools this includes a file name that only a few files have: it was shown when the whole folder had been read.
+- **A million results**: the panel stays usable while they arrive, in the list and in the tree. Before, 50,000 results froze it for seconds. Only the rows near the visible part are built.
+- **Text search on servers with several processors and GNU grep** reads each file once instead of twice, which takes about half the processor time.
+- **Folder index**: building and searching an index of millions of names no longer stops the editor. An index of `/` leaves out `/proc`, `/sys` and `/dev`, as the search does.
+
+### Search: right results
+
+- **macOS servers**: the live file name search asked Spotlight, which does not know every file and finds nothing, without a word, where it is off. It uses `find` now (or `fd`).
+- **Sudo Mode**: with Sudo Mode on, the search also reads the files and folders that only root may read. Only programs in the folders of the system run as root, not a `rg` in the home folder of the user.
+- **A server that stops answering** ends the search with a message instead of leaving it running.
+- **Paths of more than 1,000 bytes** on servers with BusyBox (Alpine) are found.
+- **More than ten picked folders on one server**: folders were lost without a message.
+- **The result limit is exact**, and the panel says when it was reached.
+- **What was not searched is named, with the reason**: a server that cannot be reached, a folder that does not exist, a broken link, a file or folder without permission. The panel said "No results found" before.
+- **The query is sent as typed**, with its spaces. A `/` is no longer added to a file path.
+- **Whole word, `$`, `^`, include and exclude follow the rules of VS Code.** An include pattern that names a folder means everything below it, and `.ts` means `*.ts`.
+- **Names with `:12:`, names that are not UTF-8, and notes on binary files** no longer give wrong rows.
+- **Long lines** show the part around the match.
+- **Saved file name index**: patterns with a whole path were ignored. A failed build no longer breaks the old index.
+- **Include `./*` and `./`** found too little, and `src/` missed a file named `src`.
+- **A slow connection** is no longer closed after two minutes while rows still arrive.
+- **A line of more than 512 MB** no longer ends the search with an error.
+- **A log with zero bytes far behind its start** is searched on servers with GNU grep.
+- **Windows servers**: a pattern such as `src**` left files out.
+
+### Search: opening a result
+
+- A click opens the right file at the right line and selects the match, also when several results are clicked quickly, and after the server was connected again. In a file name search, a click on the row opens the file.
+- **Files that are not UTF-8**: SSH Lite asks before an upload that would change the bytes it could not read.
+- The reveal button works for files that the tree has not loaded yet. Search Here takes several selected folders.
+
+### Search: the panel
+
+- **Cancel really ends the search on the server**, also when you are logged in as root and on old servers. Before, the command went on reading.
+- Hosts that log in with a default key or an SSH agent can be ticked. They were greyed out.
+- Every result tab keeps its own scroll position. Enter that confirms a Japanese or Chinese word no longer starts the search or closes the folder field. The result tabs can be used from the keyboard.
+- Cancelling says "Search cancelled" and keeps the rows found so far. A connection that is in use, also by the monitor or a tool, is never closed by a search. The list stays where you scrolled while more rows arrive.
+- Escape in the folder and Workers fields discards the change. Selecting a range with Shift follows the order on the screen. Kept tabs keep their query, options and rows.
+- Server rows and their buttons can be used from the keyboard. Active options can be seen in high contrast themes.
+- Whole word and regular expression are disabled in the file name search, which does not use them.
+- **Keyboard shortcuts of the Remote Files tree** (`Ctrl+Shift+R`, `G`, `F`, `S`) did nothing. They work when the tree has the focus.
 ## v1.0.12 - Guides with recordings
 
 - `docs/FEATURES.md` is now an index of things a user wants to do. Each links to its own page in `docs/guide/` with steps and a recording of the real extension.
