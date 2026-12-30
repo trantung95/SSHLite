@@ -11,7 +11,7 @@ Every version goes to **both** extension stores on the same day, with the **same
 | awesome-vscode list | Readers of the list (29,000 stars) | <https://github.com/viatsko/awesome-vscode> | No. One entry. The owner closes the pull requests and adds entries by hand in batches, last on 2026-06-21, and removes entries with little use |
 | dev.to article | Developers | Text: `docs/marketing/remote-ssh-on-small-servers.md` | No. Correct it when a statement stops being true |
 
-State on 2026-12-29: Marketplace has 1.0.12, uploaded by hand, and its Trusted Publishing policy is set up. On Open VSX, 1.0.12 is uploaded but **not public**: it waits for the ownership of the namespace `hybr8`, requested in [EclipseFdn/open-vsx.org#18098](https://github.com/EclipseFdn/open-vsx.org/issues/18098). The button below works for a store after its one-time setup, so until step 5 of the Open VSX setup is done, untick **Open VSX** when you publish.
+State on 2026-12-30: both stores have 1.0.12, uploaded by hand. The Marketplace policy is set up. Open VSX granted the namespace `hybr8` within 8 hours ([request](https://github.com/EclipseFdn/open-vsx.org/issues/18098)) and the extension is public there. Left to do: step 5 of the Open VSX setup. Until then, untick **Open VSX** when you publish. The workflow passed a trial run on 2026-12-29; its upload jobs have not run yet.
 
 ## Release steps
 
