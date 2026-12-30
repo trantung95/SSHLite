@@ -1062,3 +1062,5 @@ The Marketplace query API returns the `Manifest` and `Details` (README) asset of
 ## 2026-12-30 - A release stopped at a test that failed only sometimes
 
 LESSON: Do not compare a real timer with `Date.now()` in a unit test. `setTimeout(40)` measured with `Date.now()` gave 39 in about 7 to 12 % of the tries on Linux with Node 22, and the clock of a virtual machine can even step back (-32 was measured). It passed CI and then stopped the release of the same commit. Use `jest.useFakeTimers()` with `advanceTimersByTime()`, as `ChannelSemaphore.test.ts` does, and expect the exact value.
+
+Second case, same day: Node 20 on Windows lists a deleted file until its last reader has closed it (Node 22 removes the name at once). A test that counts files right after a delete must wait for the count, as `FilenameIndexService.test.ts` does.
