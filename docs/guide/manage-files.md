@@ -21,11 +21,12 @@ Everything is in the right-click menu of **Remote Files**.
 
 ## If something goes wrong
 
-- **On FTP servers no backup is made**, even with **Delete with Backup**.
+- **There is no Delete with Backup.** SSH Lite cannot make backups on FTP servers, so the only choice there is **Delete Permanently**.
 
 ## See also
 
 - [Copy between folders and servers](copy-between-servers.md)
+- [Change permissions](permissions.md)
 - [Restore an earlier version](backups.md)
 
 ---

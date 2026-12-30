@@ -5,6 +5,7 @@ import * as os from 'os';
 import { SSHConnection } from '../connection/SSHConnection';
 import { SshKeyService } from '../services/SshKeyService';
 import { ToolsContext, pickConnection } from './sshToolsCommands';
+import { unlinked } from '../utils/notificationText';
 
 export function registerKeyCommands(ctx: ToolsContext): vscode.Disposable[] {
   const { log, logResult } = ctx;
@@ -60,11 +61,11 @@ export function registerKeyCommands(ctx: ToolsContext): vscode.Disposable[] {
         type, bits, comment, passphrase, outFile, overwrite: existing.length > 0,
       });
       logResult('generateSshKey', true, result.privateKeyPath);
-      vscode.window.showInformationMessage('Generated ' + result.privateKeyPath + ' and ' + result.publicKeyPath);
-      if (result.warning) { vscode.window.showWarningMessage(result.warning); }
+      vscode.window.showInformationMessage(unlinked('Generated ' + result.privateKeyPath + ' and ' + result.publicKeyPath));
+      if (result.warning) { vscode.window.showWarningMessage(unlinked(result.warning)); }
     } catch (err) {
       logResult('generateSshKey', false, (err as Error).message);
-      vscode.window.showErrorMessage('Key generation failed: ' + (err as Error).message);
+      vscode.window.showErrorMessage(unlinked('Key generation failed: ' + (err as Error).message));
     }
   }));
 
@@ -86,15 +87,15 @@ export function registerKeyCommands(ctx: ToolsContext): vscode.Disposable[] {
       const result = await SshKeyService.getInstance().pushPublicKey(connection, picks[0].fsPath);
       logResult('pushPubKeyToHost', true, result.added ? 'added' : 'skipped');
       if (result.added) {
-        vscode.window.showInformationMessage(result.allAdministrators
+        vscode.window.showInformationMessage(unlinked(result.allAdministrators
           ? `Public key installed on ${connection.host.name}. On this Windows server it opens all administrator accounts.`
-          : 'Public key installed on ' + connection.host.name);
+          : 'Public key installed on ' + connection.host.name));
       } else {
-        vscode.window.showInformationMessage(result.reason || 'Key already installed');
+        vscode.window.showInformationMessage(unlinked(result.reason || 'Key already installed'));
       }
     } catch (err) {
       logResult('pushPubKeyToHost', false, (err as Error).message);
-      vscode.window.showErrorMessage('Push failed: ' + (err as Error).message);
+      vscode.window.showErrorMessage(unlinked('Push failed: ' + (err as Error).message));
     }
   }));
 

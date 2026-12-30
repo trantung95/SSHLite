@@ -15,6 +15,7 @@
 
 import { IRemoteFile } from '../types';
 import { createMockConnection, createMockRemoteFile } from '../__mocks__/testHelpers';
+import { buildHostId } from '../utils/hostId';
 
 // --- Mock service instances ---
 
@@ -98,7 +99,7 @@ jest.mock('../utils/helpers', () => ({
 
 // --- Import after mocks ---
 
-import { FileTreeProvider, FilterMode } from './FileTreeProvider';
+import { FileTreeItem, FileTreeProvider, FilterMode } from './FileTreeProvider';
 import { SSHFileDecorationProvider } from './FileDecorationProvider';
 
 
@@ -488,7 +489,7 @@ describe('FileTreeProvider - multi-filter state management', () => {
     await provider.searchServerForFilter();
 
     expect(mockConn.searchFiles).toHaveBeenCalledWith(
-      '~',
+      '/home/testuser',
       '*.log',
       expect.objectContaining({ searchContent: false })
     );
@@ -868,6 +869,39 @@ describe('SSHFileDecorationProvider - multi-filter support', () => {
     // Highlighted folder under /etc filter
     const nginxUri = sshUri('host:22:user', '/etc/nginx');
     expect(decoProvider.provideFileDecoration(nginxUri)).toBeUndefined(); // highlighted = no gray
+  });
+
+  describe.each([
+    ['a direct server', { host: 'Box', port: 22, username: 'Joe' }],
+    ['an IPv6 address', { host: 'fe80::1%eth0', port: 22, username: 'me@corp' }],
+    ['a jump host', { host: '10.0.0.5', port: 22, username: 'user', proxyJump: 'my bastion' }],
+    ['a proxy', { host: '10.0.0.5', port: 22, username: 'user', proxyUrl: 'socks5://p:1080' }],
+  ])('marks the rows of %s', (_what, parts) => {
+    const id = buildHostId(parts);
+    const row = (path: string, connectionId = id, isDirectory = true) => decoProvider.provideFileDecoration(
+      new FileTreeItem(createMockRemoteFile(path.split('/').pop()!, { path, isDirectory }), createMockConnection({ id: connectionId }) as any).resourceUri!);
+
+    it.each(['/var', '/my dir/50%/a#b', '/'])('below %s', (base) => {
+      const at = (name: string) => `${base === '/' ? '' : base}/${name}`;
+      const states = [{ highlightedPaths: new Set([at('hit'), at('a b')]), basePath: base, connectionId: id }];
+      const check = () => {
+        if (base !== '/') { expect(row(base)?.badge).toBe('F'); }
+        expect(row(at('hit'))).toBeUndefined();
+        expect(row(at('a b'), id, false)).toBeUndefined();
+        expect(row(at('miss'))?.tooltip).toBe('Not matching filter');
+        expect(row(at('miss'), 'other:22:user')).toBeUndefined();
+      };
+      decoProvider.rebuildFilterState(states);
+      check();
+      decoProvider.clearFilteredFolder();
+      expect(row(at('miss'))).toBeUndefined();
+      decoProvider.setFilteredFolder(id, base);
+      decoProvider.setFilenameFilterPaths(states[0].highlightedPaths, base, id);
+      check();
+      decoProvider.clearFilteredFolder(id, base);
+      expect(row(base)).toBeUndefined();
+      expect(row(at('miss'))).toBeUndefined();
+    });
   });
 
   it('rebuildFilterState should reset and rebuild', () => {

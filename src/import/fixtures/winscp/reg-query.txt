@@ -1,0 +1,59 @@
+
+HKEY_CURRENT_USER\Software\Martin Prikryl\WinSCP 2\Sessions\%EF%BB%BFProduction/Database/T%C3%AAn%20%C4%90%C3%A0%20N%E1%BA%B5ng%20%E6%97%A5%E6%9C%AC
+    FSProtocol    REG_DWORD    0x0
+    HostName    REG_SZ    db.example
+    UserName    REG_SZ    root
+
+HKEY_CURRENT_USER\Software\Martin Prikryl\WinSCP 2\Sessions\Default%20Settings
+
+HKEY_CURRENT_USER\Software\Martin Prikryl\WinSCP 2\Sessions\FTP%20explicit%20TLS
+    FSProtocol    REG_DWORD    0x5
+    Ftps    REG_DWORD    0x3
+    HostName    REG_SZ    ftpes.example
+    Password    REG_SZ    A35C425AC4AA7FFE91732B393E3A282C392F7239243D312C3039313D383971292C712F393F2E392832D03697DB177DB9043B
+    PortNumber    REG_DWORD    0x15
+    UserName    REG_SZ    web
+
+HKEY_CURRENT_USER\Software\Martin Prikryl\WinSCP 2\Sessions\More%20settings
+    Color    REG_DWORD    0x7b
+    FSProtocol    REG_DWORD    0x2
+    HostName    REG_SZ    more.example
+    SendBuf    REG_DWORD    0x0
+    Shell    REG_SZ    /bin/bash
+    UserName    REG_SZ    app
+
+HKEY_CURRENT_USER\Software\Martin Prikryl\WinSCP 2\Sessions\Percent%20signs
+    FSProtocol    REG_DWORD    0x2
+    HostName    REG_SZ    pct.example
+    ProxyHost    REG_SZ    proxy.example
+    ProxyMethod    REG_DWORD    0x5
+    ProxyTelnetCommand    REG_SZ    C:\nc.exe %41 %host ‚
+    ProxyUsername    REG_SZ    pA%20q
+    UserName    REG_SZ    a%2541%20b
+
+HKEY_CURRENT_USER\Software\Martin Prikryl\WinSCP 2\Sessions\Production/Web%201
+    FSProtocol    REG_DWORD    0x2
+    HostName    REG_SZ    web.example
+    PortNumber    REG_DWORD    0x8ae
+    PublicKeyFile    REG_SZ    %EF%BB%BFC:%5Ckeys%5Ckh%C3%B3a%20%3F.ppk
+    RemoteDirectory    REG_SZ    /srv/www/
+    UserName    REG_SZ    deploy
+
+HKEY_CURRENT_USER\Software\Martin Prikryl\WinSCP 2\Sessions\Through%20tunnel
+    FSProtocol    REG_DWORD    0x2
+    HostName    REG_SZ    inner.example
+    Tunnel    REG_DWORD    0x1
+    TunnelHostName    REG_SZ    gate.example
+    TunnelPortNumber    REG_DWORD    0x898
+    TunnelPublicKeyFile    REG_SZ    C:%5Ckeys%5Clab%20key.ppk
+    TunnelUserName    REG_SZ    hopper
+    UserName    REG_SZ    app
+
+HKEY_CURRENT_USER\Software\Martin Prikryl\WinSCP 2\Sessions\Tunnel%20percent
+    FSProtocol    REG_DWORD    0x2
+    HostName    REG_SZ    pct2.example
+    Tunnel    REG_DWORD    0x1
+    TunnelHostName    REG_SZ    gate.example
+    TunnelUserName    REG_SZ    tA%20u
+    UserName    REG_SZ    app
+

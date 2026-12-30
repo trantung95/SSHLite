@@ -14,7 +14,7 @@ SSH host configuration. Source: `src/types.ts`
 type ConnectionType = 'ssh' | 'ftp';
 
 interface IHostConfig {
-  id: string;              // Unique key: "${host}:${port}:${username}"
+  id: string;              // Unique key: "${host}:${port}:${username}", with "via=${route}/" in front when there is a route
   name: string;            // Display name
   host: string;            // Hostname or IP
   port: number;            // Port (default: 22 for SSH, 21 for FTP)
@@ -25,6 +25,10 @@ interface IHostConfig {
   connectionType?: ConnectionType; // Transport. Absent means 'ssh' (backward compat)
   secure?: boolean;        // FTP only: use explicit FTPS (TLS)
   anonymous?: boolean;     // FTP only: anonymous login
+  // IHostRoute, SSH only, at most one of the three:
+  proxyJump?: string;      // Jump hosts, nearest first: "user@bastion:2222,second"
+  proxyUrl?: string;       // socks5:// or http:// address, never with a password
+  proxyCommand?: string;   // Local program with %h, %p and %r
 }
 ```
 
@@ -43,6 +47,7 @@ interface IRemoteFile {
   name: string;            // File/directory name
   path: string;            // Full remote path
   isDirectory: boolean;    // Directory flag
+  isSpecial?: boolean;     // Device, pipe or socket: never read it
   size: number;            // Size in bytes
   modifiedTime: number;    // Unix timestamp (milliseconds)
   accessTime?: number;     // Last access (optional)

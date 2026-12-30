@@ -18,14 +18,14 @@ npm run docs:commands                    # Regenerate docs/COMMANDS.md from pack
 
 ## Commands Count — All Locations (CRITICAL)
 
-When adding or removing a command, update the count in **all 5 places** (currently **118**):
+When adding or removing a command, update the count in **all 5 places** (currently **130**):
 
 | File | Location |
 |------|----------|
-| `README.md` | line ~85: `[All 118 commands]` (links under Release Notes) |
-| `.adn/configuration/commands-reference.md` | line 3: `All 118 commands` |
-| `.adn/flow/extension-activation.md` | line ~101: `All 118 commands` |
-| `.adn/README.md` | line ~43: `All 118 commands` |
+| `README.md` | line ~85: `[All 130 commands]` (links under Release Notes) |
+| `.adn/configuration/commands-reference.md` | line 3: `All 130 commands` |
+| `.adn/flow/extension-activation.md` | line ~101: `All 130 commands` |
+| `.adn/README.md` | line ~43: `All 130 commands` |
 | `docs/COMMANDS.md` | **AUTO** — run `npm run docs:commands` |
 
 Get current count: `node -e "const p=require('./package.json'); console.log(p.contributes.commands.length)"`
@@ -116,6 +116,7 @@ src/
 - Remove unused code; use `log()` for output channel; don't log in loops
 - `normalizeLocalPath()` for all local file path Map lookups
 - `CommandGuard` for significant SSH operations
+- Wrap the text of every non-modal notification and progress message that holds a name or an error from a server, an imported file or a dropped address in `unlinked()` (`src/utils/notificationText.ts`): VS Code turns `[text](command:...)` in it into a link that runs the command.
 - Stable tree item `id` (never include dynamic state)
 - Build composite runtime keys and tree identifiers with nested maps or structured encoding. Never concatenate backward-compatible identifiers with a delimiter; Internet Protocol version 6 hosts and legacy identifiers may already contain that delimiter.
 - A cached tree snapshot that depends on another service must subscribe to that service's authoritative change event, invalidate once per change, and dispose the subscription with the provider.

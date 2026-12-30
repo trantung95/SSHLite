@@ -114,6 +114,42 @@
         "icon": "$(arrow-circle-down)"
       },
       {
+        "command": "sshLite.importFromProgram",
+        "title": "Import from PuTTY, WinSCP or FileZilla...",
+        "category": "SSH Lite",
+        "icon": "$(arrow-circle-down)"
+      },
+      {
+        "command": "sshLite.moveToGroup",
+        "title": "Move to Group...",
+        "category": "SSH Lite",
+        "icon": "$(folder-library)"
+      },
+      {
+        "command": "sshLite.renameGroup",
+        "title": "Rename Group...",
+        "category": "SSH Lite",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "sshLite.removeGroup",
+        "title": "Remove Group",
+        "category": "SSH Lite",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "sshLite.runCommandOnGroup",
+        "title": "Run Command on Group...",
+        "category": "SSH Lite",
+        "icon": "$(play)"
+      },
+      {
+        "command": "sshLite.searchInGroup",
+        "title": "Search in Group...",
+        "category": "SSH Lite",
+        "icon": "$(search)"
+      },
+      {
         "command": "sshLite.connectGoogleDrive",
         "title": "Connect Google Drive (coming soon)",
         "category": "SSH Lite",
@@ -196,6 +232,12 @@
         "icon": "$(tag)"
       },
       {
+        "command": "sshLite.setConnectionRoute",
+        "title": "Set Connection Route...",
+        "category": "SSH Lite",
+        "icon": "$(plug)"
+      },
+      {
         "command": "sshLite.refreshHosts",
         "title": "Refresh Hosts",
         "category": "SSH Lite",
@@ -251,7 +293,13 @@
       },
       {
         "command": "sshLite.uploadFile",
-        "title": "Upload File",
+        "title": "Upload Files...",
+        "category": "SSH Lite",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "sshLite.uploadFolder",
+        "title": "Upload Folders...",
         "category": "SSH Lite",
         "icon": "$(cloud-upload)"
       },
@@ -308,6 +356,30 @@
         "title": "Properties",
         "category": "SSH Lite",
         "icon": "$(info)"
+      },
+      {
+        "command": "sshLite.changePermissions",
+        "title": "Change Permissions...",
+        "category": "SSH Lite",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "sshLite.followLog",
+        "title": "Follow Log",
+        "category": "SSH Lite",
+        "icon": "$(output)"
+      },
+      {
+        "command": "sshLite.compress",
+        "title": "Compress...",
+        "category": "SSH Lite",
+        "icon": "$(file-zip)"
+      },
+      {
+        "command": "sshLite.extractHere",
+        "title": "Extract Here",
+        "category": "SSH Lite",
+        "icon": "$(file-zip)"
       },
       {
         "command": "sshLite.refreshFiles",
@@ -832,6 +904,10 @@
           "group": "1_file@2"
         },
         {
+          "command": "sshLite.importFromProgram",
+          "group": "1_file@3"
+        },
+        {
           "command": "sshLite.connectGoogleDrive",
           "group": "2_drive@1"
         },
@@ -1115,6 +1191,36 @@
           "group": "1_modify@4"
         },
         {
+          "command": "sshLite.setConnectionRoute",
+          "when": "view == sshLite.hosts && viewItem =~ /^(server|savedServer|connectedServer(\\.saved)?(\\.sudo)?|reconnectingServer(\\.saved)?)$/",
+          "group": "1_modify@5"
+        },
+        {
+          "command": "sshLite.moveToGroup",
+          "when": "view == sshLite.hosts && viewItem =~ /^(server|savedServer|connectedServer|reconnectingServer)/",
+          "group": "2_group@1"
+        },
+        {
+          "command": "sshLite.runCommandOnGroup",
+          "when": "view == sshLite.hosts && viewItem == hostGroup",
+          "group": "1_group@1"
+        },
+        {
+          "command": "sshLite.searchInGroup",
+          "when": "view == sshLite.hosts && viewItem == hostGroup",
+          "group": "1_group@2"
+        },
+        {
+          "command": "sshLite.renameGroup",
+          "when": "view == sshLite.hosts && viewItem == hostGroup",
+          "group": "2_group@1"
+        },
+        {
+          "command": "sshLite.removeGroup",
+          "when": "view == sshLite.hosts && viewItem == hostGroup",
+          "group": "2_group@2"
+        },
+        {
           "command": "sshLite.clearCredentials",
           "when": "view == sshLite.hosts && viewItem =~ /^(server|savedServer|connectedServer|reconnectingServer)/",
           "group": "2_credentials@1"
@@ -1340,6 +1446,11 @@
           "group": "1_actions@3"
         },
         {
+          "command": "sshLite.uploadFolder",
+          "when": "view == sshLite.fileExplorer && viewItem =~ /^folder/",
+          "group": "1_actions@3"
+        },
+        {
           "command": "sshLite.createFolder",
           "when": "view == sshLite.fileExplorer && viewItem =~ /^folder/",
           "group": "1_actions@4"
@@ -1470,6 +1581,26 @@
           "group": "3_modify@3"
         },
         {
+          "command": "sshLite.changePermissions",
+          "when": "view == sshLite.fileExplorer && viewItem =~ /^(file|folder)/",
+          "group": "3_modify@4"
+        },
+        {
+          "command": "sshLite.followLog",
+          "when": "view == sshLite.fileExplorer && viewItem =~ /^file(?!\\.ftp)/",
+          "group": "1_actions@3"
+        },
+        {
+          "command": "sshLite.compress",
+          "when": "view == sshLite.fileExplorer && viewItem =~ /^(file|folder)(?!\\.ftp)/",
+          "group": "6_archive@1"
+        },
+        {
+          "command": "sshLite.extractHere",
+          "when": "view == sshLite.fileExplorer && viewItem =~ /^file\\.archive$/",
+          "group": "6_archive@2"
+        },
+        {
           "command": "sshLite.diffWithLocal",
           "when": "view == sshLite.fileExplorer && viewItem =~ /^file(?!\\.ftp)/",
           "group": "4_compare@1"
@@ -1529,6 +1660,15 @@
           "default": false,
           "description": "Suppress the one-time hint shown when SSH Lite is running on a remote workspace host (Remote-SSH). When false (default), SSH Lite reminds you that downloads will land on the remote machine and suggests clicking 'Install in Local'."
         },
+        "sshLite.hostGroups": {
+          "type": "object",
+          "default": {},
+          "scope": "application",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Server groups of the Hosts panel: server (host:port, FTP servers as ftp/host:port, servers behind a jump host or proxy as via=<route>/host:port) to group name. Set it with 'Move to Group...'."
+        },
         "sshLite.hosts": {
           "type": "array",
           "default": [],
@@ -1559,6 +1699,18 @@
               "privateKeyPath": {
                 "type": "string",
                 "description": "Path to private key (SSH only)"
+              },
+              "proxyJump": {
+                "type": "string",
+                "description": "SSH only: jump hosts to go through, nearest first, as in an SSH config file: user@bastion:2222,second"
+              },
+              "proxyUrl": {
+                "type": "string",
+                "description": "SSH only: proxy server, socks5://user@host:1080 or http://user@host:3128. The password is asked for and never stored here."
+              },
+              "proxyCommand": {
+                "type": "string",
+                "description": "SSH only: local program that carries the connection, with %h, %p and %r. SSH Lite asks before it runs a new one."
               },
               "connectionType": {
                 "type": "string",
@@ -1633,7 +1785,7 @@
         "sshLite.keepaliveInterval": {
           "type": "number",
           "default": 30000,
-          "description": "Keepalive interval (ms)"
+          "description": "Time in milliseconds between two small messages that keep a connection open (default 30000, 0 turns them off). A server that is gone without a word is noticed after about four of these times. A small value notices it sooner, but can cut uploads over a slow line."
         },
         "sshLite.terminal.termType": {
           "type": "string",
@@ -1951,6 +2103,7 @@
     "test:docker:monitor": "jest --config jest.docker.monitor.config.js --no-coverage",
     "test:docker:monitor-vm": "jest --config jest.docker.monitor-vm.config.js --no-coverage",
     "test:docker:search-tools": "jest --config jest.docker.search-tools.config.js --no-coverage",
+    "test:lab": "jest --config jest.lab.config.js --no-coverage",
     "test:multios": "jest --config jest.multios.config.js --no-coverage",
     "test:windows-server": "jest --config jest.windows-server.config.js",
     "test:windows-client": "jest --config jest.windows-client.config.js --no-coverage",

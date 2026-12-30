@@ -3,6 +3,14 @@ import * as fs from 'fs';
 import { FileService, FileMapping } from '../services/FileService';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { normalizeLocalPath, formatFileSize, formatDateTime } from '../utils/helpers';
+import { describeIdRoute, parseHostId } from '../utils/hostId';
+import { remoteItemUri } from '../utils/remoteItemUri';
+
+/** Text of the address of a row, as VS Code gives it back when it asks for the marks of that row. */
+const rowKey = (connectionId: string, remotePath: string): string => remoteItemUri(connectionId, remotePath).toString();
+/** Start of the {@link rowKey} of everything below a folder ("/" ends with the separator already). */
+const prefixBelow = (connectionId: string, folder: string): string =>
+  rowKey(connectionId, folder.endsWith('/') ? folder : `${folder}/`);
 
 /**
  * Provides file decorations for SSH temp files:
@@ -63,8 +71,7 @@ export class SSHFileDecorationProvider implements vscode.FileDecorationProvider 
    */
   setFilteredFolder(connectionId: string, folderPath: string): void {
     if (!connectionId) return;
-    const uri = `ssh://${connectionId}${folderPath}`;
-    this.filteredFolderUris.add(uri);
+    this.filteredFolderUris.add(rowKey(connectionId, folderPath));
     this._onDidChangeFileDecorations.fire(undefined);
   }
 
@@ -75,12 +82,8 @@ export class SSHFileDecorationProvider implements vscode.FileDecorationProvider 
    */
   clearFilteredFolder(connectionId?: string, folderPath?: string): void {
     if (connectionId && folderPath) {
-      const uri = `ssh://${connectionId}${folderPath}`;
-      this.filteredFolderUris.delete(uri);
-      // basePath '/' would produce 'ssh://conn//' (double slash) — strip the duplicate
-      const sep = folderPath.endsWith('/') ? '' : '/';
-      const prefix = `ssh://${connectionId}${folderPath}${sep}`;
-      this.filterBasePrefixes.delete(prefix);
+      this.filteredFolderUris.delete(rowKey(connectionId, folderPath));
+      this.filterBasePrefixes.delete(prefixBelow(connectionId, folderPath));
       // Rebuild highlighted URIs from remaining filters (simplified: just fire refresh)
       this._onDidChangeFileDecorations.fire(undefined);
     } else {
@@ -100,12 +103,10 @@ export class SSHFileDecorationProvider implements vscode.FileDecorationProvider 
       return;
     }
 
-    // basePath '/' would produce 'ssh://conn//' (double slash) and never match item URIs
-    const sep = basePath.endsWith('/') ? '' : '/';
-    this.filterBasePrefixes.add(`ssh://${connectionId}${basePath}${sep}`);
+    this.filterBasePrefixes.add(prefixBelow(connectionId, basePath));
 
     for (const p of highlightedPaths) {
-      this.filterHighlightedUris.add(`ssh://${connectionId}${p}`);
+      this.filterHighlightedUris.add(rowKey(connectionId, p));
     }
 
     this._onDidChangeFileDecorations.fire(undefined);
@@ -120,12 +121,10 @@ export class SSHFileDecorationProvider implements vscode.FileDecorationProvider 
     this.filterBasePrefixes.clear();
 
     for (const state of filterStates) {
-      this.filteredFolderUris.add(`ssh://${state.connectionId}${state.basePath}`);
-      // basePath '/' would produce 'ssh://conn//' (double slash) and never match item URIs
-      const sep = state.basePath.endsWith('/') ? '' : '/';
-      this.filterBasePrefixes.add(`ssh://${state.connectionId}${state.basePath}${sep}`);
+      this.filteredFolderUris.add(rowKey(state.connectionId, state.basePath));
+      this.filterBasePrefixes.add(prefixBelow(state.connectionId, state.basePath));
       for (const p of state.highlightedPaths) {
-        this.filterHighlightedUris.add(`ssh://${state.connectionId}${p}`);
+        this.filterHighlightedUris.add(rowKey(state.connectionId, p));
       }
     }
 
@@ -249,8 +248,9 @@ export class SSHFileDecorationProvider implements vscode.FileDecorationProvider 
 
   private _buildRemoteTooltip(mapping: FileMapping): string {
     const rf = mapping.remoteFile;
-    const parts = mapping.connectionId.split(':');
-    const serverLine = `Server: ${parts[0]}:${parts[1]} (${parts[2]})`;
+    const { host, port, username } = parseHostId(mapping.connectionId);
+    const route = describeIdRoute(mapping.connectionId);
+    const serverLine = `Server: ${host.includes(':') ? `[${host}]` : host}:${port} (${username})${route && ` ${route}`}`;
 
     const size = rf ? formatFileSize(rf.size) : (mapping.lastRemoteSize != null ? formatFileSize(mapping.lastRemoteSize) : 'N/A');
     const modified = rf ? formatDateTime(rf.modifiedTime) : (mapping.lastRemoteModTime != null ? formatDateTime(mapping.lastRemoteModTime) : 'N/A');

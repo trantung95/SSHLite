@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Not published yet. The version number is set at the release.
+
 ### A new server monitor
 
 - **Monitor Server** opens one screen instead of a list of nine entries. The first line names the biggest problem; processor, memory, disk, network and services follow, and a click shows the process, folder, port or service behind a number.
@@ -11,6 +13,56 @@
 - **Monitor All Connected Servers** shows one table with the servers that need attention at the top.
 - **Quick Status** and **Diagnose Slowness** left the Command Palette. Key bindings to them open the new screen.
 - **Not in the new screen:** IP addresses, routes and name servers, the log of the whole system, the Windows event log, and the service list of a Linux server without systemd. Use a terminal for these.
+
+### Connect
+
+- **Jump hosts**: choose a route for a server with **Set Connection Route...**, or use `ProxyJump` of `~/.ssh/config`. Chains work. Two servers with the same address behind different jump hosts keep separate passwords, backups and files.
+- **Proxies**: SOCKS5, HTTP and `ProxyCommand`. A new proxy command is shown and asked about before it runs.
+- **`~/.ssh/config`**: hosts in `Include` files are listed, every `IdentityFile` line is tried, and `%h` and the other tokens in `HostName` and `IdentityFile` are filled in.
+- **`~/.ssh/known_hosts`** is read, so a server that you trust already is not asked about again. The system-wide file, `UserKnownHostsFile`, `GlobalKnownHostsFile` and `HostKeyAlias` count too. The files are never changed. A config file that an opened folder chooses cannot say which keys are trusted.
+- **Server groups**: move servers into groups, run a command or search on a whole group.
+- **Import from PuTTY, WinSCP and FileZilla**. Passwords are not imported. Settings that are not taken over are named.
+- **PuTTY key files** (`.ppk`) of version 2 and 3 can be used to log in, with or without a passphrase: RSA, DSA, ECDSA and Ed25519.
+- An exported list that contains a jump host or proxy cannot be read by 1.0.13 and older; they say that the file needs a newer version.
+- A server from `~/.ssh/config` that has a jump host or proxy command asks for its password once more, and its pinned folders and forward rules must be made again.
+
+### Port forwarding
+
+- **Let the server reach a port on this computer** (`-R`) and **Browse through this server** (SOCKS proxy, `-D`), saved and restored like the others.
+
+### Files
+
+- **Upload several files or whole folders**, also by dragging them from the computer onto the tree.
+- **Change Permissions...**, **Follow Log**, **Compress...** and **Extract Here**. All but the first work on Windows servers too.
+
+### Fixed
+
+- **Delete with Backup on a File Transfer Protocol (FTP) server deleted without a backup.** The question no longer offers one there.
+- The status "Downloading ..." went on after the download, and "Refreshing ..." never ended on servers without `inotifywait`.
+- A row of the tree could stay at "Loading".
+- The filter `*.js` also showed `package.json`.
+- `sshLite.largeFileSizeThreshold` had no effect.
+- After Paste on a server row the new file was missing until Refresh.
+- Sockets and block devices looked like folders. Opening or downloading a device, pipe or socket, also through a link, is refused now, because reading one may never end.
+- A folder download said how many links it left out, but not which. The message names them now.
+- **The audit log could grow to 60 MB and was written again as a whole at every action.** An entry is now added at the end, and above 10 MB the changed lines of the oldest edits are removed. An edit that adds one line no longer records the rest of the file as changed, several windows no longer overwrite each other's entries, and every damaged log is kept as `audit.json.damaged` instead of being replaced.
+- Changing `sshLite.sshConfigPath` kept showing the hosts of the old file.
+- A save or upload over a slow line is no longer stopped after 60 seconds while the server still answers. A save that is cut says that the file on the server may be incomplete.
+- **Clear Saved Credentials** also removes the password of the proxy, unless another server uses that proxy.
+- A file name filter with a wildcard and a comma, bracket or accented letter could reach its limit on names that do not match.
+- Files found by the filter on an FTP server showed menu entries that need SSH.
+- **Delete with Backup** of a pipe or device never ended. It asks now.
+- A file name or an error text of a server such as `[text](command:...)` could become a link in a notification that runs a command of VS Code.
+- Two files with the same name in different folders, saved at the same moment, got only one backup.
+- The server search of the tree filter found nothing while the tree showed the home folder of a new connection.
+- A search closed a connection that it had opened itself while files were being dropped on or uploaded to that server.
+- The number of **Workers** of a server is kept when its port or route changes.
+- The marks of a filter were missing for names with capital letters, spaces, `#` or `%`.
+- The remote environment of two accounts that differ only in upper and lower case shared one tab.
+- **Uploading over a file on a Windows server** lost its access rights, hard links and hidden mark, and changed the case of its name.
+- **The CPU use of a process on a Windows server** was shown about a third too low, and that of the whole server too high.
+- **A file name search on a Windows server** for the whole name, such as `?abc`, left out names that start with a separate accent character.
+- **Port forwards through a Windows server** to `localhost` did not reach programs that listen on 127.0.0.1 only, and a refused connection looked open.
 
 ## v1.0.13 - A faster and more exact search
 

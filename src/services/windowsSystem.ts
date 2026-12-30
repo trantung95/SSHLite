@@ -48,7 +48,9 @@ export interface WindowsService { name: string; state: string; title: string }
 
 /**
  * Read-Processes measures for $ms milliseconds: Windows only counts the processor time used
- * since the start. $wmi=$false is the way of an account that may not use WMI.
+ * since the start. The time counts from the end of one reading to the end of the next: the first
+ * one loads the WMI module, which can take a second. $wmi=$false is the way of an account that
+ * may not use WMI.
  */
 const PROCESSES = `
 Add-Type -A Microsoft.VisualBasic
@@ -64,9 +66,10 @@ $h}
 function Read-Processes($ms,$full){
 $w=[Diagnostics.Stopwatch]::StartNew()
 $a=Read-Times
-Start-Sleep -m $ms
 $s=$w.Elapsed.TotalSeconds
+Start-Sleep -m $ms
 $b=Read-Times
+$s=$w.Elapsed.TotalSeconds-$s
 $line=@{}
 if($full -and $wmi){try{foreach($x in Get-CimInstance -Query 'select ProcessId,CommandLine from Win32_Process'){$line[[int]$x.ProcessId]=$x.CommandLine}}catch{}}
 try{$all=Get-Process -IncludeUserName}catch{$all=Get-Process}

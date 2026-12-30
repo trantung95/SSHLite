@@ -313,6 +313,8 @@ describeWindowsServer('Windows server: search', () => {
       expect(await names('?.TS')).toEqual(local((r) => /.\.ts[^/]*$/i.test(r)));
       expect(await names('i*x')).toEqual(local((r) => /i[^/]*x[^/]*$/.test(r)));
       expect(await names('A.TS', { caseSensitive: true })).toEqual([]);
+      expect(await names('a*', { wholeName: true })).toEqual(local((r) => /(^|\/)a[^/]*$/i.test(r)));
+      expect(await names('?.TS', { wholeName: true })).toEqual(local((r) => /(^|\/)[^/]\.ts$/iu.test(r)));
       const libs = ['lib', 'src/lib'].map((f) => remote(path.join(dir, f))).sort();
       expect(await names('lib', { findType: 'd' })).toEqual(libs);
       expect(await names('lib', { findType: 'both' })).toEqual(libs);
@@ -341,6 +343,17 @@ describeWindowsServer('Windows server: search', () => {
     expect((await search(dir, 'needle')).paths).toEqual([remote(path.join(dir, 'real', 'a.txt'))]);
     expect((await search(path.join(dir, 'jump'), 'needle')).paths).toEqual([remote(path.join(dir, 'jump', 'a.txt'))]);
     expect((await search(dir, 'loop', { searchContent: false, findType: 'd' })).paths).toEqual([remote(path.join(dir, 'real', 'loop'))]);
+  });
+
+  it('takes the name of a file that starts with an accent or an invisible character as it is', async () => {
+    const dir = newFolder('marks');
+    write(dir, { 'needle/\u0301abc': '', 'needle/\u200fabc': '', 'needle/\u200f': '', 'other/\u0301needle': '', '\u0301first': '' });
+    const names = async (query: string, wholeName = false): Promise<string[]> => (await search(dir, query, { searchContent: false, findType: 'both', wholeName })).paths;
+    const at = (...files: string[]): string[] => files.map((f) => remote(path.join(dir, f))).sort();
+    expect(await names('needle')).toEqual(at('needle', 'other/\u0301needle'));
+    expect(await names('abc')).toEqual(at('needle/\u0301abc', 'needle/\u200fabc'));
+    expect(await names('?abc', true)).toEqual(at('needle/\u0301abc', 'needle/\u200fabc'));
+    expect(await names('?first', true)).toEqual(at('\u0301first'));
   });
 
   it('searches paths longer than 260 characters', async () => {

@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { SSHConnection } from '../connection/SSHConnection';
 import { RemoteDiffService } from '../services/RemoteDiffService';
 import { ToolsContext } from './sshToolsCommands';
+import { unlinked } from '../utils/notificationText';
 
 export function registerDiffCommand(ctx: ToolsContext): vscode.Disposable[] {
   const { log, logResult } = ctx;
@@ -24,7 +25,7 @@ export function registerDiffCommand(ctx: ToolsContext): vscode.Disposable[] {
         logResult('diffWithLocal', true, remotePath);
       } catch (err) {
         logResult('diffWithLocal', false, (err as Error).message);
-        vscode.window.showErrorMessage('Diff failed: ' + (err as Error).message);
+        vscode.window.showErrorMessage(unlinked('Diff failed: ' + (err as Error).message));
       }
     }),
   ];

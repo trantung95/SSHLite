@@ -37,6 +37,27 @@ LESSONS:
 27. Two measurements of a busy system are never equal. ZFS datasets were matched to their pool by equal free space, which failed in half of the checks while a program wrote. Test with a load, not only at rest.
 28. A test that cleans up with `pkill -x sleep` or `pkill -u admin` can end what another test needs. Match the exact command line that the test started, and use the clock of the server to measure a script: `docker exec` alone took up to two seconds.
 
+---
+
+## 2026-12-29 - Jump hosts, proxies, uploads, groups: tested on a lab of 17 containers
+
+LESSONS:
+1. **Run every regression test once without the fix.** Two tests for "the server is gone but the row stays connected" passed without it: background commands still in flight noticed the loss, and the test server closed channels in a way that OpenSSH does not. Reverse the fix with `git apply -R`, see the test fail, apply it again.
+2. A channel through a jump host (`forwardOut`) can end with `end` only, never `close`. Everything built on a stream that is not a socket (`sock` option of ssh2) must be closed by us on `end`.
+3. When ssh2 throws from `connect()` (for example an unreadable private key), the `sock` that was passed in stays open. Destroy it in the catch.
+4. An id made of `host:port:user` is not enough once routes exist: the same private address behind two jump hosts is two servers. The route is part of the id, and old saved data is not guessed over to a new id.
+5. A list of host keys from outside (`known_hosts`) may answer "never seen before", but must never silence "the key has changed".
+6. vsftpd as the first process of a container ends when a session process dies in an unlucky moment. Give it an init process (`init: true`).
+7. A suite that stops a shared container (jump host) must not run next to a suite that uses it.
+8. A container image is not the file in the repository: a lab check failed because four images were built from an older start script. Rebuild before believing a failure or a success.
+9. **A job on a server that ends its own helper process must use `kill -KILL`.** dash and BusyBox `sh` lost a `TERM` that reached a process they had only just started; the `wait` after it never ended. It showed only on a busy server: 27 to 75 of 400 to 1200 jobs. Test such scripts with 100 at once.
+10. Two suites that run side by side must not start containers on the same port. `docker run` with `stdio: 'ignore'` hid that reason; keep its error output.
+11. A file drop from the operating system can be tested in a real VS Code: `Input.dispatchDragEvent` of the Chrome DevTools Protocol with `files` and `dragOperationsMask: 19`. With mask 1 (copy only) VS Code ignores the drop.
+12. Docker layers are found again only with the same build arguments. Leaving out the mirror argument turned a build of 10 seconds into hours.
+13. A nested git worktree inside the repository ends up in the `.vsix` (89 MB instead of 5 MB). Look at the size that `vsce package` prints.
+
+---
+
 ## 2026-12-23 - Hosts panel sweep: every feature, real servers, several operating systems
 
 LESSONS:
@@ -1096,3 +1117,45 @@ The Marketplace query API returns the `Manifest` and `Details` (README) asset of
 1. Windows PowerShell writes `Microsoft\Windows\PowerShell\ModuleAnalysisCache` into its current folder when the home folder has no `AppData\Local`, as in the isolated Jest environment. A test that starts it needs a temporary folder as `cwd`, or the repository gets an untracked `Microsoft/` folder.
 2. A search closes the servers that it connected itself as soon as nobody uses them. It sees use by the connection in the activity list or by `SearchPanel.keepConnection`. A feature that works on several servers in one activity (its connection is `all`) must report each server itself, as `MonitorFleetPanel` does with `onUse`.
 3. After a release commit on `master`, a merge puts unreleased notes under the released version without a conflict. Look at the first 20 lines of `.adn/CHANGELOG.md` after each merge.
+
+4. A new screen that is written on a branch misses the rules that `master` got in the meantime. After the merge, look for the new guards (`unlinked()` for notifications, `describeRoute()` for addresses, the account in the name of a virtual document) in the new files too; `notificationLinks.test.ts` found two places that a search by hand had missed.
+5. Compare a measured value with the truth that the measured program tells itself. The busy process in `localMachine.test.ts` reports the processor time it got, so the test also holds on a busy computer, and it failed three of three times with the old clock.
+
+## 2026-12-30 - A release stopped at a test that failed only sometimes
+
+LESSON: Do not compare a real timer with `Date.now()` in a unit test. `setTimeout(40)` measured with `Date.now()` gave 39 in about 7 to 12 % of the tries on Linux with Node 22, and the clock of a virtual machine can even step back (-32 was measured). It passed CI and then stopped the release of the same commit. Use `jest.useFakeTimers()` with `advanceTimersByTime()`, as `ChannelSemaphore.test.ts` does, and expect the exact value.
+
+Second case, same day: Node 20 on Windows lists a deleted file until its last reader has closed it (Node 22 removes the name at once). A test that counts files right after a delete must wait for the count, as `FilenameIndexService.test.ts` does.
+
+## 2026-12-29 - Notifications and special files
+
+1. VS Code shows the `detail` of a message only when it is modal. In a normal notification it is dropped without a warning, so names belong in the text itself or behind a button.
+2. A listing uses `lstat`, so a link to `/dev/zero` looks like a file there. Check the target with `stat` in `SSHConnection` before a read (`assertReadEnds`), not in each caller. Opening a pipe already blocks the SFTP server, so the check comes before the open.
+3. After Docker restarts, one container can run without its published port (`docker port` prints nothing) and refuse connections. Create that container again before looking for a bug in the extension.
+
+## 2026-12-29 - Independent review before the merge: 20 findings that green tests had missed
+
+1. VS Code decodes the authority of a URI once. A second `decodeURIComponent(uri.authority)` breaks ids that are encoded themselves, such as those of servers with a route. The mock now decodes as the real class does; a mock that is easier than the real thing hides the bug.
+2. VS Code compares authorities without regard to upper and lower case. Put what must differ into the path.
+3. `zip -r` leaves out folders it cannot read, and pipes and sockets, and still exits with 0. Look with `find` first.
+4. A server with several host keys must be asked for the type of the stored key. Otherwise it shows another one, and a warning of a changed key is false. A false one teaches users to click "Accept".
+5. An FTP server empties a file at `STOR`, before the first byte. Read the first piece of the local file before.
+6. `$(...)` drops line breaks at the end, which can belong to a file name.
+7. `describe` with `process.platform === 'win32'` runs on the computer of the developer. A test that writes to its registry must be asked for with a variable (`SSHLITE_TEST_REGISTRY=1`).
+8. `vsce package` packs git worktrees inside the repository (`.wt/`) and stops at a linked `node_modules`. Remove them before packaging.
+9. Before `git worktree remove`, unlink a `node_modules` junction with `cmd //c rmdir <link>`, so that nothing can delete through it.
+
+## 2026-12-29 - Two branches that pass alone can break each other after a merge
+
+1. Review the combination, not only the conflicts. Git merged these without a conflict: a filter pattern that now also matched everything below a folder of that name, and a "is the server alive" check that read `bytesRead`, which the stream of a jump host does not have.
+2. An `expect` inside a mock can be swallowed by the error handling of the code under test. Record the value in the mock and check it at the end. Then run the test without the fix: it has to fail.
+3. Tests that run on a copy with other ports and container names need every spelling replaced, also `srv2201` and names built from a template string. A name that was missed can reach the container of somebody else.
+4. A repair needs its own review: the one for the filter pattern found nothing on Windows, because the script there puts a `/` before the name. Every test of it used `*.js`, which hid that.
+5. `FileTreeProvider.getCurrentPath()` can return `~`. `searchFiles()` takes that for a name, so resolve it first.
+6. Run the Windows server suite with nothing else on the computer. Its limits of time and processor use fail under load, also under its own: seven files side by side failed four tests that pass in turn.
+7. `busybox nc -ll` is no echo server for many clients at the same time: its short queue leaves some with no data, also without SSH. Measure the helper alone before blaming the tunnel.
+8. A test that fails only in the whole file is not random: look at what runs before it. After minutes of commands, OpenSSH for Windows once took 12 seconds to greet a new connection, a plain TCP client too.
+9. "The computer was busy" is a guess until it is measured. The CPU test of Windows servers failed in four rounds with 36 to 50 for a process that uses a whole processor. The clock started before the first reading, and that one loads a module for a second.
+10. On Windows, a program can listen on a port of `127.0.0.1` that Docker already has on `0.0.0.0`. A free port is one that also does not answer.
+11. PowerShell compares text by the rules of a language: invisible characters (U+200F, U+200D, U+00AD, U+FEFF) count as nothing. `"a/<U+200F>".EndsWith('/')` and `".<U+200F>" -eq "."` are true, and `LastIndexOf('/')` misses a `/` before a separate accent. So **Extract Here** made an empty folder of such a file. For names use `.Equals()`, `[StringComparison]::Ordinal` or `[char]`. A test with random names found it after many rounds; it prints its seed, so the failure could be repeated.
+12. A test must not install packages while it runs: `dnf install` took longer than 180 seconds with a slow mirror, and with its output hidden a failed install made the test pass with the wrong shell. Put the program into the image, and let the test check that it is there.

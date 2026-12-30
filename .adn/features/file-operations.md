@@ -253,7 +253,8 @@ Server backup rules (`FileService`):
 - `listServerBackups` lists `'<folder>/<base>_'*'<ext>'` and keeps only names matching `^<base>_<timestamp><ext>$`, so `app.js` never shows `app.js.map` or `my_app.js` backups. The same exec reads `.ssh-lite-index` (`backupName|/original/path`); a backup owned by another path (same file name in another folder) is hidden, one missing from the index is kept.
 - Directory backups tar `./<name>` so a folder named `-x` is not read as an option; restore runs `mkdir -p -- <parent> && tar -xzf <backup> -C <parent>`.
 - Restore from the backup picker resolves a `~/` target to the real home folder first, and if the promised pre-restore backup fails it asks "Overwrite Without Backup" (default: abort).
-- Delete with backup: if the server supports backups and the backup fails, a modal asks "Delete Without Backup"; anything else aborts the delete. Applies to bulk delete too.
+- A file backup copies regular files only: reading a pipe or a device never ends. `tar` stores pipes and devices without reading them and leaves sockets out, so a folder that holds some is backed up.
+- Delete with backup: if the server supports backups and the backup fails (also for a pipe, socket or device), a modal asks "Delete Without Backup"; anything else aborts the delete. Applies to bulk delete too.
 - Clear Temp Files and Clear Cache (`clearTempFilesForConnection`) upload pending edits first, then delete. Files that are open or could not be uploaded are kept and named (`showTempFilesCleared`).
 - `workbench.action.files.revert` acts on the **active** editor and ignores a file passed to it. Never call it directly: use `showDiskVersion(document)`. VS Code reloads an unchanged background editor by itself when it becomes visible.
 - Every download that would replace a local copy asks `wouldLoseEdit()` first, or goes through `openKeptEdit()`, which opens the kept text and offers the server version.
@@ -264,30 +265,48 @@ Server backup rules (`FileService`):
 
 ---
 
-## Upload File To Server (`uploadFileTo`)
+## Upload Dialogs (`uploadFileTo`)
 
-Upload a local file to a remote directory via the tree context menu.
+**Upload Files...** and **Upload Folders...** of a folder row show the open dialog, which starts in the folder used last (kept in memory), and pass the chosen addresses to `UploadService`. The changed folders are refreshed with `refreshFolder(connectionId, folder)`.
 
-```
-1. (If on remote workspace host) warn the picker browses the server, offer Install in Local
-2. Show file picker dialog (defaultUri = last upload folder ?? home, remembered in-memory)
-3. Read selected file scheme-safely via readUserSelectedUri() → vscode.workspace.fs.{stat,readFile}
-4. Upload file via SFTP writeFile
-5. Targeted tree refresh: refreshFolder(connectionId, remoteFolderPath) clears cache + refreshes
-```
-
-**URI-scheme safety (v0.8.18)**: the selected file is read through `vscode.workspace.fs`
-(respects `file:`, `vscode-remote:`, `vscode-vfs:`, custom schemes) — never raw `fs.readFileSync(uri.fsPath)`,
-which breaks on a Remote-SSH workspace host. The leaf name comes from `decodeUriComponentSafe(path.posix.basename(uri.path))`
-(not `fsPath`), and the remembered parent folder uses `vscode.Uri.joinPath(uri, '..')`. A read failure surfaces
-via `showErrorMessage` and returns early. This mirrors the v0.8.17 download write fix (`writeUserSelectedUri`).
-When SSH Lite runs on the workspace (remote) extension host, file dialogs browse the *server*, not the user's
-machine — so `uploadFileTo` warns at the point of action and points to **Install in Local**
-(`FileService.onRemoteWorkspaceHost`, set from `activate()`; opt out via `sshLite.suppressLocalInstallHint`).
+On a remote workspace host the dialog shows the files of that server, not of the user's computer. So `uploadFileTo` first points to **Install in Local** (`FileService.onRemoteWorkspaceHost`, set from `activate()`; opt out via `sshLite.suppressLocalInstallHint`).
 
 Delete and create-folder commands also use `refreshFolder()` for targeted cache invalidation.
 
 ---
+
+## Upload Of Several Files And Folders (`UploadService`)
+
+**Upload Files...**, **Upload Folders...** and a drop from outside the tree all end in `UploadService`:
+
+```
+1. droppedItems.ts / the open dialog: file addresses, or a file that exists only in memory
+2. localUpload.ts: walk the local folders, skip links that lead back into themselves, collect problems
+3. List the folders of the server that exist, ask once: Overwrite All / Skip Existing
+4. Create folders, then send up to 4 files at a time (FTP: one connection)
+5. One notification with progress and Cancel, one activity, one audit entry for each chosen file or folder
+```
+
+A file gets its name only when it is complete, so a cancelled or cut upload leaves the old one. The same holds when the local file changes while it is read, and when the disk of the server is full.
+
+Exception (`moreThanMode.ts`): a file with an access control list or with hard links is written in place, because a new file under the name would lose them. FTP writes in place when the server refuses the temporary name, for a link, and when the listing shows another user or group for the temporary file than for the old one: a rename would take the file away from its owner. In that last case the temporary file is deleted only after the old one was written, and named in the error if that failed. The first piece of the local file is read before the server is asked to store, because it empties the file first. A cut upload can leave such a file incomplete, and the error says so. BusyBox `ls` does not show access control lists, so on Alpine only hard links are recognised. On a Windows server, files marked "hidden", "system" or "read-only" count too; writing to a read-only one fails.
+Addresses of other schemes than `file:` are refused and named. Upload commands are on folder rows; a server row takes a drop.
+
+## Change Permissions (`changePermissions.ts`)
+
+A quick pick with one tick for each bit; the title shows the octal mode. After setting, the mode is read again: a server may drop set user or set group without an error, and that is reported. "Everything in it" runs `chmod` through `find`; files get "run" only if they had it and links are left alone. File Transfer Protocol (FTP) uses `SITE CHMOD`. Windows servers are refused.
+
+## Archives And Follow Log
+
+- `archives.ts`: **Compress...** and **Extract Here** run `tar`, `zip` and `unzip` of the server through `serverJob.ts`. The work happens in a folder next to the result, which is moved to its name at the end, so nothing is overwritten and a cancel leaves nothing. One unreadable file means no archive. `zip` says nothing about folders it cannot read or enter, nor about pipes, sockets and devices it leaves out, so `find` looks for both first. A Windows server uses `windowsArchives.ts` instead (see [windows-servers.md](windows-servers.md)).
+- `serverJob.ts`: a script that ends when its input ends. That covers both Cancel and a lost connection, so no job goes on unseen. It ends its own processes with `KILL`: dash and BusyBox `sh` can lose a `TERM` that reaches a process just started, and the job then never ends.
+- `followLog.ts`: types `tail -n 200 -F <file>` in a normal terminal (a PowerShell loop that does the same on Windows), so `Ctrl+C` works as everywhere. With Sudo Mode, `sudo` asks in the terminal.
+
+---
+
+## Devices, Pipes And Sockets
+
+`IRemoteFile.isSpecial` marks them in a listing and in `stat()`. `SSHConnection` refuses to read one (`assertReadEnds`, and a test in the shell command of `sudoReadFile`), because `/dev/zero` never ends and opening a pipe blocks the SFTP server. The check uses `stat`, so it also covers a link. A listing uses `lstat`: a link to a device still looks like a file there.
 
 ## Preloading
 

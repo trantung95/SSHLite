@@ -28,6 +28,12 @@ When there are no hosts, either view mode instead shows:
 sshLite.hosts → NoHostsTreeItem ("No SSH hosts yet")
 ```
 
+Servers that were put into a group stand under it, in both view modes, before all others (see [server-groups.md](server-groups.md)):
+
+```
+sshLite.hosts → HostGroupTreeItem → ServerTreeItem → ...
+```
+
 Flat (list) mode skips the protocol layer:
 
 ```
@@ -47,6 +53,7 @@ When at least one host exists, the root either shows two **ProtocolGroupTreeItem
 | Class | contextValue | When Shown |
 |-------|-------------|------------|
 | NoHostsTreeItem | `noHosts` | Root when no hosts exist |
+| HostGroupTreeItem | `hostGroup` | Root, when servers were put into groups |
 | ProtocolGroupTreeItem | `protocolGroup` | Root, grouped mode only (SSH/FTP) |
 | ServerTreeItem | `server`, `savedServer`, `connectedServer`, `connectedServer.ftp`, `connectedServer.saved`, `connectedServer.ftp.saved`, `connectedServer.sudo`, `connectedServer.saved.sudo`, `reconnectingServer`, `reconnectingServer.saved` | Always |
 | UserCredentialTreeItem | `credential`, `credentialConnected` | Under servers |
@@ -57,7 +64,7 @@ When at least one host exists, the root either shows two **ProtocolGroupTreeItem
 
 ### Host Filter
 
-`sshLite.filterHosts` → pattern → matches name/host/username. Glob support. Context key: `sshLite.hasHostFilter`.
+`sshLite.filterHosts` → pattern → matches name, host, username, group and route. Glob support. Context key: `sshLite.hasHostFilter`.
 
 ### Icons & Connection State
 

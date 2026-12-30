@@ -5,6 +5,7 @@ import { ToolsContext, pickConnection } from './sshToolsCommands';
 import { shCommand } from '../utils/remoteShell';
 import { isWindowsServer, runPowerShell } from '../utils/windowsServer';
 import { notUtf8Hint } from './batchAndScriptCommands';
+import { unlinked } from '../utils/notificationText';
 
 export function registerSnippetCommands(ctx: ToolsContext): vscode.Disposable[] {
   const { log, logResult, outputChannel } = ctx;
@@ -46,14 +47,14 @@ export function registerSnippetCommands(ctx: ToolsContext): vscode.Disposable[] 
         const detail = res.stderr.trim().split('\n')[0];
         logResult('runSnippet', false, pick.snip.name + ': exit code ' + res.code);
         vscode.window.showErrorMessage(
-          'Snippet "' + pick.snip.name + '" failed on ' + connection.host.name + ' (exit code ' + res.code + ')' + (detail ? ': ' + detail : '')
+          unlinked('Snippet "' + pick.snip.name + '" failed on ' + connection.host.name + ' (exit code ' + res.code + ')' + (detail ? ': ' + detail : ''))
         );
       } else {
         logResult('runSnippet', true, pick.snip.name);
       }
     } catch (err) {
       logResult('runSnippet', false, (err as Error).message);
-      vscode.window.showErrorMessage('Snippet failed: ' + (err as Error).message);
+      vscode.window.showErrorMessage(unlinked('Snippet failed: ' + (err as Error).message));
     }
   }));
 

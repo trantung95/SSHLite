@@ -177,6 +177,17 @@ interface AuditEntry {
 
 `AuditService` never passes a non-`file:` workspace URI's `fsPath` to the raw Node.js filesystem. In a Remote-SSH window that path belongs to the server, while this user interface extension runs locally; using it as a local path can abort activation before the tree providers register.
 
+### How the file is written
+
+- Every window writes to the same file, one at a time: `FileLock` (`src/utils/fileLock.ts`) creates `<name>.lock` with the computer, the process and a random text in it, and deletes it afterwards. All of this is synchronous and takes milliseconds.
+- When another window has the lock, `log()` waits 50 ms at most, and after a wait in vain not again for a second. The entry stays in `pending` and is written with the next one, after a second, or when VS Code ends. Then it is written without the lock if that is not free within 2 seconds. Entries also stay in `pending` when the file cannot be written, up to 1,000.
+- A lock is taken over when its process is gone, or when it is the same for 30 seconds: another computer, a process number that was given out again. Only the process that holds `<name>.lock.stale` may do that. Two windows would otherwise both see the old lock, and the second would delete the new one of the first.
+- In a folder that takes no new files there is no lock.
+- `log()` puts the entry before the `]` at the end of the array. The rest of the file is not read or written.
+- Above 10 MB (`maxBytes`) `shrink()` replaces the changed lines of the oldest edits with a note until 5 MB are left, and drops old entries only when that is not enough.
+- A file that does not end like a list is renamed to `<name>.damaged` (then `.damaged-2` and so on) and a new one is started. **Clear Audit Log** deletes them all.
+- `generateDiff()` skips equal lines at the start and at the end, so an added line does not mark all lines after it.
+
 ### Commands
 
 | Command | Description |

@@ -11,13 +11,15 @@ Save a Secure Shell (SSH) server once, then connect with one click.
 1. In the **Hosts** panel, click **+** (**Add SSH Host**).
 2. Choose **SSH / SFTP**.
 3. Enter a display name, the host name or IP address, and the port (22 unless your server uses another).
-4. Expand the new server and click **Add User...**.
-5. Enter the user name, then choose **Password** or **Private Key (PEM)** and give it.
-6. Click the user name to connect. The first time, check the fingerprint and click **Yes, Connect**.
+4. Choose **Directly**, unless the server is behind a [jump host](jump-host.md) or a [proxy](proxy.md).
+5. Expand the new server and click **Add User...**.
+6. Enter the user name, then choose **Password** or **Private Key (PEM)** and give it.
+7. Click the user name to connect. The first time, check the fingerprint and click **Yes, Connect**.
 
 ## Good to know
 
-- Servers in `~/.ssh/config` are listed already. `sshLite.sshConfigPath` points to another file.
+- Servers in `~/.ssh/config` and in the files it includes are listed already. All keys named for a server are tried. `sshLite.sshConfigPath` points to another file.
+- A server that you accepted in a terminal before is not asked about again: SSH Lite reads `~/.ssh/known_hosts`. It never changes that file.
 - Passwords go into the secret store of your operating system.
 - You can add several users to one server, and connect to many servers in one window.
 - Keys can be RSA, Ed25519 or ECDSA, with or without a passphrase. An SSH agent works too.
@@ -30,6 +32,7 @@ Save a Secure Shell (SSH) server once, then connect with one click.
 
 ## See also
 
+- [Go through a jump host](jump-host.md)
 - [Organize the server list](organize-servers.md)
 - [FTP and FTPS servers](ftp.md)
 - [Create and install an SSH key](ssh-keys.md)

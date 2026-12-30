@@ -6,6 +6,7 @@ import { infoLog } from '../utils/diagnosticLog';
 import { assertCapability } from '../utils/capabilityGuard';
 import { isWindowsServer, powerShellCommand } from '../utils/windowsServer';
 import { WINDOWS_LIVE_MONITOR } from './windowsSystem';
+import { unlinked } from '../utils/notificationText';
 
 /**
  * Live monitoring in a terminal: htop, top or a script. The Server Monitor itself is
@@ -68,7 +69,7 @@ export class ServerMonitorService {
         5000
       );
     } catch (error) {
-      vscode.window.showErrorMessage(`Failed to open live monitor: ${(error as Error).message}`);
+      vscode.window.showErrorMessage(unlinked(`Failed to open live monitor: ${(error as Error).message}`));
     }
   }
 }

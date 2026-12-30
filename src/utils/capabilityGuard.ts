@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { IConnection, IConnectionCapabilities } from '../types';
+import { unlinked } from './notificationText';
 
 /**
  * Capability guards for protocol-agnostic connections.
@@ -67,7 +68,7 @@ export function ensureCapability(
   }
   const what = action ?? ACTION_BY_CAP[capability];
   void vscode.window.showWarningMessage(
-    onWindows(connection, what) ?? `${what} is not available over ${protocolLabel(connection)} connections. Use an SSH connection.`
+    unlinked(onWindows(connection, what) ?? `${what} is not available over ${protocolLabel(connection)} connections. Use an SSH connection.`)
   );
   return false;
 }

@@ -267,13 +267,14 @@ describe('FileService fixes', () => {
     });
 
     it('skips folder links and broken links, downloads the rest, and warns with the list', async () => {
-      mockListFiles.mockResolvedValue([entry('good.txt'), entry('dirlink'), entry('dangling'), entry('after.txt')]);
+      mockListFiles.mockResolvedValue([entry('good.txt'), entry('dirlink'), entry('dangling'), entry('zero'), entry('after.txt')]);
       mockReadFile.mockImplementation(async (p: string) => {
-        if (p.endsWith('dirlink') || p.endsWith('dangling')) { throw new Error('read failed'); }
+        if (/dirlink|dangling|zero/.test(p)) { throw new Error('read failed'); }
         return Buffer.from('ok');
       });
       mockStat.mockImplementation(async (p: string) => {
         if (p.endsWith('dirlink')) { return { isDirectory: true }; }
+        if (p.endsWith('zero')) { return { isDirectory: false, isSpecial: true }; }
         throw new Error('no such file');
       });
 
@@ -282,11 +283,54 @@ describe('FileService fixes', () => {
       const written = (vscode.workspace.fs.writeFile as jest.Mock).mock.calls.map((c) => c[0].path);
       expect(written).toEqual([expect.stringContaining('good.txt'), expect.stringContaining('after.txt')]);
       expect(vscode.window.showWarningMessage).toHaveBeenCalledTimes(1);
-      const [msg, opts] = (vscode.window.showWarningMessage as jest.Mock).mock.calls[0];
-      expect(msg).toContain('2 symbolic link(s)');
-      expect(opts.detail).toContain('/r/d/dirlink (link to a folder, not followed)');
-      expect(opts.detail).toContain('/r/d/dangling (broken link)');
+      expect((vscode.window.showWarningMessage as jest.Mock).mock.calls[0]).toEqual([
+        'Downloaded folder d, but 3 link(s), devices, pipes or sockets were not downloaded: ' +
+        '/r/d/dirlink (link to a folder, not followed), /r/d/dangling (broken link), /r/d/zero (link to a device, pipe or socket)',
+      ]);
       expect(vscode.window.showErrorMessage).not.toHaveBeenCalled();
+    });
+
+    it('never reads a device, pipe or socket: names it and downloads the rest', async () => {
+      mockListFiles.mockResolvedValue([{ ...entry('app.sock'), isSpecial: true }, entry('after.txt')]);
+      mockReadFile.mockResolvedValue(Buffer.from('ok'));
+
+      await service.downloadFolder(mockConnection as any, root as any);
+
+      expect(mockReadFile.mock.calls.map((c) => c[0])).toEqual(['/r/d/after.txt']);
+      const [msg] = (vscode.window.showWarningMessage as jest.Mock).mock.calls[0];
+      expect(msg).toContain('1 link(s), devices, pipes or sockets were not downloaded: /r/d/app.sock (device, pipe or socket)');
+    });
+
+    it('lists all names on request when there are more than three', async () => {
+      const names = ['a', 'b', 'c', '[d](command:x)'];
+      mockListFiles.mockResolvedValue(names.map((n) => ({ ...entry(n), isSpecial: true })));
+      (vscode.window.showWarningMessage as jest.Mock).mockResolvedValueOnce('Show All');
+
+      await service.downloadFolder(mockConnection as any, root as any);
+      await new Promise((r) => setImmediate(r));
+
+      const [msg, button] = (vscode.window.showWarningMessage as jest.Mock).mock.calls[0];
+      expect([msg.endsWith('/r/d/c (device, pipe or socket) and 1 more'), button]).toEqual([true, 'Show All']);
+      expect(vscode.workspace.openTextDocument).toHaveBeenCalledWith({ content: names.map((n) => `/r/d/${n} (device, pipe or socket)`).join('\n') });
+    });
+
+    it('says why a pipe cannot be opened or downloaded, and does not touch it', async () => {
+      const pipe = { ...entry('[a](command:x)'), isSpecial: true };
+      await service.openRemoteFile(mockConnection as any, pipe as any);
+      await service.downloadFileTo(mockConnection as any, pipe as any);
+
+      const said = (vscode.window.showWarningMessage as jest.Mock).mock.calls.map((c) => c[0]);
+      expect(said).toEqual([
+        '"[a] (command:x)" is a device, pipe or socket. It cannot be opened as a file.',
+        '"[a] (command:x)" is a device, pipe or socket. It cannot be downloaded.',
+      ]);
+      expect(mockReadFile).not.toHaveBeenCalled();
+    });
+
+    it('stops a copy to another server at a device, pipe or socket', async () => {
+      mockListFiles.mockResolvedValue([{ ...entry('app.sock'), isSpecial: true }]);
+      const other = { ...mockConnection, id: 'other', mkdir: jest.fn(async () => undefined) };
+      await expect((service as any).copyFolderCrossHost(mockConnection, '/r/d', other, '/x')).rejects.toThrow('/r/d/app.sock is a device, pipe or socket');
     });
 
     it('still aborts on a read error when stat says it is a regular file', async () => {
@@ -367,6 +411,25 @@ describe('FileService fixes', () => {
       mockExec.mockResolvedValue('line');
       await (service as any).previewLargeFile(mockConnection as any, { name: 'f', path: '/d/$(x) y.log', size: 1, isDirectory: false, modifiedTime: 0, connectionId: 'c1' });
       expect(mockExec).toHaveBeenCalledWith(`head -n 1000 -- '/d/$(x) y.log'`);
+    });
+
+    it('a backup of a file reads only regular files, as reading a pipe never ends', async () => {
+      mockExec.mockResolvedValue('');
+      expect(await service.createServerBackup(mockConnection as any, '/d/pipe')).toBeUndefined();
+      expect(mockExec.mock.calls[0][0]).toContain('[ -f "$1" ] && cp -- "$1" "$b" && chmod');
+    });
+
+    it('files and folders of one name that are backed up in the same millisecond get backups with different names', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+      mockExec.mockResolvedValue('');
+      await Promise.all([
+        ...['/a', '/b', '/c'].map((folder) => service.createServerBackup(mockConnection as any, `${folder}/index`)),
+        ...['/a', '/b'].map((folder) => (service as any).createDirectoryBackup(mockConnection as any, `${folder}/index`)),
+      ]);
+      jest.spyOn(Date, 'now').mockRestore();
+      const names = mockExec.mock.calls.map(([command]) => /index_[\dTZ-]+/.exec(command as string)![0]);
+      expect(names).toHaveLength(5);
+      expect(new Set(names).size).toBe(5);
     });
 
     it('createDirectoryBackup tars ./<dirname> so a dir named -x is not an option', async () => {

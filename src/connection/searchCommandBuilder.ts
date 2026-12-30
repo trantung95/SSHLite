@@ -93,6 +93,8 @@ export interface ContentSearchOpts {
 
 export interface FilenameSearchOpts {
   pattern: string;
+  /** The pattern is the whole name, not a part of it. */
+  wholeName?: boolean;
   searchPaths: string[];
   caseSensitive: boolean;
   /** Raw comma-separated include globs, matched against the found path. */
@@ -394,13 +396,14 @@ export function createPathFilter(includePatterns: string, excludePatterns: strin
 }
 
 /** The live filename search ("*query*", where * and ? are wildcards) as a client-side test. */
-export function createNameMatcher(query: string, caseSensitive: boolean): (name: string) => boolean {
-  const regex = toJsRegex(globToRegex(nameGlob(query)), caseSensitive ? 's' : 'is');
+export function createNameMatcher(query: string, caseSensitive: boolean, wholeName = false): (name: string) => boolean {
+  const regex = toJsRegex(globToRegex(nameGlob(query, wholeName)), caseSensitive ? 's' : 'is');
   return (name) => regex.test(name);
 }
 
-function nameGlob(query: string): string {
-  return `*${query.replace(/[\\[\]]/g, '\\$&')}*`;
+function nameGlob(query: string, wholeName = false): string {
+  const glob = query.replace(/[\\[\]]/g, '\\$&');
+  return wholeName ? glob : `*${glob}*`;
 }
 
 function stripTrailingSlash(path: string): string {
@@ -946,7 +949,7 @@ export function buildFilenameSearchCommand(
   // Not for a list of all files (the filename index), which this makes slower
   const atOnce = tools.grepFlavor === 'gnu' && opts.pattern !== '';
   const prelude = localePrelude(byBytes) + checkStarts(opts.searchPaths) + (atOnce ? WRITE_AT_ONCE : '');
-  const nameTest = `${opts.caseSensitive ? '-name' : '-iname'} ${q(nameGlob(opts.pattern))}`;
+  const nameTest = `${opts.caseSensitive ? '-name' : '-iname'} ${q(nameGlob(opts.pattern, opts.wholeName))}`;
   const find = buildFind(opts.searchPaths, include, opts.excludePattern, { type: opts.findType, test: nameTest, letters: !byBytes, patternRoot: opts.patternRoot, atOnce });
   const asLines = atOnce ? `${NAMES_AS_LINES.replace('tr', '$line tr')}${headLimit.replace('head', '$line head')}` : `${NAMES_AS_LINES}${headLimit}`;
 
@@ -962,7 +965,7 @@ export function buildFilenameSearchCommand(
       opts.caseSensitive ? '--case-sensitive' : '--ignore-case',
       ...(opts.workers === undefined ? [] : [`--threads ${opts.workers}`]),
       ...excludes.map((e) => `--exclude=${q(e!)}`)];
-    const what = `-- ${q(nameGlob(opts.pattern).replace(/[{}]/g, '\\$&'))} ${q(root)}`;
+    const what = `-- ${q(nameGlob(opts.pattern, opts.wholeName).replace(/[{}]/g, '\\$&'))} ${q(root)}`;
     const fdTypes = opts.findType === 'f' ? '--type f' : opts.findType === 'd' ? '--type d' : '--type f --type d';
     const fd = `${q(tools.fd)} ${flags.join(' ')}`;
     // One walk for files and links; the loop leaves out links that lead to something else.

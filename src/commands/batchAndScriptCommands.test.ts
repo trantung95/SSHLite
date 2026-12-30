@@ -151,6 +151,49 @@ describe('batchRun command', () => {
   });
 });
 
+describe('batchRun on given connections (a server group)', () => {
+  let disposables: vscode.Disposable[];
+  let ctx: ToolsContext;
+  const lines = () => (ctx.outputChannel.appendLine as jest.Mock).mock.calls.map((c) => String(c[0])).join('\n');
+  const confirm = () => {
+    (vscode.window.showInputBox as jest.Mock).mockResolvedValueOnce('uptime');
+    (vscode.window.showWarningMessage as jest.Mock).mockResolvedValueOnce('Run');
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    ctx = makeContext();
+    disposables = registerBatchAndScriptCommands(ctx);
+  });
+
+  afterEach(() => disposables.forEach((d) => d.dispose()));
+
+  it('runs without the server picker, also on one server, and lists what was left out', async () => {
+    const c1 = makeConn('a', 'Alpha');
+    confirm();
+    await vscode.commands.executeCommand('sshLite.batchRun', [c1], ['files (FTP servers cannot run commands or search)']);
+    expect(vscode.window.showQuickPick).not.toHaveBeenCalled();
+    expect((vscode.window.showWarningMessage as jest.Mock).mock.calls[0][0]).toContain('1 host (Alpha)');
+    expect(lines()).toContain('Not run on: files (FTP servers cannot run commands or search)');
+    expect(lines()).toContain('output from Alpha');
+  });
+
+  it('can be cancelled: it stops waiting and says which hosts did not answer', async () => {
+    const quick = makeConn('a', 'Alpha');
+    const slow = makeConn('b', 'Beta');
+    slow.execWithExitCode.mockReturnValue(new Promise(() => undefined));
+    const source = new vscode.CancellationTokenSource();
+    (vscode.window.withProgress as jest.Mock).mockImplementationOnce((_o, task) => {
+      setTimeout(() => source.cancel(), 20);
+      return task({ report: jest.fn() }, source.token);
+    });
+    confirm();
+    await vscode.commands.executeCommand('sshLite.batchRun', [quick, slow], []);
+    expect(lines()).toContain('output from Alpha');
+    expect(lines()).toMatch(/\[Beta\].*cancelled.*may still be running/);
+  });
+});
+
 describe('runLocalScriptRemote command', () => {
   let disposables: vscode.Disposable[];
   let ctx: ToolsContext;

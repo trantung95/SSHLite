@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { SSHConnection } from '../connection/SSHConnection';
-import { IPortForward, ISavedPortForwardRule } from '../types';
+import { IPortForward, ISavedPortForwardRule, PortForwardDirection } from '../types';
+import { activeForwardId, directionOf, forwardLabel, ruleKey } from '../utils/portForwardRules';
 import { PortForwardService } from '../services/PortForwardService';
 import { HostService } from '../services/HostService';
 import { parseHostId } from '../utils/hostId';
@@ -13,6 +14,28 @@ type PortForwardTreeElement = PortForwardServerGroupTreeItem | PortForwardRuleTr
 interface PortForwardHostSnapshot {
   group: PortForwardServerGroupTreeItem;
   children: PortForwardRuleTreeItem[];
+}
+
+/** How the rows of each kind are told apart; local rows look as they always did. */
+const KINDS: Record<PortForwardDirection, { name: string; icon: string }> = {
+  local: { name: '', icon: 'arrow-swap' },
+  remote: { name: 'Reverse · ', icon: 'arrow-left' },
+  dynamic: { name: 'SOCKS · ', icon: 'globe' },
+};
+
+/** Tooltip lines that say where each end of a forward is. */
+function routeText(rule: ISavedPortForwardRule | IPortForward, serverName: string, serverAddress: string): string {
+  switch (directionOf(rule)) {
+    case 'remote':
+      return `- On the server: port \`${rule.remotePort}\` on ${serverAddress} (asks for 127.0.0.1 only)\n` +
+        `- Reached from this computer: \`${rule.remoteHost}:${rule.localPort}\`\n`;
+    case 'dynamic':
+      return `- SOCKS proxy: \`localhost:${rule.localPort}\` (SOCKS5 or SOCKS4a, no login)\n` +
+        `- Traffic leaves from: ${serverAddress}, which also looks up the names\n`;
+    default:
+      return `- Local: \`localhost:${rule.localPort}\`\n` +
+        `- Remote: \`${rule.remoteHost}:${rule.remotePort}\` on ${serverAddress}\n`;
+  }
 }
 
 /**
@@ -42,26 +65,26 @@ export class PortForwardTreeItem extends vscode.TreeItem {
     public readonly forward: IPortForward,
     public readonly connection: SSHConnection
   ) {
-    const remoteTarget = forward.remoteHost === 'localhost'
-      ? connection.host.name
-      : forward.remoteHost;
-    const remoteDisplay = `${remoteTarget}:${forward.remotePort}`;
+    const label = forwardLabel(forward, connection.host.name);
+    super(label, vscode.TreeItemCollapsibleState.None);
 
-    super(
-      `localhost:${forward.localPort} → ${remoteDisplay}`,
-      vscode.TreeItemCollapsibleState.None
-    );
+    const direction = directionOf(forward);
+    const [from, to] = label.split(' → ');
+    const use = direction === 'dynamic'
+      ? `Set \`${from}\` as the SOCKS proxy of a program to send its traffic through ${connection.host.name}.`
+      : direction === 'remote'
+        ? `Programs on ${connection.host.name} connect to \`127.0.0.1:${forward.remotePort}\` to reach \`${to}\` from this computer.`
+        : `Connect to \`${from}\` to reach \`${to}\`.`;
 
     this.id = `active:${forward.id}`;
-    this.description = 'Active';
+    this.description = `${KINDS[direction].name}Active`;
     this.contextValue = 'forward';
-    this.iconPath = new vscode.ThemeIcon('arrow-swap', new vscode.ThemeColor('charts.blue'));
+    this.iconPath = new vscode.ThemeIcon(KINDS[direction].icon, new vscode.ThemeColor('charts.blue'));
     this.tooltip = new vscode.MarkdownString(
       `**Active Port Forward**\n\n` +
-        `- Local: \`localhost:${forward.localPort}\`\n` +
-        `- Remote: \`${forward.remoteHost}:${forward.remotePort}\` on ${connection.host.host}\n` +
+        routeText(forward, connection.host.name, connection.host.host) +
         `- Server: ${connection.host.name}\n\n` +
-        `Connect to \`localhost:${forward.localPort}\` to reach \`${remoteDisplay}\`.`
+        use
     );
   }
 }
@@ -91,25 +114,20 @@ export class SavedForwardTreeItem extends vscode.TreeItem {
     restoreFailure?: string,
     portForwardAvailable = hostConnected
   ) {
-    const remoteTarget = rule.remoteHost === 'localhost' ? hostName : rule.remoteHost;
-    const remoteDisplay = `${remoteTarget}:${rule.remotePort}`;
+    super(forwardLabel(rule, hostName), vscode.TreeItemCollapsibleState.None);
 
-    super(
-      `localhost:${rule.localPort} → ${remoteDisplay}`,
-      vscode.TreeItemCollapsibleState.None
-    );
-
+    const { name: kind, icon } = KINDS[directionOf(rule)];
     this.id = `saved:${JSON.stringify([hostId, rule.id])}`;
-    this.description = restoreFailure
+    this.description = kind + (restoreFailure
       ? `Restore failed · ${restoreFailure}`
       : hostConnected
         ? portForwardAvailable
           ? 'Saved · stopped'
           : 'Port forwarding unavailable'
-        : 'Host disconnected';
+        : 'Host disconnected');
     this.contextValue = 'savedForward';
     this.iconPath = new vscode.ThemeIcon(
-      'arrow-swap',
+      icon,
       new vscode.ThemeColor(restoreFailure ? 'charts.red' : 'disabledForeground')
     );
 
@@ -122,8 +140,7 @@ export class SavedForwardTreeItem extends vscode.TreeItem {
         : 'Host disconnected';
     this.tooltip = new vscode.MarkdownString(
       `**Saved Port Forward**\n\n` +
-        `- Local: \`localhost:${rule.localPort}\`\n` +
-        `- Remote: \`${rule.remoteHost}:${rule.remotePort}\` on ${hostAddress}\n` +
+        routeText(rule, hostName, hostAddress) +
         `- Server: ${hostName}\n` +
         `- Status: ${status}\n\n` +
         `Start the saved rule or delete it permanently.`
@@ -163,22 +180,27 @@ export class PortForwardTreeProvider implements vscode.TreeDataProvider<PortForw
   }
 
   /** Add a port forward. */
-  addForward(connectionId: string, localPort: number, remoteHost: string, remotePort: number): void {
+  addForward(
+    connectionId: string,
+    localPort: number,
+    remoteHost: string,
+    remotePort: number,
+    direction?: PortForwardDirection
+  ): void {
+    const rule = { direction, localPort, remoteHost, remotePort };
     const forward: IPortForward = {
-      id: `${localPort}:${connectionId}`,
+      id: activeForwardId(connectionId, rule),
       connectionId,
-      localPort,
-      remoteHost,
-      remotePort,
+      ...rule,
       active: true,
     };
     this.forwards.set(forward.id, forward);
     this.refresh();
   }
 
-  /** Remove a port forward. */
-  removeForward(localPort: number, connectionId: string): void {
-    this.forwards.delete(`${localPort}:${connectionId}`);
+  /** Remove a port forward, named by the port that is listened on. */
+  removeForward(port: number, connectionId: string, direction?: PortForwardDirection): void {
+    this.forwards.delete(activeForwardId(connectionId, { direction, localPort: port, remoteHost: '', remotePort: port }));
     this.refresh();
   }
 
@@ -274,9 +296,9 @@ export class PortForwardTreeProvider implements vscode.TreeDataProvider<PortForw
       const portForwardAvailable = Boolean(connection && hasCapability(connection, 'supportsPortForward'));
       const configuredHost = hostMap.get(hostId);
       const activeForwards = activeByHost.get(hostId) ?? [];
-      const activeKeys = new Set(activeForwards.map((forward) => this.forwardKey(forward)));
+      const activeKeys = new Set(activeForwards.map(ruleKey));
       const savedRules = portForwardService.getSavedRules(hostId)
-        .filter((rule) => !activeKeys.has(this.ruleKey(rule)));
+        .filter((rule) => !activeKeys.has(ruleKey(rule)));
 
       if (activeForwards.length === 0 && savedRules.length === 0) {
         continue;
@@ -316,14 +338,6 @@ export class PortForwardTreeProvider implements vscode.TreeDataProvider<PortForw
     }
 
     return snapshots;
-  }
-
-  private forwardKey(forward: IPortForward): string {
-    return `${forward.localPort}:${forward.remoteHost}:${forward.remotePort}`;
-  }
-
-  private ruleKey(rule: ISavedPortForwardRule): string {
-    return `${rule.localPort}:${rule.remoteHost}:${rule.remotePort}`;
   }
 
   /** Dispose of resources. */

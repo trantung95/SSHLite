@@ -59,7 +59,7 @@ describe('Add User', () => {
 
   it('adds an account to an IPv6 server (C3)', async () => {
     setupPanel();
-    await run('addHost', undefined, 'SSH', 'Six', '::1', '2201');
+    await run('addHost', undefined, 'SSH', 'Six', '::1', '2201', 'Directly');
     await run('addCredential', servers()[0], 'joe', 'Password', 'pw');
 
     expect(saved()).toContainEqual(expect.objectContaining({ host: '::1', port: 2201, username: 'joe' }));
@@ -232,6 +232,107 @@ describe('Rename Host and Set Tab Label', () => {
     expect(servers()[0].label).toBe('Zulu');
   });
 
+  it('asks before it renames a server that others name as their jump host', async () => {
+    const other = (name: string, proxyJump: string) => root({ name, host: name.toLowerCase(), proxyJump });
+    setupPanel({
+      hosts: [
+        root({ name: 'Gate', host: 'gate' }),
+        other('One', 'Gate'),
+        other('Two', 'me@Gate:2200,far'),
+        other('Three', 'gate'), // the address, not the name
+      ],
+    });
+    const gate = () => servers().find((s) => s.primaryHost.host === 'gate');
+
+    await run('renameHost', gate(), 'Door', undefined);
+    expect(panel.asked.at(-1)).toContain('"One", "Two" go through "Gate"');
+    expect(panel.asked.at(-1)).toContain('set again');
+    expect(saved().map((h) => h.name)).toContain('Gate');
+
+    await run('renameHost', gate(), 'Door', 'Rename');
+    expect(saved().map((h) => h.name)).toContain('Door');
+  });
+
+  describe('Edit Host and Remove Host, for a server that others name as their jump host', () => {
+    const gate = () => servers().find((s) => s.primaryHost.host === 'gate');
+    const edit = (name: string, ...answers: Array<string | undefined>) =>
+      run('editHost', gate(), 'SSH', name, '<enter>', '<enter>', '<enter>', undefined, ...answers);
+    const setup = (sshConfig?: string) => setupPanel({
+      hosts: [
+        endpoint({ name: 'Gate', host: 'gate' }), root({ name: 'Gate', host: 'gate' }),
+        root({ name: 'One', host: 'one', proxyJump: 'Gate' }), root({ name: 'Two', host: 'two', proxyJump: 'me@Gate:2200,far' }),
+      ],
+      sshConfig,
+    });
+
+    it('a new name in Edit Host is asked about, and nothing changes without an answer', async () => {
+      setup();
+      const before = JSON.stringify(panel.user.hosts);
+      await edit('Door', undefined);
+      expect(panel.asked.at(-1)).toBe('"One", "Two" go through "Gate" by that name. If you rename it, their route must be set again. Rename it?');
+      expect(JSON.stringify(panel.user.hosts)).toBe(before);
+      await edit('Door', 'Rename');
+      expect(saved().map((h) => h.name)).toEqual(['Door', 'Door', 'One', 'Two']);
+    });
+
+    it('another address in Edit Host is not: they follow the name', async () => {
+      setup();
+      await run('editHost', gate(), 'SSH', '<enter>', 'gate2', '<enter>', '<enter>', undefined);
+      expect(text()).not.toContain('go through');
+      expect(saved()[0].host).toBe('gate2');
+    });
+
+    it('the question of Remove Host says what happens to them', async () => {
+      setup();
+      await run('removeHost', gate(), undefined);
+      expect(panel.asked).toHaveLength(1);
+      expect(panel.asked[0]).toContain('"One", "Two" go through "Gate" by that name. If you remove it, they cannot connect until their route is set again.');
+      expect(saved()).toHaveLength(4);
+      await run('removeHost', gate(), 'Remove');
+      expect(saved().map((h) => h.name)).toEqual(['One', 'Two']);
+    });
+
+    it('a change to FTP is asked about: nobody can jump through such a server', async () => {
+      setup();
+      const before = JSON.stringify(panel.user.hosts);
+      const toFtp = (...answers: Array<string | undefined>) =>
+        run('editHost', gate(), 'FTP / FTPS', '<enter>', '<enter>', '21', 'Plain', 'Username', 'root', ...answers);
+      await toFtp(undefined);
+      expect(panel.asked.at(-1)).toBe('"One", "Two" go through "Gate" by that name. If you change it to FTP, their route must be set again. Change it?');
+      expect(JSON.stringify(panel.user.hosts)).toBe(before);
+    });
+
+    it('the question of Remove User says what happens to them, only for the last record of the server', async () => {
+      const user = () => accounts().find((a) => a.hostConfig.name === 'Gate');
+      setup();
+      await run('deleteCredential', user(), undefined);
+      expect(panel.asked.at(-1)).not.toContain('through');
+      setupPanel({ hosts: [root({ name: 'Gate', host: 'gate' }), root({ name: 'One', host: 'one', proxyJump: 'Gate' })] });
+      await run('deleteCredential', user(), undefined);
+      expect(panel.asked.at(-1)).toContain('"One" goes through "Gate" by that name. If you remove it, they cannot connect');
+    });
+
+    it('Remove Host says nothing about it when nobody goes through the server, or the SSH config file still has the name', async () => {
+      setup();
+      await run('removeHost', servers().find((s) => s.primaryHost.name === 'One'), undefined);
+      expect(panel.asked[0]).not.toContain('through');
+      setup('Host Gate\n  HostName gate\n  User root\n');
+      await run('removeHost', gate(), undefined);
+      expect(panel.asked[0]).not.toContain('through');
+      setup('Host other\n  HostName gate\n  User root\n');
+      await run('removeHost', gate(), undefined);
+      expect(panel.asked[0]).toContain('"One", "Two" go through');
+    });
+  });
+
+  it('does not ask when the name stays or nobody uses it', async () => {
+    setupPanel({ hosts: [root(), root({ name: 'One', host: 'one', proxyJump: 'Box' })] });
+    await run('renameHost', servers().find((s) => s.primaryHost.name === 'Box'), 'Box');
+    await run('renameHost', servers().find((s) => s.primaryHost.name === 'One'), 'Uno');
+    expect(text()).not.toContain('warning:');
+    expect(saved().map((h) => h.name)).toEqual(['Box', 'Uno']);
+  });
+
   it('gives an open connection the new name at once: Remote Files shows it', async () => {
     setupPanel({ hosts: [root()] });
     const connection = connect(ID);
@@ -307,6 +408,45 @@ describe('Remove', () => {
     expect(panel.secrets.size).toBe(0);
     expect(saved()).toEqual([endpoint()]);
   });
+
+  describe('the password of a proxy', () => {
+    const proxyUrl = 'socks5://me@proxy:1080';
+    const start = (...hosts: unknown[]) => setupPanel({ hosts, secrets: { 'sshLite:socks5://me@proxy:1080:proxy': 'secret' } });
+    const row = (name: string) => servers().find((s) => s.primaryHost.name === name);
+    const kept = () => panel.secrets.size === 1;
+
+    it('goes with the last server that uses the proxy, and stays while another one does', async () => {
+      start(root({ proxyUrl }), root({ name: 'Two', host: 'two', proxyUrl }));
+      await run('removeHost', row('Two'), 'Remove');
+      expect(kept()).toBe(true);
+      await run('removeHost', row('Box'), 'Remove');
+      expect(kept()).toBe(false);
+    });
+
+    it('goes with the last user, but stays while the server is listed', async () => {
+      start(endpoint({ proxyUrl }), root({ proxyUrl }));
+      await run('deleteCredential', accounts()[0], 'Remove');
+      expect(kept()).toBe(true);
+      start(root({ proxyUrl }));
+      await run('deleteCredential', accounts()[0], 'Remove');
+      expect(kept()).toBe(false);
+    });
+
+    it('goes when the last server that uses the proxy gets another route', async () => {
+      start(root({ proxyUrl }), root({ name: 'Two', host: 'two', proxyUrl }));
+      await run('setConnectionRoute', row('Two'), 'Directly');
+      expect(kept()).toBe(true);
+      await run('setConnectionRoute', row('Box'), 'Through a proxy', 'http://new:pw@proxy:3128');
+      expect([...panel.secrets]).toEqual([['sshLite:http://new@proxy:3128:proxy', 'pw']]);
+    });
+
+    it('stays when only the address of the server changes', async () => {
+      start(root({ proxyUrl }));
+      await run('editHost', row('Box'), 'SSH', '<enter>', 'new', '<enter>', '<enter>', undefined);
+      expect(saved()[0].host).toBe('new');
+      expect(kept()).toBe(true);
+    });
+  });
 });
 
 describe('Clear Saved Credentials', () => {
@@ -324,13 +464,36 @@ describe('Clear Saved Credentials', () => {
     expect(panel.user.credentialIndex).toEqual({ [ID]: [key()], 'box:22:joe': [password({ pinnedFolders: [logs] })] });
     expect(accounts().map((a) => a.description).pop()).toBe('No password saved');
   });
+
+  it('removes the password of the proxy too, unless another server uses that proxy', async () => {
+    const proxyUrl = 'socks5://me@[fd00::1]:1080';
+    const proxy = 'sshLite:socks5://me@[fd00::1]:1080:proxy';
+    const start = (...others: unknown[]) => setupPanel({
+      hosts: [root({ proxyUrl }), root({ username: 'joe', proxyUrl }), ...others],
+      secrets: { [proxy]: 'secret' },
+    });
+    start();
+    await run('clearCredentials', servers()[0], 'Clear All');
+    expect([...panel.secrets.keys()]).toEqual([]);
+    expect(text()).not.toContain('stays');
+
+    start(root({ name: 'Other', host: 'other', proxyUrl }));
+    await run('clearCredentials', servers().find((s) => s.label === 'Box'), 'Clear All');
+    expect([...panel.secrets.keys()]).toEqual([proxy]);
+    expect(text()).toContain('info: The password of socks5://me@[fd00::1]:1080 stays: other servers use this proxy too.');
+    expect(text()).not.toContain('secret');
+
+    start(root({ name: 'Bad', host: 'bad', proxyUrl: 'nonsense' }));
+    await run('clearCredentials', servers().find((s) => s.label === 'Bad'), 'Clear All');
+    expect([...panel.secrets.keys()]).toEqual([proxy]);
+  });
 });
 
 describe('Workspace settings (C7)', () => {
   it('never copies workspace hosts into the user settings, and tells that the list is the workspace one', async () => {
     setupPanel({ hosts: [root()], workspace: { hosts: [root({ name: 'Team', host: 'team' })] } });
     expect(servers().map((s) => s.label)).toEqual(['Team']);
-    await run('addHost', undefined, 'SSH', ' Mine ', ' mine ', '22');
+    await run('addHost', undefined, 'SSH', ' Mine ', ' mine ', '22', 'Directly');
 
     expect(saved().map((h) => `${h.name} ${h.host}`)).toEqual(['Box box', 'Mine mine']); // and trimmed (C20)
     expect(text()).toContain('shows the host list from this workspace');

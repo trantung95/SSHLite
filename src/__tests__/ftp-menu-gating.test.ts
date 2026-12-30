@@ -18,6 +18,7 @@ const SSH_ONLY = new Set([
   'sshLite.showServerBackups', 'sshLite.showBackupLogs', 'sshLite.showChanges',
   'sshLite.newFileAsRoot', 'sshLite.diffWithLocal', 'sshLite.enableSudoMode',
   'sshLite.disableSudoMode', 'sshLite.showProperties',
+  'sshLite.followLog', 'sshLite.compress',
 ]);
 
 // Copy/cut/paste are NOW supported over FTP (issue #14): same-host copy is

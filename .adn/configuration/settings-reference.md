@@ -18,7 +18,8 @@ await config.update('hosts', updatedHosts, vscode.ConfigurationTarget.Global);
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `sshLite.hosts` | `array` | `[]` | Saved SSH and FTP hosts. Each entry: `{ name, host, port?, username, privateKeyPath?, connectionType?, secure?, anonymous? }`. `connectionType` is `'ssh'` (default when absent) or `'ftp'`; `secure`/`anonymous` apply to FTP only; port defaults to 22 (SSH) or 21 (FTP). See [connection-protocols.md](../features/connection-protocols.md) |
+| `sshLite.hosts` | `array` | `[]` | Saved SSH and FTP hosts. Each entry: `{ name, host, port?, username, privateKeyPath?, proxyJump?, proxyUrl?, proxyCommand?, connectionType?, secure?, anonymous? }`. At most one of the three `proxy...` fields is used; see [connection-management.md](../features/connection-management.md). `connectionType` is `'ssh'` (default when absent) or `'ftp'`; `secure`/`anonymous` apply to FTP only; port defaults to 22 (SSH) or 21 (FTP). See [connection-protocols.md](../features/connection-protocols.md) |
+| `sshLite.hostGroups` | `object` | `{}` | Server groups of the Hosts panel: server (`host:port`, FTP servers `ftp/host:port`, servers behind a jump host or proxy `via=<route>/host:port`) to group name. Written by **Move to Group...**. Application scope, so a workspace cannot change it. See [server-groups.md](../features/server-groups.md) |
 | `sshLite.ftpRejectUnauthorized` | `boolean` | `true` | For FTPS (TLS) connections, reject servers whose certificate cannot be verified. Disable only for trusted servers using self-signed certificates (issue #9). |
 | `sshLite.sshConfigPath` | `string` | `""` | Custom path to SSH config file. Empty = `~/.ssh/config` |
 | `sshLite.defaultRemotePath` | `string` | `"~"` | Default remote path when connecting |
@@ -32,7 +33,10 @@ await config.update('hosts', updatedHosts, vscode.ConfigurationTarget.Global);
   "host": "string (required)",
   "port": "number (default: 22)",
   "username": "string (required)",
-  "privateKeyPath": "string (optional)"
+  "privateKeyPath": "string (optional)",
+  "proxyJump": "user@bastion:2222,second (optional, SSH only)",
+  "proxyUrl": "socks5://user@host:1080 or http://user@host:3128 (optional, SSH only, never with a password)",
+  "proxyCommand": "local program with %h %p %r (optional, SSH only)"
 }
 ```
 
@@ -43,7 +47,7 @@ await config.update('hosts', updatedHosts, vscode.ConfigurationTarget.Global);
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `sshLite.connectionTimeout` | `number` | `30000` | Connection timeout in milliseconds |
-| `sshLite.keepaliveInterval` | `number` | `30000` | Keepalive ping interval in milliseconds |
+| `sshLite.keepaliveInterval` | `number` | `30000` | Time between two keepalive messages in milliseconds; 0 turns them off. A silent server is given up after about 4 of them (2 minutes by default). Too small a value cuts uploads over a slow line, because the answer waits behind the data: 2000 cut an upload at 20 kilobytes per second, but not at 100 |
 
 ---
 

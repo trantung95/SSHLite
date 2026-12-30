@@ -15,6 +15,7 @@ import {
 } from '../types/progressive';
 import { formatFileSize, normalizeLocalPath } from '../utils/helpers';
 import { buildLocalTempPath } from '../utils/connectionPrefix';
+import { unlinked } from '../utils/notificationText';
 
 /**
  * Manages progressive file downloads with real progress tracking
@@ -159,7 +160,7 @@ export class ProgressiveDownloadManager {
     const existing = this.downloads.get(downloadId);
     if (existing && (existing.status === 'downloading' || existing.status === 'pending')) {
       releaseLock!();
-      vscode.window.showWarningMessage(`Already downloading: ${remoteFile.name}`);
+      vscode.window.showWarningMessage(unlinked(`Already downloading: ${remoteFile.name}`));
       return;
     }
 
@@ -243,7 +244,7 @@ export class ProgressiveDownloadManager {
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `Downloading ${remoteFile.name} (${sizeStr})`,
+        title: unlinked(`Downloading ${remoteFile.name} (${sizeStr})`),
         cancellable: true,
       },
       async (progress, token) => {
@@ -410,7 +411,7 @@ export class ProgressiveDownloadManager {
 
     // Show error message
     vscode.window.showErrorMessage(
-      `Download failed: ${error.message}. Preview remains available.`
+      unlinked(`Download failed: ${error.message}. Preview remains available.`)
     );
   }
 

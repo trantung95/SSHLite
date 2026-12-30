@@ -1,17 +1,21 @@
 import { HostService } from './HostService';
 import { CredentialService, SavedCredential } from './CredentialService';
+import { groupKey, importHostGroups, readHostGroups } from './hostGroups';
+import type { IHostRoute } from '../types';
+import { routeFields } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
 
 /**
  * A saved host as it appears in an export file (no secrets).
  */
-export interface ExportedHost {
+export interface ExportedHost extends IHostRoute {
   name: string;
   host: string;
   port: number;
   username: string;
   privateKeyPath?: string;
   tabLabel?: string;
+  group?: string;
 }
 
 /**
@@ -53,8 +57,8 @@ export class ConnectionPortabilityService {
 
   /** Format marker written into every export. */
   static readonly SCHEMA = 'sshlite-connections';
-  /** Highest format version this build can read/write. */
-  static readonly VERSION = 1;
+  /** Highest format version this build can read and write. 2: a connection has a route. */
+  static readonly VERSION = 2;
 
   private constructor() {}
 
@@ -74,7 +78,10 @@ export class ConnectionPortabilityService {
     // Export EVERY connection the user sees (saved + ~/.ssh/config), not just
     // saved hosts — see issue #11 follow-up (a 19-saved / 82-ssh-config user got
     // an export of only 19). getAllHostsForExport dedupes and keeps ~ paths.
-    const hosts = HostService.getInstance().getAllHostsForExport();
+    const groups = readHostGroups();
+    const hosts: ExportedHost[] = HostService.getInstance()
+      .getAllHostsForExport()
+      .map((h) => (groups.has(groupKey(h)) ? { ...h, group: groups.get(groupKey(h)) } : h));
     const credentials = CredentialService.getInstance().exportMetadata();
     infoLog('connection-portability', 'build-export', {
       hosts: hosts.length,
@@ -82,7 +89,10 @@ export class ConnectionPortabilityService {
     });
     return {
       schema: ConnectionPortabilityService.SCHEMA,
-      version: ConnectionPortabilityService.VERSION,
+      // Version 1.0.12 drops a route without a word; it refuses a version 2 file and says why
+      version: hosts.some((h) => Object.keys(routeFields(h)).length > 0)
+        ? ConnectionPortabilityService.VERSION
+        : 1,
       exportedAt: opts.exportedAt,
       extensionVersion: opts.extensionVersion,
       hosts,
@@ -153,7 +163,9 @@ export class ConnectionPortabilityService {
     const hostService = HostService.getInstance();
     const credentialService = CredentialService.getInstance();
 
+    const listedBefore = hostService.getAllHosts();
     const hosts = await hostService.importSavedHosts(payload.hosts || [], mode);
+    await importHostGroups(payload.hosts || [], listedBefore);
 
     const credEntries = Object.entries(payload.credentials || {});
     for (const [hostId, creds] of credEntries) {

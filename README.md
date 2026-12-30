@@ -82,7 +82,7 @@ SSH Lite runs on your own computer, also in a window that is connected with Remo
 
 **1.0.12** - New [guides](https://github.com/trantung95/SSHLite/blob/master/docs/FEATURES.md): choose what you want to do and get the steps with a recording. The images on this page now open the matching guide. The program is the same as in 1.0.9.
 
-[Full changelog](https://github.com/trantung95/SSHLite/blob/master/.adn/CHANGELOG.md) · [All 118 commands](https://github.com/trantung95/SSHLite/blob/master/docs/COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)
+[Full changelog](https://github.com/trantung95/SSHLite/blob/master/.adn/CHANGELOG.md) · [All 130 commands](https://github.com/trantung95/SSHLite/blob/master/docs/COMMANDS.md) · [Report a problem](https://github.com/trantung95/SSHLite/issues)
 
 ## License
 

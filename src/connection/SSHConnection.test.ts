@@ -320,6 +320,50 @@ describe('SSHConnection - Actual Class', () => {
     });
   });
 
+  describe('mapFileList: what kind of entry it is', () => {
+    const kinds: Array<[string, number, boolean, boolean | undefined]> = [
+      ['folder', 0o040755, true, undefined], ['sticky folder', 0o041777, true, undefined],
+      ['file', 0o100644, false, undefined], ['link', 0o120777, false, undefined],
+      ['socket', 0o140777, false, true], ['block device', 0o060660, false, true],
+      ['character device', 0o020666, false, true], ['pipe', 0o010644, false, true],
+    ];
+    it.each(kinds)('%s', (name, mode, isDirectory, isSpecial) => {
+      const [entry] = (connection as any).mapFileList([{ filename: name, longname: '', attrs: { size: 0, mtime: 1, atime: 1, mode } }], '/x');
+      expect([entry.isDirectory, entry.isSpecial]).toEqual([isDirectory, isSpecial]);
+    });
+  });
+
+  describe('a device, pipe or socket is refused before it is opened', () => {
+    const stats = (mode: number) => ({ mode, size: 0, mtime: 1, atime: 1, isDirectory: () => false });
+    const sftp = { stat: jest.fn(), createReadStream: jest.fn() };
+    let exec: jest.SpyInstance;
+    beforeEach(() => {
+      sftp.createReadStream.mockReset();
+      (connection as any).getSFTP = async () => sftp;
+      (connection as any)._client = {};
+      connection.state = ConnectionState.Connected;
+      exec = jest.spyOn(connection, 'exec').mockResolvedValue('text');
+    });
+
+    const reads: Array<[string, () => Promise<unknown>]> = [
+      ['readFile', () => connection.readFile('/x/zero')],
+      ['readFileChunked', () => connection.readFileChunked('/x/zero', () => undefined)],
+      ['readFileFirstLines', () => connection.readFileFirstLines('/x/zero', 5)],
+      ['readFileLastLines', () => connection.readFileLastLines('/x/zero', 5)],
+    ];
+    it.each(reads)('%s', async (_name, read) => {
+      sftp.stat.mockImplementation((_path: string, done: any) => done(undefined, stats(0o020666)));
+      await expect(read()).rejects.toThrow('/x/zero is a device, pipe or socket');
+      expect(sftp.createReadStream).not.toHaveBeenCalled();
+      expect(exec).not.toHaveBeenCalled();
+    });
+
+    it('a file that cannot be described is still read, so that the read names the problem', async () => {
+      sftp.stat.mockImplementation((_path: string, done: any) => done(new Error('Permission denied')));
+      await expect(connection.readFileFirstLines('/x/file', 5)).resolves.toBe('text');
+    });
+  });
+
   describe('chaos readFile counters (backgroundIdle invariant)', () => {
     it('counts readFile / readFileChunked / readFileTail per connection AND globally', async () => {
       const other = new SSHConnection(createMockHostConfig({ host: '10.0.0.2', port: 2299, username: 'testuser' }));
@@ -373,12 +417,16 @@ describe('SSHConnection - Actual Class', () => {
 
   describe('writeFile (actual method with mocked SFTP)', () => {
     let mockSftp: any;
+    let written: Buffer | undefined;
 
     beforeEach(() => {
       jest.useFakeTimers();
-      mockSftp = {
-        writeFile: jest.fn(),
-      };
+      written = undefined;
+      mockSftp = Object.assign(new EventEmitter(), {
+        open: jest.fn((_path: string, _flags: string, _mode: number, cb: any) => cb(undefined, Buffer.from('h'))),
+        write: jest.fn((_h: Buffer, data: Buffer, _off: number, _length: number, _at: number, cb: any) => { written = data; cb(); }),
+        close: jest.fn((_h: Buffer, cb: any) => cb()),
+      });
       // Inject mocked SFTP into the connection
       (connection as any)._sftp = mockSftp;
       (connection as any).state = ConnectionState.Connected;
@@ -390,46 +438,28 @@ describe('SSHConnection - Actual Class', () => {
     });
 
     it('should resolve when SFTP write succeeds', async () => {
-      mockSftp.writeFile.mockImplementation(
-        (_path: string, _content: Buffer, cb: (err?: Error) => void) => cb()
-      );
-
       const promise = connection.writeFile('/test.ts', Buffer.from('data'));
       await expect(promise).resolves.toBeUndefined();
     });
 
     it('should reject when SFTP write fails', async () => {
-      mockSftp.writeFile.mockImplementation(
-        (_path: string, _content: Buffer, cb: (err?: Error) => void) => cb(new Error('Permission denied'))
-      );
+      mockSftp.open.mockImplementation((...args: any[]) => args[3](new Error('Permission denied')));
 
       await expect(
         connection.writeFile('/test.ts', Buffer.from('data'))
-      ).rejects.toThrow('Permission denied');
+      ).rejects.toThrow('Failed to write file: Permission denied');
     });
 
     it('should reject with timeout when write takes too long', async () => {
-      mockSftp.writeFile.mockImplementation(
-        (_path: string, _content: Buffer, _cb: (err?: Error) => void) => {
-          // Never calls callback
-        }
-      );
+      mockSftp.write.mockImplementation(() => undefined); // Never calls callback
 
       const promise = connection.writeFile('/test.ts', Buffer.from('data'));
-      // Flush microtask queue so getSFTP() await resolves and setTimeout is registered
-      await Promise.resolve();
-      jest.advanceTimersByTime(60_001);
-      await expect(promise).rejects.toThrow('timed out');
+      const failed = expect(promise).rejects.toThrow('Failed to write file: The server did not answer for 60 seconds');
+      await jest.advanceTimersByTimeAsync(60_001);
+      await failed;
     });
 
     it('should not double-settle when timeout fires after callback', async () => {
-      mockSftp.writeFile.mockImplementation(
-        (_path: string, _content: Buffer, cb: (err?: Error) => void) => {
-          // Succeed immediately
-          cb();
-        }
-      );
-
       const result = await connection.writeFile('/test.ts', Buffer.from('data'));
       expect(result).toBeUndefined();
 
@@ -438,18 +468,12 @@ describe('SSHConnection - Actual Class', () => {
     });
 
     it('should pass correct path and content to SFTP', async () => {
-      mockSftp.writeFile.mockImplementation(
-        (_path: string, _content: Buffer, cb: (err?: Error) => void) => cb()
-      );
-
       const content = Buffer.from('hello world');
       await connection.writeFile('/home/user/file.ts', content);
 
-      expect(mockSftp.writeFile).toHaveBeenCalledWith(
-        '/home/user/file.ts',
-        content,
-        expect.any(Function)
-      );
+      expect(mockSftp.open).toHaveBeenCalledWith('/home/user/file.ts', 'w', 0o666, expect.any(Function));
+      expect(written).toEqual(content);
+      expect(mockSftp.close).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -462,8 +486,15 @@ describe('SSHConnection - Actual Class', () => {
       }
       return fn;
     };
+    const opens = (...errors: Array<string | undefined>) => {
+      const fn = jest.fn();
+      for (const message of errors) {
+        fn.mockImplementationOnce((...args: any[]) => args[3](message ? new Error(message) : undefined, Buffer.from('h')));
+      }
+      return fn;
+    };
     beforeEach(() => {
-      sftp = {};
+      sftp = new EventEmitter();
       Object.assign(connection as any, { _sftp: sftp, state: ConnectionState.Connected, _client: {}, _isWindowsServer: true });
     });
 
@@ -516,28 +547,34 @@ describe('SSHConnection - Actual Class', () => {
       await expect(connection.mkdir('/C:/NUL')).rejects.toThrow('Windows reserves the name NUL');
       await expect(connection.rename('/C:/a', '/C:/b.')).rejects.toThrow('end with a dot');
       (connection as any)._isWindowsServer = false;
-      sftp.writeFile = answer(undefined);
+      sftp.open = opens(undefined);
+      sftp.write = sftp.close = answer(undefined, undefined);
       await expect(connection.writeFile('/tmp/a:b', Buffer.from('x'))).resolves.toBeUndefined();
     });
 
     it('writes a hidden file in place and cuts off the rest of the old text', async () => {
-      sftp.writeFile = answer('Permission denied', undefined);
-      sftp.setstat = answer(undefined);
+      sftp.open = opens('Permission denied', undefined);
+      sftp.write = answer(undefined);
+      sftp.fsetstat = answer(undefined);
+      sftp.close = answer(undefined);
       await connection.writeFile('/C:/h.txt', Buffer.from('new'));
-      expect(sftp.writeFile.mock.calls[1][2]).toEqual({ flag: 'r+' });
-      expect(sftp.setstat.mock.calls[0].slice(0, 2)).toEqual(['/C:/h.txt', { size: 3 }]);
+      expect(sftp.open.mock.calls.map((c: any[]) => c.slice(0, 2))).toEqual([['/C:/h.txt', 'w'], ['/C:/h.txt', 'r+']]);
+      expect(sftp.write.mock.calls[0][1]).toEqual(Buffer.from('new'));
+      expect(sftp.fsetstat.mock.calls[0][1]).toEqual({ size: 3 });
     });
 
     it('reports the first error when that is refused too, or when the rest cannot be cut off', async () => {
-      sftp.writeFile = answer('Permission denied', 'No such file');
+      sftp.open = opens('Permission denied', 'No such file');
       await expect(connection.writeFile('/C:/h.txt', Buffer.from('new'))).rejects.toThrow('Permission denied');
-      sftp.writeFile = answer('Permission denied', undefined);
-      sftp.setstat = answer('Failure');
+      sftp.open = opens('Permission denied', undefined);
+      sftp.write = answer(undefined);
+      sftp.close = answer(undefined);
+      sftp.fsetstat = answer('Failure');
       await expect(connection.writeFile('/C:/h.txt', Buffer.from('new'))).rejects.toThrow('Failure');
       (connection as any)._isWindowsServer = false;
-      sftp.writeFile = answer('Permission denied');
+      sftp.open = opens('Permission denied');
       await expect(connection.writeFile('/h.txt', Buffer.from('new'))).rejects.toThrow('Permission denied');
-      expect(sftp.writeFile).toHaveBeenCalledTimes(1);
+      expect(sftp.open).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1057,15 +1094,26 @@ describe('SSHConnection - Actual Class', () => {
     });
 
     // Helper (scope: 'Sudo operations') — pull the inner shell script out of
-    // `sh -c '<...>'` and reverse the outer single-quote escaping ('\'' → ')
+    // `sh -c '<...>'` and reverse the outer escaping ('\'' → ', '\\' → \, '\!' → !)
     // so assertions can match the pre-escape command shape passed to _sudoExecRaw.
     function extractInnerCmd(sudoCmd: string): string {
       const m = sudoCmd.match(/sh -c '(.*)'$/);
       if (!m) { return sudoCmd; }
-      return m[1].replace(/'\\''/g, "'");
+      return m[1].replace(/'\\(['\\!])'/g, '$1');
     }
 
     describe('sudoExec', () => {
+      it('hands a name with quotes and backslashes over in a way that fish reads as well', async () => {
+        const sent: string[] = [];
+        jest.spyOn(connection as any, '_execChannel').mockImplementation(async (command: any) => { sent.push(command); throw new Error('stop'); });
+        await connection.sudoExec("cat 'it'\\''s\\'", 'pass').catch(() => undefined);
+        // In fish, \\ and \' are escapes inside single quotes too
+        const words = sent[0].slice(sent[0].indexOf(' sh -c ') + 7);
+        const inFish = words.replace(/'((?:\\[\s\S]|[^'\\])*)'|\\([\s\S])/g, (_m, quoted?: string, bare?: string) =>
+          (quoted === undefined ? bare! : quoted.replace(/\\(['\\])/g, '$1')));
+        expect(inFish).toMatch(/^echo 'SSHLITE_SUDO_READY:\w+:' >&2; cat 'it'\\''s\\'$/);
+      });
+
       it('should send password via stdin followed by newline', async () => {
         (connection as any)._client.exec.mockImplementation((cmd: string, cb: any) => {
           lastExecCmd = cmd;
@@ -1754,6 +1802,21 @@ describe('SSHConnection - searchFiles while the command runs', () => {
       expect(state.text).toMatch(/has not answered for 30 seconds/);
       expect(pings).toHaveLength(1); // one question, not one more every time
       expect(stream.close).toHaveBeenCalled();
+    });
+
+    it('output counts as an answer behind a jump host or a proxy command, whose stream has no bytesRead', async () => {
+      client._sock = Object.assign(new EventEmitter(), { writable: true });
+      const { state } = start();
+      await jest.advanceTimersByTimeAsync(10);
+      while (pings.length) pings.shift()!();
+      for (let i = 0; i < 30; i++) { // the answer of the next question waits behind the rows
+        client._sock.emit('data', Buffer.alloc(1000));
+        await jest.advanceTimersByTimeAsync(5000);
+      }
+      expect(state.text).toBe('');
+      await jest.advanceTimersByTimeAsync(40_000);
+      expect(state.text).toMatch(/has not answered for 30 seconds/);
+      expect(client._sock.listenerCount('data')).toBe(0);
     });
 
     it('output counts as an answer, and a server that never answered such a question is not judged by it', async () => {

@@ -12,3 +12,6 @@ src/services/monitor/fixtures/* text eol=lf
 
 # Vendored font licenses intentionally preserve upstream whitespace.
 .agents/skills/canvas-design/** -whitespace
+
+# Files of other programs, compared byte for byte.
+src/import/fixtures/** -text

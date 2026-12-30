@@ -45,10 +45,12 @@ SSHConnection.connect()
     │   ├─ privateKeyPath in config? → Read key file
     │   └─ No credentials → prompt password (showInputBox)
     │
+    ├─ Route set? → prepareRoute(): log in to the jump host, proxy, or proxy command (see features/connection-management.md)
+    │
     ├─ Create ssh2 Client
     │
     ├─ Host key verification:
-    │   ├─ Check globalState for stored fingerprint
+    │   ├─ Check ~/.ssh/known_hosts and globalState for the key
     │   ├─ New host → prompt user to accept
     │   ├─ Changed fingerprint → warn user (MITM risk)
     │   └─ Store accepted fingerprint
@@ -137,8 +139,9 @@ a fallback in case the key/agent is rejected.
 
 **Passphrase prompt is shown ONLY when the key is actually encrypted.** Every
 key-credential setup flow decides this via `isPrivateKeyEncrypted()`
-(`src/connection/keyEncryption.ts`), which delegates to ssh2's own
-`utils.parseKey` — the exact parser the live connection uses. The three sites:
+(`src/connection/keyEncryption.ts`), which delegates to
+`parsePrivateKey()` — the parser the live connection uses: ssh2's own `utils.parseKey`, and
+`puttyKey.ts` for PuTTY keys (`.ppk`). The three sites:
 the legacy `buildAuthConfig` path (`sshLite.connect`), the `connectWithCredential`
 first-connect setup, and `promptPrivateKeyAuth` (the "add user with key"
 command). `connectToPinnedFolder` and auto-reconnect reuse an existing saved

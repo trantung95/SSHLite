@@ -9,7 +9,7 @@ A port on the server appears as `localhost` on your computer.
 ## Steps
 
 1. In the **Port Forwards** panel, click **Create Port Forward**.
-2. Choose the server.
+2. Choose **Open a server port on this computer**, then the server.
 3. Enter the port of the service, then the host. Keep `localhost` when the service runs on that server.
 4. Enter the port on your computer, and open `localhost` with that port.
 
@@ -24,6 +24,8 @@ A port on the server appears as `localhost` on your computer.
 
 ## See also
 
+- [Let a server reach your computer](reverse-forwarding.md)
+- [Browse through a server](socks-proxy.md)
 - [Open a terminal](terminal.md)
 
 ---

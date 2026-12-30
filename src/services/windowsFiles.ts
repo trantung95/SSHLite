@@ -23,7 +23,7 @@ const BACKUP_TIME = `${ANY_BACKUP_TIME}(?!.*${ANY_BACKUP_TIME})`;
  * but no link type; PowerShell 4 cannot tell, so there they count as links. A link that may not be
  * read has no link type either: fsutil knows, and what it cannot tell is never taken for a folder.
  */
-const HELPERS = String.raw`
+export const HELPERS = String.raw`
 $pre='\\?\';try{[void][IO.Path]::GetFullPath('\\?\C:\')}catch{$pre=''}
 function Full($p){if(!$pre -and $p -match '[. ](\\|$)'){throw "This server cannot find $p"};if($pre -and $p.StartsWith('\\')){'\\?\UNC'+$p.Substring(1)}else{$pre+$p}}
 function There($p){try{[void][IO.File]::GetAttributes($p);$true}catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{$false}}
@@ -101,7 +101,7 @@ export function isWindowsDrive(remotePath: string): boolean {
 }
 
 /** The path for a script that removes or writes: never a drive or a path relative to some folder. */
-function ownPath(remotePath: string): string {
+export function ownPath(remotePath: string): string {
   if (isWindowsDrive(remotePath)) { throw new Error(`${remotePath} is a drive, not a folder`); }
   const windowsPath = toWindowsPath(remotePath.replace(/(?<=.)\/+$/, ''));
   if (!/^([A-Za-z]:\\|\\\\[^\\]+\\)/.test(windowsPath) || /(^|\\)\.\.?(\\|$)/.test(windowsPath)) {
@@ -111,7 +111,7 @@ function ownPath(remotePath: string): string {
 }
 
 /** The same for a path to write to. SFTP would find the new entry under another name, or not at all. */
-function newPath(remotePath: string): string {
+export function newPath(remotePath: string): string {
   const windowsPath = ownPath(remotePath);
   const problem = windowsPathProblem(remotePath);
   if (problem) { throw new Error(problem); }

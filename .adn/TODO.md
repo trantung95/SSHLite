@@ -1,16 +1,7 @@
 # SSH Lite -- Planned / TODO
 
-## Known bugs, not fixed yet (found 2026-12-28 while recording the README images)
-1. `src/services/FileService.ts` near line 3905: the status "Downloading ..." has a 30 s timeout and is never disposed, so it keeps spinning after the download is done. Same pattern with 5 s near line 3423 ("Refreshing ...").
-2. `src/services/FileService.ts` near line 3138: on a server without `inotifywait` or `fswatch` the open file is polled every second, and each poll shows "Refreshing ..." for 2 s, so the spinner never stops.
-3. `src/providers/FileTreeProvider.ts` near line 524: a row drawn during such a poll stays at "Loading /path...", because nothing redraws it when loading ends. A full refresh is avoided there on purpose (it loses the expansion state and tooltips), so redraw only that row.
-4. The file name filter `*.js` also shows `package.json`. Seen in the Remote Files tree; cause not confirmed, probably a substring match.
-
-5. `src/services/FileService.ts` near line 4915: on an FTP server the delete question offers "Delete with Backup" and says a backup will be created, but no backup is made and the file is deleted without a warning (`supportsServerBackup` is false, so the "Could not back up" question is skipped).
-6. `sshLite.largeFileSizeThreshold` has no effect: the 100 MB limit is a constant in `src/services/FileService.ts`.
-7. `src/extension.ts` `sshLite.pasteRemoteItem`: after Paste on a server row the new file is on the server but the tree does not show it until Refresh. The home folder is cached under the key `~`, while `refreshFolder` gets the resolved path (`/home/<user>`), so nothing is marked for reload. Pasting on a folder row works. Seen 2026-12-29 while recording docs/guide.
-
-To reproduce 2 and 3 with the servers of `docs/screenshots`, remove `inotifywait` from the container first.
+## Ideas, only when users ask
+Docker containers (list, logs, shell), access for AI agents through MCP (Model Context Protocol), a translated interface. Decided against: folder synchronisation in both directions (lost data), dashboards that refresh by themselves, anything installed on the server.
 
 ## Native search tools -- SHIPPED (core) in this change
 - Per-connection auto-detection of ripgrep / fd / parallel-grep / plocate (`sshLite.searchNativeTools`, default `auto`). Content search uses `rg --no-ignore --hidden` (grep parity) or `find -print0 | xargs -0 -P grep` on multi-core/busybox; filename search uses `fd` or `find -prune`; macOS uses `mdfind`. Universal `find -prune` + guarded `LC_ALL=C` apply on every server. Three-tier runtime fallback (detection / execution-stderr / degrade-and-remember) guarantees grep/find is always the safety net. Pure builders in `src/connection/searchCommandBuilder.ts`; fixed a latent busybox `grep --include` silent-0-results bug. Unit-tested (`searchCommandBuilder.test.ts` + SSHConnection native-tools tests); docker regression suite in `src/integration/docker-ssh-search-tools.test.ts` (run `npm run test:docker:search-tools`, needs Docker).
@@ -57,7 +48,7 @@ The full OAuth + Drive REST implementation is already in the codebase (`GoogleDr
 - Log command execution time per command so slow/timeout-prone servers are visible in the output channel
 
 ## Roadmap: the best next steps, in order (collected 2026-12-29)
-Proposal, not started. Sources: the known bugs above, the 18 issues of this repository, open issues of vscode-sshfs, vscode-sftp and Remote Edit, and the README files of 709 Marketplace extensions that mention SSH (Secure Shell). A number such as "90 of 709" is how many of those README files mention the word. It shows how common a feature is, not how much users want it. Every gap was checked in the code of this repository. Size: S = small, M = medium, L = large.
+Status on 2026-12-30, checked in the code: steps 1 to 4 are done (see "Unreleased" in `CHANGELOG.md`), step 5 waits until users ask, step 6 is the next work. Their texts describe the state before the work. Sources: the known bugs above, the 18 issues of this repository, open issues of vscode-sshfs, vscode-sftp and Remote Edit, and the README files of 709 Marketplace extensions that mention SSH (Secure Shell). A number such as "90 of 709" is how many of those README files mention the word. It shows how common a feature is, not how much users want it. Every gap was checked in the code of this repository. Size: S = small, M = medium, L = large.
 
 ### Step 1: finish what is started
 1. Release the search rewrite (the "Unreleased" part of `CHANGELOG.md`, 43 changed files not committed on 2026-12-29). New features touch the same files, so it goes first.
@@ -88,6 +79,13 @@ Proposal, not started. Sources: the known bugs above, the 18 issues of this repo
 - **Docker containers** (L, 182 of 709): list, logs, shell, restart. Fits "do it with a click", but it is a new area.
 - **Access for AI agents** through MCP (Model Context Protocol) (L, 77 of 709): off by default, allowed servers only, every change confirmed. A mistake here runs commands on real servers.
 - **Translated interface** (M, 69 of 709).
+- **Tasks that run on a server** (M): a task type for `tasks.json`, for example to deploy. Snippets and Batch Command cover a part of it.
+- **Character encoding of the terminal** (S to M): for old servers that do not use UTF-8. The terminal always uses UTF-8 today.
+
+### Step 6: from vscode-sshfs, not started
+These two items, and the last two of step 5, come from reading the source of vscode-sshfs 1.27.0 on 2026-12-30. Take the ideas only, never the code: it is GPL-3.0 and this repository is Apache-2.0.
+1. **Click a path in the terminal to open the file** (S to M): a click on `/var/log/nginx/error.log` in an SSH terminal opens it in the editor. Use `registerTerminalLinkProvider`, only for terminals that `TerminalService` created, and contact the server only on the click. Also support `~/` and a line number (`/srv/app/file.py:42`); vscode-sshfs supports neither. Leave relative paths for later: the extension does not know the current folder of the terminal.
+2. **Quick connect** (S to M): paste `user@host:22/var/www` into one box to connect and open that folder, without saving the server first. Offer to save it afterwards. Accept IPv6 (Internet Protocol version 6) addresses in brackets.
 
 ### Do not build
 - **Folder synchronisation in both directions**: a large source of lost data, against "true data", and other tools do it.

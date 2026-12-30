@@ -2,7 +2,7 @@
  * What the monitor reads from the computer that runs the tests, without an SSH server in between.
  * On GitHub this is the only check on a real macOS and on a Linux that is not a container.
  */
-import { spawn } from 'child_process';
+import { fork, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as net from 'net';
 import * as os from 'os';
@@ -85,4 +85,28 @@ it('finds a port that a program of this user has open', async () => {
     const { port } = server.address() as net.AddressInfo;
     expect((await listPorts(computer)).find((p) => p.port === port)).toMatchObject({ protocol: 'tcp' });
   } finally { server.close(); }
+});
+
+it('shows how much a busy process really uses at this moment', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'monitor-busy-'));
+  const script = path.join(folder, 'busy.js');
+  // One whole processor, and a message with the processor time it got, so a busy computer does not matter
+  fs.writeFileSync(script, `const s=process.cpuUsage(),t=process.hrtime.bigint();
+    const spin=()=>{const e=Date.now()+100;while(Date.now()<e);const u=process.cpuUsage(s);
+    process.send((u.user+u.system)/Number(process.hrtime.bigint()-t)*1e5);setImmediate(spin)};spin();`);
+  const busy = fork(script, { stdio: 'ignore' });
+  let real = 0;
+  busy.on('message', (percent) => { real = percent as number; });
+  try {
+    await new Promise((r) => setTimeout(r, 2000));
+    const { cpu } = (await collect(computer)).processes!.find((p) => p.pid === busy.pid)!;
+    expect(real).toBeGreaterThan(10);
+    // macOS tells an average that only grows to the real value
+    expect(cpu).toBeGreaterThan(real * (process.platform === 'darwin' ? 0.3 : 0.75));
+    expect(cpu).toBeLessThan(140);
+  } finally {
+    busy.kill('SIGKILL');
+    await new Promise((r) => busy.once('close', r));
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
 });

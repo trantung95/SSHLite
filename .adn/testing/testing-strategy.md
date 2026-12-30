@@ -80,6 +80,28 @@ Tests: real SSH connection, SFTP upload/download, cross-server grep search, canc
 
 Special servers that no container offers (one-time codes, one session per connection, no exit status) are built with the ssh2 server class in `SSHConnection.login.test.ts`.
 
+### Lab: many servers behind jump hosts and proxies
+
+`test-docker/docker-compose.roadmap.yml` (project `sshlite-roadmap`, ports 23001 to 23030 on this computer only): 8 Linux distributions (Alpine without extras, Debian, Ubuntu, Rocky, Fedora, openSUSE, Arch, Amazon), 3 jump hosts, 3 servers without a port of their own (two of them have the same name behind different jump hosts), SOCKS5 and HTTP proxies with and without a login, and an FTP server.
+
+```bash
+docker compose -f test-docker/docker-compose.roadmap.yml up -d --build
+npm run test:lab                       # everything, one suite after another
+npx jest --config jest.lab.config.js --runInBand lab-routes
+```
+
+| Suite | Covers |
+|---|---|
+| `lab-servers` | The lab itself: every login, tool and proxy |
+| `lab-routes` | Jump hosts, chains, proxies, proxy command, `Include`, `known_hosts`, lost connections |
+| `lab-forward` | `-L`, `-R`, `-D` on every distribution and through routes |
+| `lab-files-*` | Upload, permissions, follow log, archives, tree |
+| `lab-groups`, `lab-import` | Group commands and imported connections. The 9 tests that read PuTTY sessions with the real `reg.exe` write a temporary key `HKCU\Software\SSHLiteTest-...` and delete it; they only run on Windows with `SSHLITE_TEST_REGISTRY=1` |
+| `lab-together` | Features combined, through the commands of the extension |
+| `lab-mixed` | Transfers, searches, commands and forwards at the same time on five routes, and `GatewayPorts` |
+
+`lab-routes` stops and starts jump hosts, so do not run it at the same time as a suite that uses them. Containers of a single test (`throwAway()`) need a port of their own, because suites can run side by side.
+
 ### Isolation from the developer's computer
 
 Every Jest configuration loads `scripts/test-isolation.js` before anything else. It gives the run its own home and temporary folders, and loads `scripts/test-network-guard.js`, which refuses connections to any address that is not local. That script also gives each Jest worker its own temporary folder, because one test file may clear it while another one uses it. Without it a test reads the real `~/.ssh/config` and writes the real `~/.ssh-lite`. `src/__tests__/testIsolation.test.ts` checks every configuration.
@@ -150,7 +172,7 @@ The `SERVER_FLAVOR` build arg (`prod-web` | `prod-api` | `prod-db`, default `pro
 
 `src/integration/macos-server-search.test.ts` runs the search against the sshd of a real Mac, with the tools of macOS and again with ripgrep and fd. No container can stand in for it: it found that Spotlight returned nothing. Start it by hand: GitHub > Actions > macOS search > Run workflow.
 
-`npm run test:windows-server` (Windows only) runs `src/integration/windows-server*.test.ts` against a real OpenSSH for Windows on 127.0.0.1: base, files, search, system tools. It is not part of `npx jest`. Several runs can go at once, each has its own port and folder; the system tools run alone, because they compare CPU use and a busy computer makes them fail. Setup, limits and what it does not cover: [`../features/windows-servers.md`](../features/windows-servers.md).
+`npm run test:windows-server` (Windows only) runs `src/integration/windows-server*.test.ts` against a real OpenSSH for Windows on 127.0.0.1: base, files, search, system tools, and `windows-server-roadmap*` for archives, uploads, Follow Log, forwards, jump host and groups. It takes about 30 minutes, one file after the other, and is not part of `npx jest`. Several runs can go at once, each has its own port and folder; the system tools run alone, because they compare CPU use and a busy computer makes them fail. Setup, limits and what it does not cover: [`../features/windows-servers.md`](../features/windows-servers.md).
 
 ### Server monitor suite
 

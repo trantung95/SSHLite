@@ -17,7 +17,7 @@ import { ActivityService } from '../services/ActivityService';
 import type { FleetView, FromPage, ServerView, Snapshot } from '../services/monitor/types';
 import { AbortedError, ConnectionState } from '../types';
 import { MonitorFleetPanel } from './MonitorFleetPanel';
-import { MonitorPanel } from './MonitorPanel';
+import { addressOf, MonitorPanel } from './MonitorPanel';
 
 var server = { collect: jest.fn(), scan: jest.fn(), ports: jest.fn(), log: jest.fn(), terminal: jest.fn() };
 var tools = { killProcess: jest.fn(), runServiceAction: jest.fn() };
@@ -403,6 +403,18 @@ describe('stopping a process', () => {
     expect(window.showErrorMessage.mock.calls[0][0]).toContain('nothing was changed');
   });
 
+  it('a program cannot put a link that runs a command into the message', async () => {
+    const evil = { ...snapshot().processes![1], name: '[Update](command:workbench.action.quit)' };
+    server.collect.mockImplementation(async () => snapshot({ processes: [evil] }));
+    const { send } = await open();
+    jest.setSystemTime(Date.now() + 60_000);
+    server.collect.mockImplementation(async () => snapshot({ processes: [] }));
+    await send({ type: 'stop', pid: evil.pid });
+    const [text] = window.showInformationMessage.mock.calls[0];
+    expect(text).toContain('is no longer running on web.');
+    expect(text).not.toContain('](');
+  });
+
   const php = (change: object) => snapshot({ processes: [{ ...snapshot().processes![1], ...change }] });
 
   it.each([
@@ -575,7 +587,14 @@ describe('ports and services', () => {
     const uri = (vscode.workspace.openTextDocument as jest.Mock).mock.calls.at(-1)[0];
     const provider = (vscode.workspace.registerTextDocumentContentProvider as jest.Mock).mock.calls.at(-1)[1];
     expect(provider.provideTextDocumentContent(uri)).toBe('the log');
+    expect(uri.path).toBe('/app.service on testuser@web.log'); // accounts that differ only in case need two tabs
     expect(window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it('the address names the jump host, which tells two servers with the same address apart', () => {
+    const host = createMockHostConfig({ host: '10.0.0.5', username: 'web' });
+    expect(addressOf(host)).toBe('web@10.0.0.5');
+    expect(addressOf({ ...host, port: 2222, proxyJump: 'bastion' })).toBe('web@10.0.0.5:2222 via bastion');
   });
 });
 

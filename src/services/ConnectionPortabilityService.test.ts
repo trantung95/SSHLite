@@ -121,6 +121,37 @@ describe('ConnectionPortabilityService', () => {
     });
   });
 
+  describe('format version', () => {
+    const build = () => service.buildExportPayload({ extensionVersion: '1.1.0', exportedAt: 'T' });
+
+    // Version 1.0.12 drops a route without a word and would connect directly: it must refuse such a file
+    it.each([{ proxyJump: 'gate' }, { proxyUrl: 'socks5://proxy:1080' }, { proxyCommand: 'nc %h %p' }])(
+      'is 2 when a connection has a route (%j), and such a file can be read again',
+      (route) => {
+        setMockConfig('sshLite.hosts', [
+          { name: 'H', host: '1.1.1.1', port: 22, username: 'u' },
+          { name: 'R', host: '2.2.2.2', port: 22, username: 'u', ...route },
+        ]);
+        const payload = build();
+        expect(payload.version).toBe(2);
+        expect(service.parseAndValidate(service.serialize(payload)).hosts).toHaveLength(2);
+      }
+    );
+
+    it('stays 1 without a route, so that older versions can read the file', () => {
+      setMockConfig('sshLite.hosts', [
+        { name: 'H', host: '1.1.1.1', port: 22, username: 'u', proxyJump: 'none' },
+        { name: 'F', host: 'ftp', port: 21, username: 'u', connectionType: 'ftp', proxyJump: 'gate' },
+      ]);
+      expect(build().version).toBe(1);
+    });
+
+    it('refuses version 3', () => {
+      const newer = JSON.stringify({ schema: 'sshlite-connections', version: 3, hosts: [] });
+      expect(() => service.parseAndValidate(newer)).toThrow(/newer version/);
+    });
+  });
+
   describe('parseAndValidate', () => {
     const valid = JSON.stringify({
       schema: 'sshlite-connections',
@@ -159,6 +190,40 @@ describe('ConnectionPortabilityService', () => {
       const noCreds = JSON.stringify({ schema: 'sshlite-connections', version: 1, hosts: [] });
       const payload = service.parseAndValidate(noCreds);
       expect(payload.credentials).toEqual({});
+    });
+  });
+
+  describe('applyImport and server groups', () => {
+    const host = (name: string, username: string, group: string) => ({ name, host: name, port: 22, username, group });
+
+    it('keeps the group of a saved server unless the file version of one of its accounts was chosen', async () => {
+      const root = (name: string) => ({ name, host: name, port: 22, username: 'root' });
+      setMockConfig('sshLite.hosts', [root('web'), root('api'), root('box')]);
+      setMockConfig('sshLite.hostGroups', { 'web:22': 'dev', 'box:22': 'dev' });
+
+      await service.applyImport(
+        {
+          schema: 'sshlite-connections',
+          version: 1,
+          exportedAt: '',
+          extensionVersion: '',
+          hosts: [
+            host('web', 'deploy', 'prod'), // a new account of a saved server
+            host('api', 'deploy', 'prod'), // of a saved server without a group
+            host('box', 'root', 'qa'), // a saved account: the file version was chosen
+            host('box', 'deploy', 'prod'), // must not undo that choice
+            host('fresh', 'root', 'prod'),
+          ],
+          credentials: {},
+        },
+        'merge'
+      );
+
+      expect(workspace.getConfiguration('sshLite').get('hostGroups')).toEqual({
+        'web:22': 'dev',
+        'box:22': 'qa',
+        'fresh:22': 'prod',
+      });
     });
   });
 

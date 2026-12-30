@@ -529,4 +529,62 @@ describe('PortForwardTreeProvider', () => {
       expect(refresh).not.toHaveBeenCalled();
     });
   });
+
+  describe('reverse and SOCKS forwards', () => {
+    const host = createMockHostConfig({ id: '192.168.1.100:22:testuser', name: 'web' });
+
+    async function rows(saved: unknown[] = []) {
+      const mockConn = createMockConnection({ host });
+      (ConnectionManager.getInstance().getAllConnections as jest.Mock).mockReturnValue([mockConn]);
+      mockGetAllHosts.mockReturnValue([host]);
+      mockGetHostIdsWithSavedRules.mockReturnValue(saved.length ? [host.id] : []);
+      mockGetSavedRules.mockReturnValue(saved);
+      provider.refresh();
+      const groups = await provider.getChildren();
+      return provider.getChildren(groups[0]);
+    }
+
+    it('shows kind and direction of each active forward, with ids that do not collide', async () => {
+      provider.addForward(host.id, 3000, 'localhost', 3000);
+      provider.addForward(host.id, 3000, 'localhost', 3000, 'remote');
+      provider.addForward(host.id, 1080, '', 0, 'dynamic');
+
+      const items = await rows();
+
+      expect(items.map((item) => [item.label, item.description, item.contextValue])).toEqual([
+        ['localhost:3000 → web:3000', 'Active', 'forward'],
+        ['web:3000 → localhost:3000', 'Reverse · Active', 'forward'],
+        ['localhost:1080 → SOCKS proxy through web', 'SOCKS · Active', 'forward'],
+      ]);
+      expect(items[0].id).toBe(`active:3000:${host.id}`);
+      expect(new Set(items.map((item) => item.id)).size).toBe(3);
+    });
+
+    it('shows saved rules of each kind and hides only the one that runs', async () => {
+      provider.addForward(host.id, 3000, 'localhost', 3000, 'remote');
+
+      const items = await rows([
+        { id: 'l', localPort: 3000, remoteHost: 'localhost', remotePort: 3000 },
+        { id: 'r', direction: 'remote', localPort: 3000, remoteHost: 'localhost', remotePort: 3000 },
+        { id: 'd', direction: 'dynamic', localPort: 1080, remoteHost: '', remotePort: 0 },
+      ]);
+
+      expect(items.map((item) => [item.label, item.description])).toEqual([
+        ['web:3000 → localhost:3000', 'Reverse · Active'],
+        ['localhost:3000 → web:3000', 'Saved · stopped'],
+        ['localhost:1080 → SOCKS proxy through web', 'SOCKS · Saved · stopped'],
+      ]);
+    });
+
+    it('removes only the forward of the named kind', async () => {
+      provider.addForward(host.id, 3000, 'localhost', 3000);
+      provider.addForward(host.id, 4000, 'localhost', 3000, 'remote');
+
+      provider.removeForward(4000, host.id, 'remote'); // a reverse forward is named by its server port
+      expect(provider.getForwardsForConnection(host.id)).toHaveLength(2);
+      provider.removeForward(3000, host.id);
+
+      expect(provider.getForwardsForConnection(host.id).map((forward) => forward.direction)).toEqual(['remote']);
+    });
+  });
 });

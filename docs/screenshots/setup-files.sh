@@ -53,6 +53,7 @@ module.exports = {
 X
   w $P/src/cart.js <<'X'
 // TODO: apply discount codes
+// TODO: add the shipping costs
 exports.cartTotal = (items) =>
   items.reduce((sum, item) => sum + item.price * item.quantity, 0);
 X
@@ -93,7 +94,7 @@ X
   w $P/ecosystem.config.js <<'X'
 module.exports = {
   apps: [
-    { name: 'storefront', script: 'server.js', instances: 2, exec_mode: 'cluster' },
+    { name: 'storefront', script: 'server.js', instances: 2, exec_mode: 'cluster', merge_logs: true, out_file: '/home/deploy/logs/storefront.log' },
     { name: 'order-emails', script: 'src/worker.js' },
   ],
 };
@@ -145,8 +146,15 @@ ROUTES = {"/charge": charge.create, "/refund": refund.create}
 # TODO: verify webhook signatures
 X
   w $P/handlers/charge.py <<'X'
+# TODO: read the limit from config/settings.ini
+LIMIT = 500_000
+
+
 def create(order_id: str, amount: int) -> dict:
     # TODO: use an idempotency key so a retry cannot charge twice
+    if amount > LIMIT:
+        return {"order": order_id, "status": "declined"}
+    # TODO: send a receipt to the customer
     return {"order": order_id, "amount": amount, "status": "charged"}
 X
   w $P/handlers/refund.py <<'X'
@@ -165,6 +173,7 @@ db)
 CREATE TABLE orders (
   id BIGSERIAL PRIMARY KEY,
   customer_id BIGINT NOT NULL,
+  -- TODO: store the currency too
   total_cents INTEGER NOT NULL
 );
 -- TODO: add an index on customer_id

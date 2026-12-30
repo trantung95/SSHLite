@@ -1,11 +1,30 @@
-import { utils as ssh2Utils } from 'ssh2';
+import { ParsedKey, utils as ssh2Utils } from 'ssh2';
+import { isPuttyKey, openPuttyKey } from './puttyKey';
+
+/** The key, or why it cannot be read. Every key file goes through here: ssh2 alone reads few PuTTY keys. */
+export function parsePrivateKey(keyData: string | Buffer, passphrase?: string): ParsedKey | Error {
+  const opened = isPuttyKey(keyData) ? openPuttyKey(keyData, passphrase) : undefined;
+  if (opened instanceof Error) { return opened; }
+  const parsed = opened === undefined ? ssh2Utils.parseKey(keyData, passphrase) : ssh2Utils.parseKey(opened);
+  return Array.isArray(parsed) ? parsed[0] : parsed;
+}
+
+/**
+ * Key and passphrase as ssh2 takes them: a PuTTY key is opened here, any other one goes through
+ * unchanged. Throws what ssh2 would throw for a key it cannot read.
+ */
+export function keyForSsh2(key: Buffer, passphrase?: string): { key: Buffer; passphrase?: string } {
+  if (!isPuttyKey(key)) { return { key, passphrase }; }
+  const opened = openPuttyKey(key, passphrase);
+  if (opened instanceof Error) { throw new Error(`Cannot parse privateKey: ${opened.message}`); }
+  return { key: Buffer.from(opened) };
+}
 
 /**
  * Decide whether a private key is passphrase-encrypted (i.e. a passphrase is
  * required to use it for SSH authentication).
  *
- * We delegate to ssh2's own `utils.parseKey` — the exact parser ssh2 uses when
- * establishing the connection — so our prompt decision is always consistent
+ * We delegate to `parsePrivateKey()` — what the connection itself uses — so our prompt decision is always consistent
  * with what the real connection will require. `parseKey` RETURNS (does not
  * throw) an `Error` for an encrypted key when no/invalid passphrase is given;
  * its message reads "Encrypted private OpenSSH key detected, but no passphrase
@@ -24,7 +43,7 @@ import { utils as ssh2Utils } from 'ssh2';
  * prompt.
  */
 export function isPrivateKeyEncrypted(keyData: string | Buffer): boolean {
-  const parsed = ssh2Utils.parseKey(keyData);
+  const parsed = parsePrivateKey(keyData);
   if (parsed instanceof Error) {
     return /passphrase|encrypted/i.test(parsed.message);
   }
@@ -33,7 +52,7 @@ export function isPrivateKeyEncrypted(keyData: string | Buffer): boolean {
 
 /** True when this passphrase opens the private key. */
 export function opensPrivateKey(keyData: string | Buffer, passphrase: string): boolean {
-  return !(ssh2Utils.parseKey(keyData, passphrase) instanceof Error);
+  return !(parsePrivateKey(keyData, passphrase) instanceof Error);
 }
 
 /**

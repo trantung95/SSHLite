@@ -201,12 +201,20 @@ describe('ChannelSemaphore — diagnostic logs', () => {
       const sem = new ChannelSemaphore(1, 'host');
       const r1 = await sem.acquire();
       cap.reset();
-      await expect(sem.acquire(40)).rejects.toBeInstanceOf(ChannelTimeoutError);
+      // Fake clock: a real 40 ms timer read with Date.now() sometimes gives 39.
+      jest.useFakeTimers();
+      try {
+        const rejected = expect(sem.acquire(40)).rejects.toBeInstanceOf(ChannelTimeoutError);
+        jest.advanceTimersByTime(40);
+        await rejected;
+      } finally {
+        jest.useRealTimers();
+      }
       const found = cap.find('INFO', 'semaphore', 'acquire/timeout');
       expect(found).toHaveLength(1);
       expect(found[0].data.label).toBe('host');
       expect(found[0].data.timeoutMs).toBe('40');
-      expect(Number(found[0].data.waitedMs)).toBeGreaterThanOrEqual(40);
+      expect(found[0].data.waitedMs).toBe('40');
       r1();
     });
 

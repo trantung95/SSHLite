@@ -18,7 +18,7 @@ One search box for all your servers.
 - **Search Here** on a folder row searches only that folder.
 - Buttons in the box match case, match whole words or use a regular expression. Below it you can include or exclude files.
 - **Keep Results (Pin)** keeps a result tab while you run the next search.
-- The number after **Workers** sets how many searches run side by side on that server (1 to 50).
+- The number after **Workers** sets how many searches run side by side on that server (1 to 10).
 
 ## If something goes wrong
 

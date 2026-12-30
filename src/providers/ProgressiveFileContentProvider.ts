@@ -11,6 +11,7 @@ import {
   loadProgressiveConfig,
 } from '../types/progressive';
 import { formatFileSize } from '../utils/helpers';
+import { describeHostId } from '../utils/hostId';
 import { PriorityQueueService, PreloadPriority } from '../services/PriorityQueueService';
 
 /**
@@ -110,7 +111,7 @@ export class ProgressiveFileContentProvider implements vscode.TextDocumentConten
       const content = await this.fetchPreviewContent(connectionId, remotePath, lines);
       return content;
     } catch (error) {
-      return `// Error loading preview: ${(error as Error).message}\n// Connection: ${connectionId}\n// Path: ${remotePath}`;
+      return `// Error loading preview: ${(error as Error).message}\n// Connection: ${describeHostId(connectionId)}\n// Path: ${remotePath}`;
     }
   }
 
@@ -126,7 +127,7 @@ export class ProgressiveFileContentProvider implements vscode.TextDocumentConten
     const connection = connectionManager.getConnection(connectionId);
 
     if (!connection) {
-      throw new Error(`Connection not found: ${connectionId}`);
+      throw new Error(`Connection not found: ${describeHostId(connectionId)}`);
     }
 
     // readFileLastLines uses tail over exec (SSH-only). FTP previews never use

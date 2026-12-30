@@ -17,12 +17,12 @@ Use the same file tree for File Transfer Protocol (FTP) servers.
 ## Good to know
 
 - **Anonymous login:** right-click the server, choose **Edit Host**, and choose **Anonymous** at the login question.
-- You can browse, edit, upload, download, move, copy and delete files.
-- FTP has no shell. Terminals, search, the monitor, **Filter by Name**, properties, server backups and port forwarding need SSH.
+- You can browse, edit, upload, download, move, copy and delete files, and [change permissions](permissions.md) if the server supports it.
+- FTP has no shell. Terminals, search, the monitor, **Filter by Name**, properties, server backups, archives, **Follow Log** and port forwarding need SSH.
 
 ## If something goes wrong
 
-- **Deleted files cannot be restored.** The delete question offers a backup, but on an FTP server SSH Lite cannot make one. Download a copy first.
+- **Deleted files cannot be restored.** SSH Lite cannot make backups on an FTP server, and the delete question says so. Download a copy first.
 - **The certificate is refused.** For a server you trust that has a self-signed certificate, turn off `sshLite.ftpRejectUnauthorized`.
 
 ## See also

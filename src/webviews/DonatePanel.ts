@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { infoLog, diagLog } from '../utils/diagnosticLog';
 import { DONATE, DonateChain } from '../donate/donateInfo';
+import { unlinked } from '../utils/notificationText';
 
 /**
  * DonatePanel: a "Send me a Banh Mi" easter-egg webview, opened by
@@ -81,7 +82,7 @@ export class DonatePanel {
         }
         infoLog('donate-panel', 'copy', { id: chain.id });
         await vscode.env.clipboard.writeText(chain.address);
-        vscode.window.showInformationMessage(`${chain.network} address copied. Thank you for keeping SSH Lite independent! \u{1F956}`);
+        vscode.window.showInformationMessage(unlinked(`${chain.network} address copied. Thank you for keeping SSH Lite independent! \u{1F956}`));
         break;
       }
       case 'log': {

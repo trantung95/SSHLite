@@ -1,11 +1,14 @@
 import * as vscode from 'vscode';
 import { SSHConnection } from './SSHConnection';
+import { isPermanentRouteError, isRouteError } from './routeErrors';
 import type { FTPConnection } from './FTPConnection';
 import { createConnection } from './ConnectionFactory';
 import { IConnection, IHostConfig, ConnectionState, AuthenticationError, ILastConnectionAttempt, SSHError } from '../types';
 import { SavedCredential, CredentialService } from '../services/CredentialService';
 import { ActivityService } from '../services/ActivityService';
 import { infoLog, diagLog } from '../utils/diagnosticLog';
+import { buildHostId } from '../utils/hostId';
+import { unlinked } from '../utils/notificationText';
 
 /**
  * Bridge for the public ConnectionManager API.
@@ -149,7 +152,7 @@ export class ConnectionManager {
    * during a reconnect attempt) waits for the one already running.
    */
   private openConnection(host: IHostConfig, credential?: SavedCredential, isReconnect = false): Promise<SSHConnection> {
-    const connectionId = `${host.host}:${host.port}:${host.username}`;
+    const connectionId = buildHostId(host);
     infoLog('connection-manager', 'connect/begin', {
       connectionId,
       hostName: host.name,
@@ -391,7 +394,7 @@ export class ConnectionManager {
       this._activeReconnectAttempts.delete(connectionId);
       this.stopReconnect(connectionId);
       vscode.window.showWarningMessage(
-        `Failed to reconnect to ${info.host.name} after ${this.MAX_RECONNECT_ATTEMPTS} attempts.`
+        unlinked(`Failed to reconnect to ${info.host.name} after ${this.MAX_RECONNECT_ATTEMPTS} attempts.`)
       );
       return;
     }
@@ -460,7 +463,7 @@ export class ConnectionManager {
         this._activeReconnectAttempts.delete(connectionId);
         this.stopReconnect(connectionId);
         void vscode.window.showWarningMessage(
-          `Stopped reconnecting to ${info.host.name}: the login question was closed without an answer.`
+          unlinked(`Stopped reconnecting to ${info.host.name}: the login question was closed without an answer.`)
         );
         return;
       }
@@ -469,7 +472,7 @@ export class ConnectionManager {
       const errorMsg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
 
       // Authentication / credential errors — retrying won't help
-      const isAuthError = error instanceof AuthenticationError ||
+      const isAuthError = !isRouteError(error) && (error instanceof AuthenticationError ||
         errorMsg.includes('authentication') ||
         errorMsg.includes('auth failed') ||
         errorMsg.includes('permission denied') ||
@@ -477,17 +480,17 @@ export class ConnectionManager {
         errorMsg.includes('no supported') ||
         errorMsg.includes('all configured authentication methods failed') ||
         errorMsg.includes('invalid username') ||
-        errorMsg.includes('invalid host configuration');
+        errorMsg.includes('invalid host configuration'));
 
       // DNS / host resolution errors — hostname doesn't exist, retrying won't help
-      const isDnsError =
+      const isDnsError = !isRouteError(error) && (
         errorMsg.includes('enotfound') ||
-        errorMsg.includes('getaddrinfo');
+        errorMsg.includes('getaddrinfo'));
 
       // The user was asked about the server's key and said no: do not ask again every few seconds
-      const isKeyRejected = errorMsg.includes('host denied');
+      const isKeyRejected = errorMsg.includes('host denied') || errorMsg.includes('marked as revoked');
 
-      const isNonRecoverable = isAuthError || isDnsError || isKeyRejected;
+      const isNonRecoverable = isAuthError || isDnsError || isKeyRejected || isPermanentRouteError(error);
 
       infoLog('connection-manager', 'reconnect-failed', {
         connectionId,
@@ -504,12 +507,14 @@ export class ConnectionManager {
         // Late events of the failed connection are ignored: it is no longer in _connections
         this._activeReconnectAttempts.delete(connectionId);
         this.stopReconnect(connectionId);
-        const reason = isKeyRejected
+        const reason = isRouteError(error)
+          ? (error as Error).message
+          : isKeyRejected
           ? 'The host key of the server was not accepted.'
           : isAuthError
           ? 'Authentication failed. Please reconnect manually with correct credentials.'
           : `Host not found (${info.host.host}). Please check the hostname and try again.`;
-        vscode.window.showErrorMessage(`Cannot reconnect to ${info.host.name}: ${reason}`);
+        vscode.window.showErrorMessage(unlinked(`Cannot reconnect to ${info.host.name}: ${reason}`));
         return;
       }
 

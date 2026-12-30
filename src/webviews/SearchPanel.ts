@@ -5,6 +5,7 @@ import { SSHConnection } from '../connection/SSHConnection';
 import { hasCapability } from '../utils/capabilityGuard';
 import { ConnectionManager } from '../connection/ConnectionManager';
 import { ConnectionState, IHostConfig } from '../types';
+import { buildServerKey, describeRoute } from '../utils/hostId';
 import { SavedCredential } from '../services/CredentialService';
 import { ActivityService } from '../services/ActivityService';
 import { FilenameIndexService, SYSTEM_FOLDERS } from '../services/FilenameIndexService';
@@ -12,6 +13,7 @@ import { TerminalService } from '../services/TerminalService';
 import { SearchMatchOptions } from '../utils/searchMatch';
 import { isWindowsServer, normalizeTypedPath } from '../utils/windowsServer';
 import { infoLog, diagLog, isDiagEnabled } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 
 /** Default exclude patterns matching VS Code's files.exclude + search.exclude defaults */
 // With "**/", because ".git" alone means "*.git", as in VS Code
@@ -348,6 +350,14 @@ export class SearchPanel {
     await this.extensionContext?.globalState.update('sshLite.serverSearchSettings', settings);
   }
 
+  /** Keep the Workers number of a server whose id changes, for example with a new port or jump host. */
+  public async copyWorkers(fromId: string, toId: string): Promise<void> {
+    const settings = this.loadServerSearchSettings();
+    if (settings[fromId]) {
+      await this.saveServerSearchSettings({ ...settings, [toId]: settings[fromId] });
+    }
+  }
+
   /**
    * Show the search panel
    */
@@ -596,7 +606,8 @@ export class SearchPanel {
   private async closeUnusedConnections(serverIds: Iterable<string>): Promise<void> {
     await Promise.all([...serverIds].map(async (id) => {
       if (!this.autoConnectedIds.has(id) || this.isServerInUse(id)) return;
-      const forwards = this.connectionResolver?.(id)?.getActiveForwards?.() ?? [];
+      const connection = this.connectionResolver?.(id);
+      const forwards = [...connection?.getActiveForwards?.() ?? [], ...connection?.getActiveReverseForwards?.() ?? []];
       const terminals = TerminalService.getInstance().getTerminalCount(id);
       this.autoConnectedIds.delete(id);
       if (terminals > 0 || forwards.length > 0) return;
@@ -770,6 +781,7 @@ export class SearchPanel {
         host: s.hostConfig.host,
         port: s.hostConfig.port,
         username: s.hostConfig.username,
+        route: describeRoute(s.hostConfig),
         connected: s.connected,
         checked: s.checked,
         disabled: s.disabled,
@@ -1024,7 +1036,7 @@ export class SearchPanel {
     };
     const showFailures = () => {
       if (failures.length > 0) {
-        vscode.window.showWarningMessage(`Search failed for ${failures.length} scope(s): ${firstFew(failures, '; ')}`);
+        vscode.window.showWarningMessage(unlinked(`Search failed for ${failures.length} scope(s): ${firstFew(failures, '; ')}`));
       }
     };
 
@@ -1471,13 +1483,12 @@ export class SearchPanel {
     // Cross-user overlap: same host, different user
     for (const server of this.serverList) {
       if (!server.checked) continue;
-      const host = server.hostConfig.host;
-      const port = server.hostConfig.port;
+      const serverKey = buildServerKey(server.hostConfig);
 
       for (const sp of server.searchPaths) {
         for (const other of this.serverList) {
           if (other === server || !other.checked) continue;
-          if (other.hostConfig.host !== host || other.hostConfig.port !== port) continue;
+          if (buildServerKey(other.hostConfig) !== serverKey) continue;
 
           for (const otherPath of other.searchPaths) {
             if (sp.path === otherPath.path ||

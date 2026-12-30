@@ -24,8 +24,8 @@ export function buildUri(scheme: string, connectionId: string, pathOrLabel: stri
 }
 
 function resolveConnection(uri: vscode.Uri): SSHConnection | undefined {
-  const connectionId = decodeURIComponent(uri.authority);
-  return ConnectionManager.getInstance().getConnection(connectionId);
+  // VS Code has decoded the authority already; an id with a route is itself encoded, once
+  return ConnectionManager.getInstance().getConnection(uri.authority);
 }
 
 /** `env` output sorted by name; a value with line breaks stays with its variable. */

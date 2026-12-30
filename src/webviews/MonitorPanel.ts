@@ -16,6 +16,8 @@ import { SystemToolsService } from '../services/SystemToolsService';
 import { ConnectionState, type IHostConfig } from '../types';
 import { assertCapability } from '../utils/capabilityGuard';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { describeRoute } from '../utils/hostId';
+import { unlinked } from '../utils/notificationText';
 import { fromWindowsPath, isWindowsServer } from '../utils/windowsServer';
 import { MonitorPage, type PageOwner } from './monitorPage';
 
@@ -27,7 +29,9 @@ const FRESH_MS = 15_000;
 const START_TOLERANCE_MS = 5_000;
 export const SERVICE_LOG_SCHEME = 'sshlite-service-log';
 
-export const addressOf = (host: IHostConfig): string => `${host.username}@${host.host}${host.port === 22 ? '' : `:${host.port}`}`;
+/** With the route: two servers behind different jump hosts can have the same address. */
+export const addressOf = (host: IHostConfig): string =>
+  [`${host.username}@${host.host}${host.port === 22 ? '' : `:${host.port}`}`, describeRoute(host)].filter(Boolean).join(' ');
 
 /** The logs that were asked for. VS Code takes the text of a read-only document from here. */
 class ServiceLogs implements vscode.TextDocumentContentProvider {
@@ -40,7 +44,9 @@ class ServiceLogs implements vscode.TextDocumentContentProvider {
   }
 
   async show(connection: SSHConnection, service: string, text: string): Promise<void> {
-    const uri = buildUri(SERVICE_LOG_SCHEME, connection.id, `/${encodeURIComponent(`${service} on ${connection.host.name}`)}.log`);
+    // The account too: VS Code ignores upper and lower case in the id, so accounts Web and web would share a tab
+    const { username, name } = connection.host;
+    const uri = buildUri(SERVICE_LOG_SCHEME, connection.id, `/${encodeURIComponent(`${service} on ${username}@${name}`)}.log`);
     this.texts.set(uri.toString(), text);
     this.changed.fire(uri);
     const document = await vscode.workspace.openTextDocument(uri);
@@ -234,7 +240,7 @@ export class MonitorPanel implements PageOwner {
     this.host = HostService.getInstance().getAllHosts().find((h) => h.id === this.id) ?? this.host;
     try {
       await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: `Connecting to ${this.host.name}...` },
+        { location: vscode.ProgressLocation.Notification, title: unlinked(`Connecting to ${this.host.name}...`) },
         () => ConnectionManager.getInstance().connect(this.host),
       );
       this.followConnection();
@@ -388,7 +394,7 @@ export class MonitorPanel implements PageOwner {
     const start = startOf(now, this.snapshot!);
     const same = !!now && now.name === wanted.name
       && (startedAt === null || start === null ? now.command === wanted.command : Math.abs(start - startedAt) <= START_TOLERANCE_MS);
-    if (!same) { void vscode.window.showInformationMessage(`${wanted.name} (PID ${wanted.pid}) is no longer running on ${this.host.name}.`); }
+    if (!same) { void vscode.window.showInformationMessage(unlinked(`${wanted.name} (PID ${wanted.pid}) is no longer running on ${this.host.name}.`)); }
     return same;
   }
 
@@ -419,7 +425,7 @@ export class MonitorPanel implements PageOwner {
     await this.measureUnlessFresh(`${name} is still failed`);
     if (!this.snapshot!.services?.failed) { throw new Error(`Could not check whether ${name} is still failed, so nothing was changed.`); }
     const failed = this.isFailedService(name);
-    if (!failed) { void vscode.window.showInformationMessage(`${name} on ${this.host.name} is no longer failed, so it was not restarted.`); }
+    if (!failed) { void vscode.window.showInformationMessage(unlinked(`${name} on ${this.host.name} is no longer failed, so it was not restarted.`)); }
     return failed;
   }
 
@@ -428,7 +434,7 @@ export class MonitorPanel implements PageOwner {
     const action = await vscode.window.showWarningMessage(`Restart ${name} on ${this.host.name}?`, { modal: true }, 'Restart');
     if (action !== 'Restart' || !await this.stillFailed(name)) { return; }
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Restarting ${name} on ${this.host.name}...` },
+      { location: vscode.ProgressLocation.Notification, title: unlinked(`Restarting ${name} on ${this.host.name}...`) },
       () => SystemToolsService.getInstance().runServiceAction(this.stillConnected(), name, 'restart', true),
     );
     vscode.window.setStatusBarMessage(`$(check) Restarted ${name}`, 3000);
@@ -454,7 +460,7 @@ export class MonitorPanel implements PageOwner {
     const run = this.readingLog = new AbortController();
     try {
       const text = await this.tracked(`Log of ${name}`, run, async () => vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: `Reading the log of ${name} on ${this.host.name}...`, cancellable: true },
+        { location: vscode.ProgressLocation.Notification, title: unlinked(`Reading the log of ${name} on ${this.host.name}...`), cancellable: true },
         (_progress, token) => {
           token.onCancellationRequested(() => run.abort());
           return serviceLog(connection, name, run.signal);

@@ -9,16 +9,17 @@ import { GoogleDriveSyncService } from '../services/GoogleDriveSyncService';
 import { HostService, effectiveHostPort } from '../services/HostService';
 import { CredentialService } from '../services/CredentialService';
 import { ConnectionImportPanel, ImportSide, ImportDiffRow } from '../webviews/ConnectionImportPanel';
-import { buildHostId, parseHostId } from '../utils/hostId';
+import { buildHostId, describeRoute, HostIdParts, parseHostId, routeFields } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 
 /** Stable connection id used for conflict detection and credential keying. */
-function hostId(h: { host: string; port?: number; username?: string; connectionType?: 'ssh' | 'ftp' }): string {
+function hostId(h: HostIdParts): string {
   return buildHostId({ ...h, port: effectiveHostPort(h) });
 }
 
 /** `user@host:port`, or `host:port` for a server without accounts. */
-function addressOf(h: { host: string; port?: number; username?: string; connectionType?: 'ssh' | 'ftp' }): string {
+export function addressOf(h: { host: string; port?: number; username?: string; connectionType?: 'ssh' | 'ftp' }): string {
   return `${h.username ? `${h.username}@` : ''}${h.host}:${effectiveHostPort(h)}`;
 }
 
@@ -40,6 +41,8 @@ function hostProblem(h: unknown): string | undefined {
   if (!isRow(h)) return 'is not a connection';
   if (!isText(h.name)) return 'needs a name';
   if (!isText(h.host)) return 'needs a host';
+  // '/' starts the route in an id: such a name could pass for another connection
+  if (/[\s/\u0000-\u001f\u007f-\u009f]/.test(h.host as string)) return 'has a host name that cannot be used';
   if (!isText(h.username) && !(h.isEndpoint === true && !h.username)) return 'needs a username';
   if (h.port !== undefined && !(Number.isInteger(h.port) && (h.port as number) >= 1 && (h.port as number) <= 65535)) {
     return 'has a wrong port (it must be a number from 1 to 65535)';
@@ -48,7 +51,7 @@ function hostProblem(h: unknown): string | undefined {
     return 'has an unknown connection type (it must be ssh or ftp)';
   }
   const badField =
-    ['privateKeyPath', 'tabLabel'].find((field) => !isOptional(h[field], 'string')) ??
+    ['privateKeyPath', 'tabLabel', 'proxyJump', 'proxyUrl', 'proxyCommand', 'group'].find((field) => !isOptional(h[field], 'string')) ??
     ['isEndpoint', 'secure', 'anonymous'].find((field) => !isOptional(h[field], 'boolean'));
   return badField && `has a wrong value for ${badField}`;
 }
@@ -66,17 +69,40 @@ function isValidCredential(c: unknown): boolean {
   );
 }
 
+/** The id of a row, undefined when the row holds something no id can be made of. */
+function idOf(h: Parameters<typeof hostId>[0]): string | undefined {
+  try {
+    return hostId(h);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Keep the good rows of an import file and describe each bad one. */
 function splitImport(payload: ConnectionsExport): { good: ConnectionsExport; problems: string[] } {
   const problems: string[] = [];
   const badIds = new Set<string>();
+  // Rows are chosen by id: a second entry with one id could not be chosen on its own
+  const firstWithId = new Map<string, string>();
   const hosts = payload.hosts.filter((h, i) => {
-    const problem = hostProblem(h);
+    const name = isRow(h) && isText(h.name) ? ` "${h.name}"` : '';
+    const label = `connection ${i + 1}${name}`;
+    let problem = hostProblem(h);
+    const id = isRow(h) ? idOf(h) : undefined;
+    if (!problem) {
+      const first = id === undefined ? undefined : firstWithId.get(id);
+      if (id === undefined) {
+        problem = 'has a route that cannot be read';
+      } else if (first) {
+        problem = `is the same server and user as ${first}`;
+      } else {
+        firstWithId.set(id, label);
+      }
+    }
     if (problem) {
-      const name = isRow(h) && isText(h.name) ? ` "${h.name}"` : '';
-      problems.push(`connection ${i + 1}${name} ${problem}`);
-      if (isRow(h)) {
-        badIds.add(hostId(h));
+      problems.push(`${label} ${problem}`);
+      if (id !== undefined) {
+        badIds.add(id);
       }
     }
     return !problem;
@@ -111,6 +137,13 @@ export interface ConnectionSyncContext {
   extensionVersion: string;
   /** Clock injection point (deterministic in tests). */
   now?: () => string;
+}
+
+/** A proxy command can hold a token. It is not left out, the other computer could not connect then, but said. */
+function proxyCommandNote(hosts: ReadonlyArray<{ proxyCommand?: string }>): string {
+  const count = hosts.filter((h) => h.proxyCommand).length;
+  return count === 0 ? '' : ` Proxy commands are included exactly as you typed them (${count} connection${count === 1 ? '' : 's'}): ` +
+    'check them for passwords and tokens before you share this file.';
 }
 
 const DEFAULT_EXPORT_FILENAME = 'sshlite-connections.json';
@@ -150,7 +183,7 @@ async function exportConnections(ctx: ConnectionSyncContext): Promise<void> {
 
   infoLog('connection-sync', 'export-done', { hosts: payload.hosts.length, uri: target.toString() });
   vscode.window.showInformationMessage(
-    `SSH Lite: exported ${payload.hosts.length} connection(s) to ${target.fsPath}`
+    unlinked(`SSH Lite: exported ${payload.hosts.length} connection(s) to ${target.fsPath}.${proxyCommandNote(payload.hosts)}`)
   );
 }
 
@@ -183,15 +216,26 @@ async function importConnections(): Promise<void> {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     infoLog('connection-sync', 'import-invalid', { message });
-    vscode.window.showErrorMessage(`SSH Lite import failed: ${message}`);
+    vscode.window.showErrorMessage(unlinked(`SSH Lite import failed: ${message}`));
     return;
   }
 
   await applyImportFlow(portability, payload, 'import', fileName);
 }
 
+/** Group and route of a connection as the review shows them; a proxy command in full. */
+export function routeSides(
+  h: HostIdParts & { group?: string; secure?: boolean }
+): Pick<ImportSide, 'group' | 'route' | 'runsProgram'> {
+  const ftp = h.connectionType === 'ftp';
+  const runsProgram = ftp ? undefined : routeFields(h).proxyCommand;
+  const direct = runsProgram ? '' : describeRoute(h);
+  const route = ftp ? (h.secure ? 'FTP with TLS' : 'Plain FTP, not encrypted') : direct;
+  return { ...(h.group ? { group: h.group } : {}), ...(route ? { route } : {}), ...(runsProgram ? { runsProgram } : {}) };
+}
+
 /** Summarize the connection a host id currently resolves to (for the diff view). */
-function existingSides(): Map<string, ImportSide> {
+export function existingSides(): Map<string, ImportSide> {
   const hostSvc = HostService.getInstance();
   const credSvc = CredentialService.getInstance();
   const map = new Map<string, ImportSide>();
@@ -201,6 +245,7 @@ function existingSides(): Map<string, ImportSide> {
       name: h.name,
       detail: addressOf(h),
       keyPath: h.privateKeyPath,
+      ...routeSides(h),
       credentialCount: creds.length,
       pinnedCount: creds.reduce((n, c) => n + (c.pinnedFolders?.length || 0), 0),
     });
@@ -223,7 +268,8 @@ function filterPayload(payload: ConnectionsExport, chosen: Set<string>): Connect
 /**
  * Apply an import. If any imported connection already exists, the import review
  * UI (a git-diff-style current-vs-importing webview) opens immediately so the
- * user can choose which to import — no intermediate prompts. With no conflicts,
+ * user can choose which to import — no intermediate prompts. It also opens when a
+ * connection brings a proxy command: a file must not add a program unseen. Else
  * the file is merged in directly. Always merge semantics (additive + update).
  * Shared by file import and Drive pull. Returns true if data was applied.
  */
@@ -239,17 +285,17 @@ async function applyImportFlow(
     const nothingLeft = payload.hosts.length === 0 && Object.keys(payload.credentials).length === 0;
     const shown = problems.slice(0, 10).join('; ') + (problems.length > 10 ? `; and ${problems.length - 10} more` : '');
     if (nothingLeft) {
-      vscode.window.showErrorMessage(`SSH Lite imported nothing from ${sourceLabel}: ${shown}.`);
+      vscode.window.showErrorMessage(unlinked(`SSH Lite imported nothing from ${sourceLabel}: ${shown}.`));
       return false;
     }
-    vscode.window.showWarningMessage(`SSH Lite skipped part of ${sourceLabel}: ${shown}. The rest can be imported.`);
+    vscode.window.showWarningMessage(unlinked(`SSH Lite skipped part of ${sourceLabel}: ${shown}. The rest can be imported.`));
   }
 
   const existing = existingSides();
-  const hasConflict = payload.hosts.some((h) => existing.has(hostId(h)));
+  const needsReview = payload.hosts.some((h) => existing.has(hostId(h)) || routeSides(h).runsProgram);
 
   let toApply = payload;
-  if (hasConflict) {
+  if (needsReview) {
     const rows: ImportDiffRow[] = payload.hosts.map((h) => {
       const id = hostId(h);
       const creds = payload.credentials?.[id] || [];
@@ -259,6 +305,7 @@ async function applyImportFlow(
           name: h.name,
           detail: addressOf(h),
           keyPath: h.privateKeyPath,
+          ...routeSides(h),
           credentialCount: creds.length,
           pinnedCount: creds.reduce((n, c) => n + (c.pinnedFolders?.length || 0), 0),
         },
@@ -284,10 +331,10 @@ async function applyImportFlow(
     added: result.hosts.added,
     updated: result.hosts.updated,
     credentialHosts: result.credentialHosts,
-    reviewed: hasConflict,
+    reviewed: needsReview,
   });
   vscode.window.showInformationMessage(
-    `SSH Lite: imported connections (${result.hosts.added} added, ${result.hosts.updated} updated).`
+    unlinked(`SSH Lite: imported connections (${result.hosts.added} added, ${result.hosts.updated} updated).`)
   );
   return true;
 }
@@ -376,7 +423,7 @@ async function syncPushToDrive(ctx: ConnectionSyncContext): Promise<void> {
   );
   infoLog('connection-sync', 'push-drive-done', { hosts: payload.hosts.length });
   vscode.window.showInformationMessage(
-    `SSH Lite: pushed ${payload.hosts.length} connection(s) to Google Drive.`
+    unlinked(`SSH Lite: pushed ${payload.hosts.length} connection(s) to Google Drive.${proxyCommandNote(payload.hosts)}`)
   );
 }
 
@@ -405,7 +452,7 @@ async function syncPullFromDrive(): Promise<void> {
     payload = portability.parseAndValidate(json);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    vscode.window.showErrorMessage(`SSH Lite Drive sync failed: ${message}`);
+    vscode.window.showErrorMessage(unlinked(`SSH Lite Drive sync failed: ${message}`));
     return;
   }
   const driveFile = vscode.workspace
@@ -426,7 +473,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'export-error', { message });
-        vscode.window.showErrorMessage(`SSH Lite export failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`SSH Lite export failed: ${message}`));
       }
     }),
     vscode.commands.registerCommand('sshLite.importConnections', async () => {
@@ -435,7 +482,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'import-error', { message });
-        vscode.window.showErrorMessage(`SSH Lite import failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`SSH Lite import failed: ${message}`));
       }
     }),
     vscode.commands.registerCommand('sshLite.connectGoogleDrive', async () => {
@@ -444,7 +491,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'connect-drive-error', { message });
-        vscode.window.showErrorMessage(`Google Drive connect failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`Google Drive connect failed: ${message}`));
       }
     }),
     vscode.commands.registerCommand('sshLite.disconnectGoogleDrive', async () => {
@@ -453,7 +500,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'disconnect-drive-error', { message });
-        vscode.window.showErrorMessage(`Google Drive disconnect failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`Google Drive disconnect failed: ${message}`));
       }
     }),
     vscode.commands.registerCommand('sshLite.syncPushToDrive', async () => {
@@ -462,7 +509,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'push-drive-error', { message });
-        vscode.window.showErrorMessage(`Google Drive sync (push) failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`Google Drive sync (push) failed: ${message}`));
       }
     }),
     vscode.commands.registerCommand('sshLite.syncPullFromDrive', async () => {
@@ -471,7 +518,7 @@ export function registerConnectionSyncCommands(ctx: ConnectionSyncContext): vsco
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         infoLog('connection-sync', 'pull-drive-error', { message });
-        vscode.window.showErrorMessage(`Google Drive sync (pull) failed: ${message}`);
+        vscode.window.showErrorMessage(unlinked(`Google Drive sync (pull) failed: ${message}`));
       }
     }),
   ];

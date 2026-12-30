@@ -13,4 +13,6 @@ module.exports = {
   globalTeardown: '<rootDir>/scripts/windows-server-teardown.js',
   transform: { '^.+\\.ts$': ['@swc/jest', { jsc: { parser: { syntax: 'typescript' }, target: 'es2022' } }] },
   testTimeout: 60000,
+  // Server and tests share this computer: side by side, the files slow each other down until some fail
+  maxWorkers: 1,
 };

@@ -22,6 +22,12 @@ For steps with recordings, see the [guides](FEATURES.md).
 |---------|-----|-----------|-------|
 | Export Connections... | `sshLite.exportConnections` | — | Command Palette only |
 | Import Connections... | `sshLite.importConnections` | — | Command Palette only |
+| Import from PuTTY, WinSCP or FileZilla... | `sshLite.importFromProgram` | — | Command Palette only |
+| Move to Group... | `sshLite.moveToGroup` | — | Tree context menu |
+| Rename Group... | `sshLite.renameGroup` | — | Tree context menu |
+| Remove Group | `sshLite.removeGroup` | — | Tree context menu |
+| Run Command on Group... | `sshLite.runCommandOnGroup` | — | Tree context menu |
+| Search in Group... | `sshLite.searchInGroup` | — | Tree context menu |
 | Connect Google Drive (coming soon) | `sshLite.connectGoogleDrive` | — | Command Palette only |
 | Disconnect Google Drive (coming soon) | `sshLite.disconnectGoogleDrive` | — | Command Palette only |
 | Sync: Push Connections to Google Drive (coming soon) | `sshLite.syncPushToDrive` | — | Command Palette only |
@@ -35,6 +41,7 @@ For steps with recordings, see the [guides](FEATURES.md).
 | Remove Host | `sshLite.removeHost` | — | Tree context menu |
 | Rename Host | `sshLite.renameHost` | — | Tree context menu |
 | Set Tab Label | `sshLite.setTabLabel` | — | Tree context menu |
+| Set Connection Route... | `sshLite.setConnectionRoute` | — | Tree context menu |
 | Refresh Hosts | `sshLite.refreshHosts` | — | View toolbar |
 | View Hosts as List | `sshLite.hostsViewAsList` | — | View toolbar |
 | View Hosts as Tree (group by protocol) | `sshLite.hostsViewAsTree` | — | View toolbar |
@@ -44,7 +51,8 @@ For steps with recordings, see the [guides](FEATURES.md).
 | Go to Root (/) | `sshLite.goToRoot` | — | View toolbar |
 | Open File | `sshLite.openFile` | — | Tree context menu |
 | Download File | `sshLite.downloadFile` | — | Tree context menu |
-| Upload File | `sshLite.uploadFile` | — | Tree context menu |
+| Upload Files... | `sshLite.uploadFile` | — | Tree context menu |
+| Upload Folders... | `sshLite.uploadFolder` | — | Tree context menu |
 | Delete | `sshLite.deleteRemote` | `delete / cmd+backspace (Mac)` | Keybinding: delete / cmd+backspace (Mac), Tree context menu |
 | Rename | `sshLite.renameRemote` | `f2` | Keybinding: f2, Tree context menu |
 | Move To... | `sshLite.moveRemote` | — | Tree context menu |
@@ -54,6 +62,10 @@ For steps with recordings, see the [guides](FEATURES.md).
 | Save File as User… | `sshLite.saveAsUser` | — | Command Palette only |
 | New File as Root… | `sshLite.newFileAsRoot` | — | Tree context menu |
 | Properties | `sshLite.showProperties` | — | Tree context menu |
+| Change Permissions... | `sshLite.changePermissions` | — | Tree context menu |
+| Follow Log | `sshLite.followLog` | — | Tree context menu |
+| Compress... | `sshLite.compress` | — | Tree context menu |
+| Extract Here | `sshLite.extractHere` | — | Tree context menu |
 | Refresh Files | `sshLite.refreshFiles` | `ctrl+shift+r / cmd+shift+r (Mac)` | Keybinding: ctrl+shift+r / cmd+shift+r (Mac), View toolbar |
 | Open Terminal | `sshLite.openTerminal` | `ctrl+shift+t / cmd+shift+t (Mac)` | Keybinding: ctrl+shift+t / cmd+shift+t (Mac), Tree context menu |
 | Create Port Forward — Automatically Save Rule | `sshLite.forwardPort` | — | View toolbar |

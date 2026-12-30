@@ -2,11 +2,11 @@ import { formatErrorMessage, portForwardStepTitle, validatePort } from './native
 
 describe('nativeFeedback', () => {
   it.each([
-    [1, 'Create Port Forward — Step 1 of 3'],
-    [2, 'Create Port Forward — Step 2 of 3'],
-    [3, 'Create Port Forward — Step 3 of 3'],
-  ] as const)('labels port-forward step %s', (step, title) => {
-    expect(portForwardStepTitle(step)).toBe(title);
+    [1, 4, 'Create Port Forward — Step 1 of 4'],
+    [4, 4, 'Create Port Forward — Step 4 of 4'],
+    [3, 3, 'Create Port Forward — Step 3 of 3'],
+  ] as const)('labels port-forward step %s of %s', (step, total, title) => {
+    expect(portForwardStepTitle(step, total)).toBe(title);
   });
 
   it.each([

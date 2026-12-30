@@ -50,6 +50,7 @@ jest.mock('../services/CredentialService', () => ({
 // above with only Client). Treat a key buffer/string containing "ENCRYPTED" as
 // encrypted — matches the fixtures used in the passphrase test below.
 jest.mock('./keyEncryption', () => ({
+  ...jest.requireActual('./keyEncryption'),
   isPrivateKeyEncrypted: (k: string | Buffer) => Buffer.from(k as Buffer).toString().includes('ENCRYPTED'),
 }));
 

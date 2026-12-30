@@ -5,6 +5,7 @@ import * as vscode from 'vscode';
 import { SSHConnection, setGlobalState } from '../connection/SSHConnection';
 import type { SavedCredential } from '../services/CredentialService';
 import type { IHostConfig } from '../types';
+import { setMockConfig } from '../__mocks__/vscode';
 
 interface WindowsServer { port: number; dir: string; username: string }
 
@@ -32,6 +33,9 @@ export async function connectWindows(name = 'Windows server'): Promise<SSHConnec
   };
   const credential = { id: 'key', label: 'key', type: 'privateKey', privateKeyPath } as SavedCredential;
   const connection = new SSHConnection(host, credential);
+  // After minutes of commands, the server can take more than 10 seconds to start the program for a
+  // new connection. A plain TCP client waits as long for its first line.
+  setMockConfig('sshLite.connectionTimeout', 40000);
   await connection.connect();
   return connection;
 }

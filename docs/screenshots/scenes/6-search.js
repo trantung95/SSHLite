@@ -8,6 +8,9 @@ const { open } = require('./lib.js'); const m = require('./rec.js');
  const stop = m.start('search'); await v.sleep(900);
  await m.moveTo(inp.x + 90, inp.y + 12, 700); await m.click(); await m.typeSlow('TODO', 150); await v.sleep(300); await m.key('Return'); await v.sleep(2500);
  const c = await find('charge.py'); await m.moveTo(c.x + 30, c.y + c.height / 2, 800); await m.click(); await v.sleep(1100);
- const r = await find('use an idempotency'); if (!r) throw new Error('match not found'); { await m.moveTo(r.x + 60, r.y + r.height / 2, 500); await m.click(); await v.sleep(3000); }
+ // Two matches of the same file: each click opens it at its line.
+ const match = async (t, wait) => { const r = await find(t); if (!r) throw new Error('match not found: ' + t); await m.moveTo(r.x + 60, r.y + r.height / 2, 500); await m.click(); await v.sleep(wait); };
+ await match('use an idempotency', 2000);
+ await m.moveTo(100, 46, 700); await m.click(); await v.sleep(900); await match('send a receipt', 2800);
  await stop(); await v.command('View: Toggle Primary Side Bar Visibility'); process.exit(0);
 })().catch(e => { console.error(e.message); process.exit(1); });

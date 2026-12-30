@@ -1,0 +1,10 @@
+# SOCKS5 proxies (1080 open, 1081 with a login) and HTTP proxies (3128 open, 3129 with a login)
+FROM alpine:3.22
+RUN apk add --no-cache dante-server tinyproxy && \
+    adduser -D -H proxyuser && echo "proxyuser:proxypass" | chpasswd && \
+    for p in "1080 none" "1081 username"; do set -- $p; \
+      printf 'logoutput: stderr\ninternal: 0.0.0.0 port = %s\nexternal: eth0\nexternal: eth1\nexternal.rotation: route\nsocksmethod: %s\nclientmethod: none\nuser.privileged: root\nuser.unprivileged: nobody\nclient pass { from: 0/0 to: 0/0 }\nsocks pass { from: 0/0 to: 0/0 }\n' $1 $2 > /etc/socks$1.conf; \
+    done && \
+    printf 'Port 3128\nListen 0.0.0.0\nTimeout 600\nMaxClients 100\nConnectPort 22\n' > /etc/open.conf && \
+    printf 'Port 3129\nListen 0.0.0.0\nTimeout 600\nMaxClients 100\nConnectPort 22\nBasicAuth proxyuser proxypass\n' > /etc/auth.conf
+CMD ["sh", "-c", "sockd -f /etc/socks1080.conf & sockd -f /etc/socks1081.conf & tinyproxy -d -c /etc/open.conf & tinyproxy -d -c /etc/auth.conf & wait"]

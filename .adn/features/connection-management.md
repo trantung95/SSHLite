@@ -44,7 +44,10 @@ connect(host) or connectWithCredential(host, credential)
 ```
 ${host}:${port}:${username}
 // Example: "192.168.1.100:22:root"
+via=${route}/${host}:${port}:${username}   // behind a jump host, proxy or proxy command
 ```
+
+The same internal address behind two jump hosts is two servers. Without the route in the id they would share saved passwords, accepted host keys, backups and open files. A direct connection keeps the id it had before routes existed. Only `buildHostId()`, `buildServerKey()` and `parseHostId()` in `src/utils/hostId.ts` may build or read an id.
 
 This ID is used as the Map key and throughout the codebase for identifying connections.
 
@@ -140,12 +143,31 @@ Detection commands:
 Uses `vscode.Memento` (globalState) to store known host fingerprints:
 
 ```
-1. On 'keyboard-interactive' / hostVerify callback:
-2. Check globalState for stored fingerprint
-3. If new host: prompt user to accept
-4. If fingerprint changed: warn user (possible MITM)
-5. Store accepted fingerprint in globalState
+1. Look the key up in the known hosts files (knownHostsFile.ts, read only, never written)
+2. Marked @revoked there: refuse, no question
+3. The key accepted in SSH Lite before (globalState): connect
+4. Another key accepted before: warn (possible man in the middle), also when known_hosts lists the new key
+5. Nothing accepted before and listed in known_hosts: store in globalState and connect, no question.
+   Another key of the same type listed: warn
+6. Otherwise ask, and say so when a file has another type of key, vouches for the host only through a
+   certificate authority, or could not be read
 ```
+
+A server with keys of several types shows the one the client asks for first, so another type than last time looks like a changed key:
+
+- Fingerprint stored with its key type (`sshLite.knownHostKeyTypes`, `"<fingerprint> <type>"` per server): that type is asked for first. The others stay in the list, so a server that lost the key still leads to the warning.
+- Fingerprint stored without a type, or the type belongs to another fingerprint (older versions write only `sshLite.knownHosts`): the usual order. The type is added when the key matches.
+- Nothing stored: the types listed in the known hosts files first.
+
+Which files are read:
+
+- `~/.ssh/known_hosts` and the file for all users: `/etc/ssh/ssh_known_hosts`, on Windows `%ProgramData%\ssh\ssh_known_hosts`. `known_hosts2` is not read.
+- `UserKnownHostsFile` and `GlobalKnownHostsFile` of the SSH config file replace them, for hosts of that file and saved hosts with the same id. They are ignored when an opened folder or workspace chose the SSH config file (`sshLite.sshConfigPath`): a repository must not vouch for a server.
+- On Windows any user may create the default file for all users. A key found only there is not trusted silently: SSH Lite asks once and names the file. Its `@revoked` lines and changed keys count.
+- `HostKeyAlias` of the SSH config file is looked up in place of address and port, without a port, also for a jump host with an entry there. The same hosts as in the line above have it. Fingerprints accepted in SSH Lite stay under address and port.
+- A missing file is skipped. An unreadable one is named in the question and never stops a login.
+
+`@cert-authority`: ssh2 1.17 cannot negotiate host certificates. Such a line is never taken for a key of the host, so it gives neither trust nor a "key changed" warning. The plain key of the server is checked as usual, and the question says that the authority could not be used. A server that offers nothing but a certificate is refused.
 
 **Critical**: `setGlobalState()` MUST be called in extension.ts before any connections, or host verification silently fails.
 
@@ -155,12 +177,23 @@ Uses `vscode.Memento` (globalState) to store known host fingerprints:
 |--------|---------------|
 | `listFiles(path)` | SFTP `readdir()`; in Sudo Mode a refused folder is listed with `sudo stat` |
 | `readFile(path)` | SFTP `readFile()` → Buffer |
-| `writeFile(path, content)` | SFTP `writeFile()` |
+| `writeFile(path, content)` | `sftpSave()`: writes into the file itself, so links, access rights and container mounts stay |
 | `deleteFile(path)` | SFTP `unlink()` or `rmdir()` |
 | `mkdir(path)` | SFTP `mkdir()` |
 | `stat(path)` | SFTP `stat()` → IRemoteFile |
 | `exec(command)` | SSH exec → stdout string; the input of the command is closed |
 | `shell()` | SSH shell → ClientChannel (for terminals) |
+
+### A server that stops answering
+
+When a server, a jump host or the network goes away without closing the connection, nothing arrives that could be an error. Two limits end the wait (measured with `docker pause`):
+
+| What | Ends after | Why |
+|---|---|---|
+| Upload, save | 60 seconds without any answer (`sftpUpload.ts`) | Any answer on the same SFTP session starts the 60 seconds again, so a slow line is never cut |
+| Everything else | about 4 times `sshLite.keepaliveInterval`, 2 minutes by default | ssh2 gives up at the fourth keepalive message after 3 without an answer, and closes the connection |
+
+A shorter keepalive interval also ends uploads and saves sooner. An upload writes to a temporary file first, so the old file stays whole; the temporary file is removed if the server comes back while the connection lives, and else the error names it. A save writes into the file itself, so a cut one can leave half a file: the error says so and asks to save again.
 
 ### SSH Command Logging
 
@@ -204,11 +237,56 @@ User connects
 
 After successful connect with credential, `DisconnectedConnectionInfo` stores the credential for auto-reconnect.
 
+## Tokens of the SSH config file
+
+`src/utils/sshTokens.ts`, compared with `ssh -G` and `ssh -v` of OpenSSH 9.2 and 10.6:
+
+- `HostName`: `%h` and `%%`. Filled in before the id is built, so a host without a token keeps its id.
+- `IdentityFile` and the known hosts files: `%% %C %d %h %i %j %k %L %l %n %p %r %u` and `${VARIABLE}`. Variables are not filled in when a workspace chose the file.
+- `ProxyJump` and `ProxyCommand`: `%h %p %r %n %%`; `%n` is the name as written in the config file.
+- An unknown token stays as written.
+
+What was read is kept only for the same path, chosen by the same settings (`currentSSHConfigSource()`).
+
+## Routes: jump hosts, proxies and proxy commands
+
+A host has at most one of `proxyJump`, `proxyUrl` and `proxyCommand` (`IHostRoute`); `routeFields()` picks it. `prepareRoute()` in `src/connection/route.ts` gives `SSHConnection` a stream to the server, which ssh2 takes as `sock`.
+
+| File | Content |
+|---|---|
+| `src/connection/route.ts` | Picks the way, asks for proxy passwords, asks before a proxy command runs |
+| `src/connection/jumpHosts.ts` | Finds jump hosts by name or address, detects loops, shares one login per jump host |
+| `src/connection/proxyHandshake.ts` | SOCKS5 and HTTP CONNECT |
+| `src/connection/proxyCommand.ts` | Fills in `%h %p %r %n %%`, runs the program, ends its whole process tree |
+| `src/connection/routeErrors.ts` | Errors of the way, kept apart from errors of the server |
+| `src/commands/connectionRoute.ts` | The questions of Add Host and **Set Connection Route...** |
+| `src/services/sshConfigFiles.ts` | `Include`, and the raw text of `ProxyCommand` |
+
+Rules that must stay true:
+
+- A route that cannot be used fails. It never becomes a direct connection.
+- A route error says nothing about the login of the server, so it never removes a saved password of the server (`isRouteError`). A permanent one stops the reconnect (`isPermanentRouteError`).
+- A jump host given by address only gets the password saved for that jump host, never the one of a server with the same address behind another route.
+- A proxy command is approved once per command as typed. Values are put in only if they hold no character that a shell gives a meaning to, and never in the place of a program name.
+- A jump host named without a user, in any place of the list, is logged in to as the user of the server the list belongs to (`jumpUser`). For a host of the SSH config file it is the user of this computer, as with OpenSSH.
+- Proxy passwords live in `CredentialService` under the name of the proxy. They are never in settings, logs or exports. One is deleted when the last listed server that uses the proxy is removed or gets another route.
+- `Match exec` runs its command as often as before `Include` was supported. An `Include` inside such a block is not followed.
+
+Known limits:
+
+- Renaming or removing a host breaks the routes that use its name; the error says which one. **Rename Host**, **Edit Host** and **Remove Host** name those servers first.
+- **Clear Saved Credentials** keeps the password of a proxy that other servers use too, and says so.
+- A host of `~/.ssh/config` with `ProxyJump` or `ProxyCommand` has a new id since routes exist. Passwords, pinned folders and forward rules saved before under the plain address are not carried over: the same address behind two jump hosts can be two servers, so copying them could give one server the password of another.
+- When a jump host or proxy only signals the end of its data, the connection is closed at once (`end`). A proxy command that keeps running after the server is gone is noticed by the keepalive only, as with OpenSSH.
+- Certificate authorities (`@cert-authority`) are not used to check a host key; the question about the plain key comes instead.
+- Editor tabs of two servers with the same name show the same label.
+
 ## User Actions
 
 | Action | Primitives | Notes |
 |---|---|---|
 | Connect to host | connect | |
+| Set the connection route | disconnect | Disconnects first, with a question; moves passwords, pinned folders and port forwards to the new id |
 | Disconnect | disconnect | |
 | Save credential | saveCredential | |
 | Delete credential | deleteCredential | |

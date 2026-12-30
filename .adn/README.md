@@ -32,6 +32,7 @@ The `.adn/` folder allows any AI assistant (or new developer) to fully understan
     file-operations.md                   # FileService, upload state machine, backups
     search-system.md                     # SearchPanel webview, cross-server search
     terminal-port-forwarding.md          # TerminalService, PortForwardService
+    server-groups.md                     # Groups in the Hosts panel, group commands, import from PuTTY / WinSCP / FileZilla
     tree-providers.md                    # HostTreeProvider, FileTreeProvider, decorations
     server-monitor.md                    # Monitor of one server and of all servers: measuring, verdict, page
     windows-servers.md                   # Servers that run Windows: paths, PowerShell, files, tools, search
@@ -46,7 +47,7 @@ The `.adn/` folder allows any AI assistant (or new developer) to fully understan
     search-flow.md                       # Search webview -> grep/find -> results
   configuration/
     settings-reference.md                # All sshLite.* settings with defaults
-    commands-reference.md                # All 118 commands, context values, when clauses
+    commands-reference.md                # All 130 commands, context values, when clauses
   testing/
     testing-strategy.md                  # Unit/Docker/MultiOS, mock architecture
     chaos-testing.md                     # Chaos bug discovery module + AI review checklist
@@ -61,7 +62,7 @@ The `.adn/` folder allows any AI assistant (or new developer) to fully understan
 ## Conventions
 
 - All file paths use forward slashes in documentation (even on Windows)
-- Connection ID format: `${host}:${port}:${username}` (e.g., `192.168.1.100:22:root`)
+- Connection ID format: `${host}:${port}:${username}` (e.g., `192.168.1.100:22:root`), with `via=<route>/` in front behind a jump host or proxy; build and parse it only with `src/utils/hostId.ts`
 - All services are singletons accessed via `getInstance()`
 - LITE principle: minimize server resources and UI complexity (see `AGENTS.md`)
 - UI / visual work: invoke the vendored `frontend-design` skill (webview UI) and `canvas-design` skill (static art, NPC mascot, fonts) under `.agents/skills/`. See `AGENTS.md` -> "Webview / UI & Visual Design Skills"

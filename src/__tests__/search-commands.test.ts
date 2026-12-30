@@ -179,6 +179,17 @@ describe.each(['showSearch', 'searchInScope'])('a click on a result (%s)', (comm
   });
 });
 
+it.each(['uploadFile', 'uploadFolder'])('%s: a search that connected the server leaves it connected while the user chooses files', async (command) => {
+  const kept = jest.spyOn(search, 'keepConnection');
+  let keptBefore: unknown[] = [];
+  window.showOpenDialog.mockImplementation(async () => {
+    keptBefore = kept.mock.calls.flat();
+    return undefined;
+  });
+  await run(command, new ConnectionTreeItem(conn, '/'));
+  expect(keptBefore).toEqual([conn.id]);
+});
+
 it.each(['monitor', 'quickStatus', 'diagnoseSlowness'])('%s: a search that connected the server leaves it connected', async (command) => {
   const kept = jest.spyOn(search, 'keepConnection');
   conn.exec = jest.fn();

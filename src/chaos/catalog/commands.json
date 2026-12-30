@@ -8,6 +8,30 @@
     "title": "Import Connections..."
   },
   {
+    "id": "sshLite.importFromProgram",
+    "title": "Import from PuTTY, WinSCP or FileZilla..."
+  },
+  {
+    "id": "sshLite.moveToGroup",
+    "title": "Move to Group..."
+  },
+  {
+    "id": "sshLite.renameGroup",
+    "title": "Rename Group..."
+  },
+  {
+    "id": "sshLite.removeGroup",
+    "title": "Remove Group"
+  },
+  {
+    "id": "sshLite.runCommandOnGroup",
+    "title": "Run Command on Group..."
+  },
+  {
+    "id": "sshLite.searchInGroup",
+    "title": "Search in Group..."
+  },
+  {
     "id": "sshLite.connectGoogleDrive",
     "title": "Connect Google Drive (coming soon)"
   },
@@ -60,6 +84,10 @@
     "title": "Set Tab Label"
   },
   {
+    "id": "sshLite.setConnectionRoute",
+    "title": "Set Connection Route..."
+  },
+  {
     "id": "sshLite.refreshHosts",
     "title": "Refresh Hosts"
   },
@@ -97,7 +125,11 @@
   },
   {
     "id": "sshLite.uploadFile",
-    "title": "Upload File"
+    "title": "Upload Files..."
+  },
+  {
+    "id": "sshLite.uploadFolder",
+    "title": "Upload Folders..."
   },
   {
     "id": "sshLite.deleteRemote",
@@ -134,6 +166,22 @@
   {
     "id": "sshLite.showProperties",
     "title": "Properties"
+  },
+  {
+    "id": "sshLite.changePermissions",
+    "title": "Change Permissions..."
+  },
+  {
+    "id": "sshLite.followLog",
+    "title": "Follow Log"
+  },
+  {
+    "id": "sshLite.compress",
+    "title": "Compress..."
+  },
+  {
+    "id": "sshLite.extractHere",
+    "title": "Extract Here"
   },
   {
     "id": "sshLite.refreshFiles",

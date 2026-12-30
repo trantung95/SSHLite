@@ -293,6 +293,20 @@ describe('server backups', () => {
     expect((await testuser.readFile(backupA!)).toString()).toBe('A\n');
   }, 30000);
 
+  it('files of one name in many folders, saved at the same moment, all get a backup of their own', async () => {
+    const folder = `${home(testuser)}/hostsfiles-same`;
+    const files = Array.from({ length: 8 }, (_, i) => `${folder}/${i}/index.js`);
+    await testuser.exec(`for i in 0 1 2 3 4 5 6 7; do mkdir -p ${folder}/$i; echo "text $i" > ${folder}/$i/index.js; done`);
+    try {
+      const backups = await Promise.all(files.map((file) => service.createServerBackup(testuser, file)));
+      const texts = await Promise.all(backups.map(async (backup) => (await testuser.readFile(backup!)).toString()));
+      expect(texts).toEqual(files.map((_, i) => `text ${i}\n`));
+    } finally {
+      await testuser.exec(`rm -rf ${folder}`);
+      await service.clearServerBackups(testuser);
+    }
+  }, 30000);
+
   it('S8: with two connected accounts the commands of the server row ask which one', async () => {
     const b = `${home(admin)}/hostsfiles-row.txt`;
     await admin.exec(`echo B > ${b}`);

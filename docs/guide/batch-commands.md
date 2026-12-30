@@ -15,6 +15,7 @@ Run it once and read all results in one place.
 
 ## See also
 
+- [Group servers and use a whole group](server-groups.md)
 - [Command snippets](snippets.md)
 - [Run a local script on a server](local-scripts.md)
 

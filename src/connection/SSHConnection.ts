@@ -1,6 +1,7 @@
 import { AuthenticationType, AuthHandlerMiddleware, Client, ClientChannel, createAgent, SFTPWrapper, utils as ssh2Utils } from 'ssh2';
 import * as fs from 'fs';
 import * as net from 'net';
+import type { Duplex } from 'stream';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
@@ -15,16 +16,24 @@ import {
   ConnectionError,
   SFTPError,
   SSHError,
+  PortForwardDirection,
 } from '../types';
+import { PortForwards } from './portForwards';
+import { isPortInUse } from './windowsChannel';
 import { expandPath } from '../utils/helpers';
 import { ByteReader, readLastLines, readLineRange } from '../utils/remoteLines';
 import { deleteOnWindows, moveOnWindows } from '../services/windowsFiles';
 import { windowsPathProblem } from '../utils/windowsServer';
 import { findSearchMatch, type SearchMatchOptions, withinTime } from '../utils/searchMatch';
-import { buildHostId } from '../utils/hostId';
-import { isPrivateKeyEncrypted, opensPrivateKey } from './keyEncryption';
+import { buildHostId, buildServerKey, describeRoute } from '../utils/hostId';
+import { isPrivateKeyEncrypted, keyForSsh2, opensPrivateKey, parsePrivateKey } from './keyEncryption';
+import { checkKnownHosts, keyType, knownHostsPath, preferKeyTypes, preferListedKeys } from './knownHostsFile';
+import { prepareRoute, type Route, type RouteOptions } from './route';
+import { isRouteError } from './routeErrors';
+import { sftpSave, sftpUpload, sudoUpload, type UploadOptions, type UploadSource } from './sftpUpload';
 import { CredentialService, SavedCredential } from '../services/CredentialService';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { modeText, octalText } from '../utils/fileMode';
 import { askInTurn, askLoginInput } from '../utils/loginQuestions';
 import {
   RemoteSearchTools,
@@ -61,7 +70,7 @@ const SILENCE_CHECK_MS = 5000;
 const SILENT_CHECKS = 6;
 /** What ssh2 has no public way for */
 interface SshClientParts {
-  _sock?: { bytesRead?: number; writable?: boolean };
+  _sock?: Partial<NodeJS.EventEmitter> & { bytesRead?: number; writable?: boolean };
   _callbacks?: Array<() => void>;
   _protocol?: { ping?: () => void };
 }
@@ -90,6 +99,11 @@ function logSFTPOperation(host: string, operation: string, path: string, detail?
 
 // Known hosts storage key
 const KNOWN_HOSTS_KEY = 'sshLite.knownHosts';
+/**
+ * "<fingerprint> <key type>" for each of the known hosts. A map of its own because older versions
+ * read the other one; with the fingerprint, because they change that one without this one.
+ */
+const KNOWN_HOST_TYPES_KEY = 'sshLite.knownHostKeyTypes';
 
 // Global state for known hosts (set by extension on activation)
 let globalState: vscode.Memento | null = null;
@@ -110,14 +124,24 @@ function getKnownHosts(): Record<string, string> {
   return globalState.get<Record<string, string>>(KNOWN_HOSTS_KEY, {});
 }
 
-/**
- * Save known host to storage
- */
-async function saveKnownHost(hostKey: string, fingerprint: string): Promise<void> {
+/** Type of the key whose fingerprint is stored for a server. Undefined when an older version stored it. */
+function storedKeyType(server: string): string | undefined {
+  const entry: unknown = globalState?.get<Record<string, unknown>>(KNOWN_HOST_TYPES_KEY, {})[server];
+  const [fingerprint, type] = typeof entry === 'string' ? entry.split(' ') : [];
+  return type && fingerprint === getKnownHosts()[server] ? type : undefined;
+}
+
+/** Store the key of a server: its fingerprint, and its type to ask for next time. */
+async function saveKnownHost(server: string, key: Buffer): Promise<void> {
   if (!globalState) return;
+  const fingerprint = getHostKeyFingerprint(key);
+  const types = globalState.get<Record<string, unknown>>(KNOWN_HOST_TYPES_KEY, {});
+  await globalState.update(KNOWN_HOST_TYPES_KEY, { ...types, [server]: `${fingerprint} ${keyType(key)}` });
   const knownHosts = getKnownHosts();
-  knownHosts[hostKey] = fingerprint;
-  await globalState.update(KNOWN_HOSTS_KEY, knownHosts);
+  if (knownHosts[server] !== fingerprint) {
+    knownHosts[server] = fingerprint;
+    await globalState.update(KNOWN_HOSTS_KEY, knownHosts);
+  }
 }
 
 /**
@@ -132,19 +156,37 @@ function getHostKeyFingerprint(key: Buffer): string {
  * Returns true if connection should proceed, false otherwise
  */
 async function verifyHostKey(
-  host: string,
-  port: number,
+  server: IHostConfig,
   hostKey: Buffer
 ): Promise<boolean> {
-  const hostIdentifier = `${host}:${port}`;
+  const hostIdentifier = buildServerKey(server);
+  const host = [server.host, describeRoute(server)].filter(Boolean).join(' ');
   const fingerprint = getHostKeyFingerprint(hostKey);
   const knownHosts = getKnownHosts();
-  const storedFingerprint = knownHosts[hostIdentifier];
 
-  if (storedFingerprint === fingerprint) {
+  const listed = checkKnownHosts(server.host, server.port, hostKey, server.knownHostsFiles);
+  diagLog('ssh-connect', 'known-hosts', { server: hostIdentifier, result: listed.kind, stored: !!knownHosts[hostIdentifier] });
+  if (listed.kind === 'revoked') {
+    throw new ConnectionError(
+      `The host key of ${host} is marked as revoked in ${listed.file} (line ${listed.line}). SSH Lite does not connect to it.`);
+  }
+
+  if (knownHosts[hostIdentifier] === fingerprint) {
     // Known host, fingerprint matches
+    if (!storedKeyType(hostIdentifier)) {
+      // The server is the right one, also when its key type cannot be written down
+      await saveKnownHost(hostIdentifier, hostKey).catch((error: Error) =>
+        infoLog('ssh-connect', 'key-type-not-stored', { server: hostIdentifier, message: error.message }));
+    }
     return true;
   }
+  // Another stored key still leads to the warning: known_hosts does not know which jump host leads to an address
+  if (listed.kind === 'match' && !knownHosts[hostIdentifier]) {
+    await saveKnownHost(hostIdentifier, hostKey);
+    return true;
+  }
+  const storedFingerprint = knownHosts[hostIdentifier]
+    ?? (listed.kind === 'changed' ? getHostKeyFingerprint(listed.listed) : undefined);
 
   if (storedFingerprint) {
     // WARNING: Host key has changed!
@@ -159,16 +201,37 @@ async function verifyHostKey(
     );
 
     if (choice === 'Accept New Key') {
-      await saveKnownHost(hostIdentifier, fingerprint);
+      await saveKnownHost(hostIdentifier, hostKey);
       return true;
     }
     return false;
+  }
+
+  const notes: string[] = [];
+  if (listed.kind === 'unknown') {
+    const fileName = (file: string): string => file === knownHostsPath() ? 'Your known_hosts file' : `The file ${file}`;
+    for (const file of new Set(listed.others.map((o) => o.file))) {
+      const others = listed.others.filter((o) => o.file === file).map((o) => `${o.type} SHA256:${getHostKeyFingerprint(o.key)}`);
+      notes.push(`${fileName(file)} knows this server by another key (${others.join(', ')}).`);
+    }
+    if (listed.vouched) {
+      notes.push(`${fileName(listed.vouched)} lists this key for this server. `
+        + 'Another user of this computer may be able to change that file, so SSH Lite asks once.');
+    }
+    if (listed.authority) {
+      notes.push(`${fileName(listed.authority)} trusts this server through a certificate authority. `
+        + 'SSH Lite cannot check host certificates, so compare the fingerprint yourself.');
+    }
+    for (const { file, message } of listed.unreadable) {
+      notes.push(`${fileName(file)} could not be read, so this server was not looked up in it (${message}).`);
+    }
   }
 
   // New host - ask user to verify
   const choice = await vscode.window.showInformationMessage(
     `The authenticity of host '${host}' can't be established.\n\n` +
     `Fingerprint: SHA256:${fingerprint}\n\n` +
+    notes.map((note) => `${note}\n\n`).join('') +
     `Are you sure you want to continue connecting?`,
     { modal: true },
     'Yes, Connect',
@@ -176,7 +239,7 @@ async function verifyHostKey(
   );
 
   if (choice === 'Yes, Connect') {
-    await saveKnownHost(hostIdentifier, fingerprint);
+    await saveKnownHost(hostIdentifier, hostKey);
     return true;
   }
   return false;
@@ -207,7 +270,7 @@ function findAgent(): string | undefined {
   return undefined;
 }
 
-/** A key at one of the default locations. */
+/** A key at one of the default locations, or one of several keys of a host. */
 interface DefaultKey {
   path: string;
   data: Buffer;
@@ -215,24 +278,26 @@ interface DefaultKey {
   passphrase?: string;
 }
 
-/** The default keys ssh2 can use. A damaged key or an unknown format must not stop the other login methods. */
-function readDefaultKeys(): DefaultKey[] {
+/** The keys ssh2 can use. A damaged key or an unknown format must not stop the other login methods. */
+function readKeys(paths: readonly string[]): DefaultKey[] {
   const keys: DefaultKey[] = [];
-  for (const path of DEFAULT_KEY_PATHS) {
+  for (const path of paths) {
     const file = expandPath(path);
     if (!fs.existsSync(file)) { continue; }
     try {
       const data = fs.readFileSync(file);
       const encrypted = isPrivateKeyEncrypted(data);
-      const parsed = encrypted ? undefined : ssh2Utils.parseKey(data);
+      const parsed = encrypted ? undefined : parsePrivateKey(data);
       if (parsed instanceof Error) { throw parsed; }
       keys.push({ path, data, encrypted });
     } catch (err) {
-      infoLog('ssh-connect', 'default-key-skipped', { path, errorMessage: (err as Error).message });
+      infoLog('ssh-connect', 'key-skipped', { path, errorMessage: (err as Error).message });
     }
   }
   return keys;
 }
+
+const readDefaultKeys = (): DefaultKey[] => readKeys(DEFAULT_KEY_PATHS);
 
 /** True when the SSH agent holds the key with this public key file. */
 function agentHolds(agent: string, publicKeyFile: string): Promise<boolean> {
@@ -321,6 +386,10 @@ export interface SearchResultRow {
   permissions?: string;
 }
 
+/** File types in a Unix mode: pipe, character device, block device, socket. */
+const SPECIAL_FILES = new Set([0o010000, 0o020000, 0o060000, 0o140000]);
+const neverRead = (remotePath: string): string => `${remotePath} is a device, pipe or socket. Reading one may never end.`;
+
 const FILES_READ_LINES = new RegExp(`${FILES_READ} (\\d+)\\n`, 'g');
 
 /** By path, then by line. */
@@ -375,6 +444,7 @@ function cutLongText(row: SearchResultRow, query: string, options: SearchMatchOp
 /** How searchFiles() searches, and who hears of it meanwhile */
 export interface SearchFilesOptions {
   searchContent?: boolean; // Search file contents (grep) vs filenames (find)
+  wholeName?: boolean; // Filenames only: the pattern is the whole name (with * and ?), not a part of it
   caseSensitive?: boolean;
   regex?: boolean; // Use regex matching (default: false = literal string matching)
   wholeWord?: boolean; // As in VS Code: a letter or digit at an end of the pattern must be at the edge of a word
@@ -462,10 +532,12 @@ export class SSHConnection implements ISSHConnection {
   public state: ConnectionState = ConnectionState.Disconnected;
   private _client: Client | null = null;
   private _sftp: SFTPWrapper | null = null;
-  private _portForwards: Map<number, net.Server> = new Map();
-  /** Established tunnel sockets per forward (local port), destroyed on stop/disconnect. */
-  private _forwardSockets: Map<number, Set<net.Socket>> = new Map();
+  /** Port forwards of the current login; made with the first one. */
+  private _forwards: PortForwards | null = null;
   private _credential: SavedCredential | undefined;
+  private readonly _isJumpHost: boolean;
+  /** Jump host or proxy in use, null for a direct connection. */
+  private _route: Route | null = null;
   private _capabilities: ServerCapabilities | null = null;
   private _isWindowsServer = false;
   /** Each search there is a PowerShell of its own and holds a channel; a server allows 10 by default. */
@@ -492,9 +564,13 @@ export class SSHConnection implements ISSHConnection {
   private readonly _onFileChange = new vscode.EventEmitter<{ remotePath: string; event: 'modify' | 'delete' | 'create' }>();
   public readonly onFileChange = this._onFileChange.event;
 
-  constructor(public readonly host: IHostConfig, credential?: SavedCredential) {
+  /**
+   * @param options.isJumpHost it only passes on connections, no command runs on it
+   */
+  constructor(public readonly host: IHostConfig, credential?: SavedCredential, options: { isJumpHost?: boolean } = {}) {
     this.id = buildHostId(host);
     this._credential = credential;
+    this._isJumpHost = options.isJumpHost === true;
   }
 
   /** Server OS / watch-method capabilities (SSH-specific, detected after connect). */
@@ -638,6 +714,7 @@ export class SSHConnection implements ISSHConnection {
     });
 
     let authConfig: Record<string, unknown> = {};
+    let sock: Duplex | undefined;
     const moreKeys: DefaultKey[] = untriedKeys ?? [];
     const progress: LoginProgress = { passwordSent: false, passwordAsked: false, userAnswered: false, keyAccepted: false };
     // Closes the open question once the login has ended, so that its answer is not awaited in vain
@@ -670,8 +747,15 @@ export class SSHConnection implements ISSHConnection {
     };
 
     try {
+      // First the way to the server, so that its questions come in the order of the connections
+      this._route ??= await this.prepareRoute(client, { token: questions.token, background: this.keepSavedPassword, timeoutMs: timeout });
       authConfig = untriedKeys ? { tryKeyboard: true } : await this.buildAuthConfig(moreKeys);
       if (this._client !== client) {
+        throw new ConnectionError('Disconnected while connecting');
+      }
+      sock = await this._route?.open();
+      if (this._client !== client) {
+        sock?.destroy();
         throw new ConnectionError('Disconnected while connecting');
       }
       const advertisedAuth = Object.keys(authConfig).filter(k => k !== 'passphrase');
@@ -741,7 +825,9 @@ export class SSHConnection implements ISSHConnection {
           if (e.level === 'agent') {
             return; // the SSH agent did not answer: ssh2 goes on with the next login method
           }
-          if (e.level === 'client-authentication' || isTooManyFailures(e)) {
+          if (isRouteError(e)) {
+            reject(e);
+          } else if (e.level === 'client-authentication' || isTooManyFailures(e)) {
             reject(new AuthenticationError(`Authentication failed: ${err.message}.`, err));
           } else {
             reject(new ConnectionError(`Connection error: ${err.message}`, err));
@@ -761,10 +847,12 @@ export class SSHConnection implements ISSHConnection {
           }
         });
 
-        // ssh2 'end' fires when remote sends SSH_MSG_DISCONNECT
+        // The server has closed its side. A stream of a jump host or a proxy command stays half open then,
+        // and 'close' would never come.
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (client as any).on('end', () => {
           diagLog('ssh-connect', 'end', { connectionId: this.id });
+          this.closeClient(client);
         });
 
         client.on('change password', () => {
@@ -809,13 +897,25 @@ export class SSHConnection implements ISSHConnection {
           }, reject);
         });
 
+        // Another type than the stored key has would look like a changed key. Without a stored type it was
+        // the usual order that led to that key
+        const server = buildServerKey(this.host);
+        const algorithms = getKnownHosts()[server]
+          ? preferKeyTypes([storedKeyType(server) ?? ''])
+          : preferListedKeys(this.host.host, this.host.port, this.host.knownHostsFiles);
+        const key = authConfig.privateKey
+          ? keyForSsh2(authConfig.privateKey as Buffer, authConfig.passphrase as string | undefined)
+          : undefined;
         client.connect({
+          ...(algorithms ? { algorithms } : {}),
+          ...(sock ? { sock } : {}),
           host: this.host.host,
           port: this.host.port,
           username: this.host.username,
           keepaliveInterval,
           readyTimeout: 0, // our own timer above: ssh2's would also run while the user is asked something
           ...authConfig,
+          ...(key ? { privateKey: key.key, passphrase: key.passphrase } : {}),
           authHandler: this.loginOrder(authConfig, moreKeys, progress, {
             ask: (prompt) => whileAsking(() => this.askLoginQuestion(prompt, true)),
             isCurrent: () => this._client === client,
@@ -827,7 +927,7 @@ export class SSHConnection implements ISSHConnection {
               connectionId: this.id,
               keyBytes: key.length,
             });
-            whileAsking(() => verifyHostKey(this.host.host, this.host.port, key))
+            whileAsking(() => verifyHostKey(this.host, key))
               .then((accepted) => {
                 infoLog('ssh-connect', 'host-key-decision', {
                   connectionId: this.id,
@@ -845,8 +945,8 @@ export class SSHConnection implements ISSHConnection {
                   connectionId: this.id,
                   errorMessage: (err as Error).message,
                 });
+                reject(err instanceof ConnectionError ? err : new ConnectionError('Host key verification failed'));
                 verify(false);
-                reject(new ConnectionError('Host key verification failed'));
               });
           },
         });
@@ -859,10 +959,12 @@ export class SSHConnection implements ISSHConnection {
       infoLog('ssh-connect', 'server-kind', { connectionId: this.id, windows: this._isWindowsServer });
       this.setState(ConnectionState.Connected);
 
-      // Detect server capabilities in background (don't block connection)
-      this.detectCapabilities().catch(() => {
-        // Silently ignore capability detection errors - will fall back to poll
-      });
+      if (!this._isJumpHost) {
+        // Detect server capabilities in background (don't block connection)
+        this.detectCapabilities().catch(() => {
+          // Silently ignore capability detection errors - will fall back to poll
+        });
+      }
 
       if (progress.typedPassword && !this._credential && !progress.keyAccepted) {
         // Same as the password asked for before a login: saved for next time, but only now it is known to work
@@ -889,15 +991,42 @@ export class SSHConnection implements ISSHConnection {
         await this.attemptLogin(moreKeys);
         return;
       }
+      const routeProblem = isRouteError(error) || error instanceof AuthenticationError ? undefined : this._route?.problem?.();
       this._client = null;
       this.setState(ConnectionState.Error);
       this.closeClient(client);
-      throw await this.forgetRejectedSecret(error as Error, authConfig, progress);
+      sock?.destroy(); // a key ssh2 cannot read stops it before it takes the stream
+      this.releaseRoute();
+      throw routeProblem ?? await this.forgetRejectedSecret(error as Error, authConfig, progress);
     } finally {
       questions.cancel();
       questions.dispose();
       this._cancelConnect = null;
     }
+  }
+
+  /** Never undefined for a server with a route: it must not be connected to directly then. */
+  private async prepareRoute(client: Client, options: Omit<RouteOptions, 'newJumpHost'>): Promise<Route | null> {
+    const route = await prepareRoute(this.host, {
+      ...options,
+      newJumpHost: (host, credential) => new SSHConnection(host, credential, { isJumpHost: true }),
+    });
+    if (this._client !== client) {
+      route?.release();
+      throw this.cancelledError();
+    }
+    return route ?? null;
+  }
+
+  private releaseRoute(): void {
+    const route = this._route;
+    this._route = null;
+    route?.release();
+  }
+
+  /** The account a question is about, with the way to it unless it is direct. */
+  private get accountText(): string {
+    return [`${this.host.username}@${this.host.host}`, describeRoute(this.host), this._isJumpHost ? '(jump host)' : ''].filter(Boolean).join(' ');
   }
 
   private cancelledError(): SSHError {
@@ -907,7 +1036,7 @@ export class SSHConnection implements ISSHConnection {
   /** Ask the user something the login needs. The title says which account it is for. */
   private askLoginQuestion(prompt: string, hidden: boolean): Thenable<string | undefined> {
     return askLoginInput({
-      title: `Log in to ${this.host.username}@${this.host.host}`,
+      title: `Log in to ${this.accountText}`,
       prompt,
       password: hidden,
       ignoreFocusOut: true,
@@ -947,14 +1076,14 @@ export class SSHConnection implements ISSHConnection {
         }
         if (!key.encrypted || key.passphrase !== undefined) {
           current = 'publickey';
-          next({ type: 'publickey', username, key: key.data, passphrase: key.passphrase });
+          next({ type: 'publickey', username, ...keyForSsh2(key.data, key.passphrase) });
           return;
         }
       }
       if (!this._credential && authConfig.password === undefined && !progress.passwordAsked && methodsLeft.includes('password')) {
         progress.passwordAsked = true;
         diagLog('ssh-connect', 'ask-password', { connectionId: this.id });
-        const password = await hooks.ask(`Password for ${username}@${this.host.host}`);
+        const password = await hooks.ask(`Password for ${this.accountText}`);
         if (!hooks.isCurrent()) { return; }
         if (!password) {
           hooks.cancel();
@@ -1002,6 +1131,22 @@ export class SSHConnection implements ISSHConnection {
       await creds.forgetRejectedPassword(this.id, old);
     }
     return { value: old, savedAsPassword: true };
+  }
+
+  /**
+   * Keys in the order to try them: those that open without a question first.
+   * `ready` says whether the first one does.
+   */
+  private async readyKeysFirst(keys: DefaultKey[]): Promise<{ keys: DefaultKey[]; ready: boolean; savedAsPassword?: string }> {
+    let savedAsPassword: string | undefined;
+    for (const key of keys.filter((k) => k.encrypted)) {
+      const saved = await this.savedPassphrase(key.data);
+      key.passphrase = saved?.value;
+      if (saved?.savedAsPassword) { savedAsPassword = saved.value; }
+    }
+    const isReady = (k: DefaultKey): boolean => !k.encrypted || k.passphrase !== undefined;
+    const ready = keys.filter(isReady);
+    return { keys: [...ready, ...keys.filter((k) => !isReady(k))], ready: ready.length > 0, savedAsPassword };
   }
 
   /**
@@ -1142,7 +1287,7 @@ export class SSHConnection implements ISSHConnection {
           const token = this._questions?.token;
           const entered = await askInTurn(async () => {
             const value = await vscode.window.showInputBox({
-              prompt: `Enter password for ${label} (${this.host.username}@${this.host.host})`,
+              prompt: `Enter password for ${label} (${this.accountText})`,
               password: true,
               ignoreFocusOut: true,
             }, token);
@@ -1153,7 +1298,7 @@ export class SSHConnection implements ISSHConnection {
           }, token);
           password = entered?.value;
           if (!password) {
-            throw new AuthenticationError('Password is required');
+            throw this._isJumpHost ? this.cancelledError() : new AuthenticationError('Password is required');
           }
           if (entered?.save) {
             await creds.updateCredentialPassword(this.id, this._credential.id, password);
@@ -1166,6 +1311,10 @@ export class SSHConnection implements ISSHConnection {
       } else if (this._credential.type === 'privateKey' && this._credential.privateKeyPath) {
         // Use private key from credential
         const keyPath = expandPath(this._credential.privateKeyPath);
+        const otherKeys = this.host.privateKeyPaths?.map(expandPath) ?? [];
+        if (otherKeys.includes(keyPath)) {
+          moreKeys.push(...(await this.readyKeysFirst(readKeys(otherKeys.filter((k) => k !== keyPath)))).keys);
+        }
         if (fs.existsSync(keyPath)) {
           authMethods.privateKey = fs.readFileSync(keyPath);
           // Get passphrase if stored
@@ -1173,7 +1322,7 @@ export class SSHConnection implements ISSHConnection {
           if (passphrase) {
             authMethods.passphrase = passphrase;
           }
-        } else {
+        } else if (moreKeys.length === 0) {
           throw new AuthenticationError(`Private key not found: ${keyPath}`);
         }
       }
@@ -1189,7 +1338,12 @@ export class SSHConnection implements ISSHConnection {
     let notAPassword: string | undefined; // a passphrase found in the place of the password
 
     // Check configured private key
-    if (this.host.privateKeyPath) {
+    if (this.host.privateKeyPaths && this.host.privateKeyPaths.length > 1) {
+      const { keys, ready, savedAsPassword } = await this.readyKeysFirst(readKeys(this.host.privateKeyPaths));
+      key = ready ? keys.shift() : undefined;
+      moreKeys.push(...keys);
+      notAPassword = savedAsPassword;
+    } else if (this.host.privateKeyPath) {
       const keyPath = expandPath(this.host.privateKeyPath);
       if (fs.existsSync(keyPath)) {
         key = { data: fs.readFileSync(keyPath) };
@@ -1202,17 +1356,11 @@ export class SSHConnection implements ISSHConnection {
     }
 
     // Without one, the keys at the default locations: those that open without a question first
-    if (!key) {
-      const defaults = readDefaultKeys();
-      for (const k of defaults.filter((d) => d.encrypted)) {
-        const saved = await this.savedPassphrase(k.data);
-        k.passphrase = saved?.value;
-        if (saved?.savedAsPassword) { notAPassword = saved.value; }
-      }
-      const isReady = (k: DefaultKey): boolean => !k.encrypted || k.passphrase !== undefined;
-      const ready = defaults.filter(isReady);
-      key = ready.shift();
-      moreKeys.push(...ready, ...defaults.filter((k) => !isReady(k)));
+    if (!key && moreKeys.length === 0) {
+      const { keys, ready, savedAsPassword } = await this.readyKeysFirst(readDefaultKeys());
+      key = ready ? keys.shift() : undefined;
+      moreKeys.push(...keys);
+      notAPassword ??= savedAsPassword;
     }
 
     const haveKey = !!key || moreKeys.length > 0;
@@ -1237,14 +1385,14 @@ export class SSHConnection implements ISSHConnection {
     const haveAgent = !!authMethods.agent;
     const password = haveKey || haveAgent
       ? await creds.get(this.id, 'password')
-      : await creds.getOrPrompt(this.id, 'password', `Password for ${this.host.username}@${this.host.host}`, this._questions?.token);
+      : await creds.getOrPrompt(this.id, 'password', `Password for ${this.accountText}`, this._questions?.token);
     if (password && password !== notAPassword) {
       authMethods.password = password;
     }
 
     // If no auth methods available, throw error
     if (Object.keys(authMethods).length === 0 && !haveKey) {
-      throw new AuthenticationError('No authentication method available');
+      throw this._isJumpHost ? this.cancelledError() : new AuthenticationError('No authentication method available');
     }
 
     // Enable trying all auth methods
@@ -1261,7 +1409,7 @@ export class SSHConnection implements ISSHConnection {
       connectionId: this.id,
       hadSftp: !!this._sftp,
       activeWatcherCount: this._activeWatchers.size,
-      portForwardCount: this._portForwards.size,
+      portForwardCount: this._forwards?.size ?? 0,
       hadCapabilities: !!this._capabilities,
       previousState: this.state,
     });
@@ -1291,12 +1439,9 @@ export class SSHConnection implements ISSHConnection {
     // Clear sudo state on disconnect
     this.disableSudoMode();
 
-    // Close all port forwards with error handling
-    for (const [localPort, server] of this._portForwards) {
-      this.closeForward(localPort, server);
-    }
-    this._portForwards.clear();
-    this._forwardSockets.clear();
+    this._forwards?.close();
+    this._forwards = null;
+    this.releaseRoute();
     this.setState(ConnectionState.Disconnected);
   }
 
@@ -1315,7 +1460,7 @@ export class SSHConnection implements ISSHConnection {
     infoLog('ssh-connect', 'disconnect/begin', {
       connectionId: this.id,
       hasSftp: !!this._sftp,
-      portForwardCount: this._portForwards.size,
+      portForwardCount: this._forwards?.size ?? 0,
       activeWatcherCount: this._activeWatchers.size,
       hasClient: !!this._client,
       currentState: this.state,
@@ -1342,10 +1487,13 @@ export class SSHConnection implements ISSHConnection {
     this._client = null;
     this._questions?.cancel();
     this._cancelConnect?.();
+    const route = this._route;
+    this._route = null;
     this.handleDisconnect();
     if (client) {
       this.closeClient(client);
     }
+    route?.release(); // after the goodbye, which goes this way too
   }
 
   /** Serialization promise for SFTP session creation — prevents duplicate sessions from concurrent calls */
@@ -1588,8 +1736,10 @@ export class SSHConnection implements ISSHConnection {
    * Execute a command and report the exit code instead of throwing on it.
    * Unlike exec(), a non-zero exit is returned (never swallowed, never thrown) and stderr is
    * always returned, even when the exit code is 0. Use when the caller must show the outcome.
+   * With `stop`, the input of the command stays open until that is aborted (see serverJob.ts).
+   * `input` is written to it first.
    */
-  async execWithExitCode(command: string): Promise<{ stdout: string; stderr: string; code: number }> {
+  async execWithExitCode(command: string, stop?: AbortSignal, input?: string): Promise<{ stdout: string; stderr: string; code: number }> {
     if (!this._client || this.state !== ConnectionState.Connected) {
       throw new ConnectionError('Not connected');
     }
@@ -1620,8 +1770,20 @@ export class SSHConnection implements ISSHConnection {
         });
       });
 
-      stream.end(); // see exec()
+      if (input) { stream.write(input); }
+      this.endInput(stream, stop); // see exec()
     });
+  }
+
+  /** End the input of a command: now, or when `stop` is aborted. */
+  private endInput(stream: ClientChannel, stop?: AbortSignal): void {
+    if (!stop || stop.aborted) {
+      stream.end();
+      return;
+    }
+    const end = (): void => { stream.end(); };
+    stop.addEventListener('abort', end, { once: true });
+    stream.once('close', () => stop.removeEventListener('abort', end));
   }
 
   /**
@@ -1838,25 +2000,7 @@ export class SSHConnection implements ISSHConnection {
    * Convert Unix mode to permission string (e.g., "rwxr-xr-x")
    */
   private formatPermissions(mode: number): string {
-    const perms = mode & 0o777; // Get only permission bits
-    let result = '';
-
-    // Owner permissions
-    result += (perms & 0o400) ? 'r' : '-';
-    result += (perms & 0o200) ? 'w' : '-';
-    result += (perms & 0o100) ? 'x' : '-';
-
-    // Group permissions
-    result += (perms & 0o040) ? 'r' : '-';
-    result += (perms & 0o020) ? 'w' : '-';
-    result += (perms & 0o010) ? 'x' : '-';
-
-    // Other permissions
-    result += (perms & 0o004) ? 'r' : '-';
-    result += (perms & 0o002) ? 'w' : '-';
-    result += (perms & 0o001) ? 'x' : '-';
-
-    return result;
+    return modeText(mode);
   }
 
   /**
@@ -1879,13 +2023,16 @@ export class SSHConnection implements ISSHConnection {
           itemPath = `${basePath}/${item.filename}`;
         }
 
+        const isSpecial = SPECIAL_FILES.has(item.attrs.mode & 0o170000);
         // Parse owner and group from longname
         const { owner, group } = this.parseOwnerGroup(item.longname);
 
         return {
           name: item.filename,
           path: itemPath,
-          isDirectory: (item.attrs.mode & 0o40000) !== 0,
+          // The number for sockets and block devices holds the bit of folders too
+          isDirectory: !isSpecial && (item.attrs.mode & 0o040000) !== 0,
+          ...(isSpecial && { isSpecial }),
           size: item.attrs.size,
           modifiedTime: item.attrs.mtime * 1000,
           accessTime: item.attrs.atime * 1000,
@@ -1911,6 +2058,7 @@ export class SSHConnection implements ISSHConnection {
     this.chaosReadFileCount++;
     logSFTPOperation(this.host.name, 'READ', remotePath);
     this.assertNameForServer(remotePath);
+    await this.assertReadEnds(remotePath);
     const sftp = await this.getSFTP();
 
     return new Promise((resolve, reject) => {
@@ -1953,6 +2101,7 @@ export class SSHConnection implements ISSHConnection {
 
     // Get file size first for progress calculation
     const stats = await this.stat(remotePath);
+    if (stats.isSpecial) { throw new SFTPError(neverRead(remotePath)); }
     const totalSize = stats.size;
 
     return new Promise((resolve, reject) => {
@@ -2010,6 +2159,7 @@ export class SSHConnection implements ISSHConnection {
       return readLastLines(this.byteReader(remotePath), validatedLineCount);
     }
     const escapedPath = remotePath.replace(/'/g, "'\\''");
+    await this.assertReadEnds(remotePath);
     const command = `tail -n ${validatedLineCount} '${escapedPath}'`;
 
     return this.exec(command);
@@ -2035,6 +2185,7 @@ export class SSHConnection implements ISSHConnection {
       return readLineRange(this.byteReader(remotePath), 1, validatedLineCount);
     }
     const escapedPath = remotePath.replace(/'/g, "'\\''");
+    await this.assertReadEnds(remotePath);
     const command = `head -n ${validatedLineCount} '${escapedPath}'`;
 
     return this.exec(command);
@@ -2062,6 +2213,12 @@ export class SSHConnection implements ISSHConnection {
     };
   }
 
+  /** Refuses a device, pipe or socket, also behind a link. Asked before the file is opened: opening a pipe already waits. */
+  private async assertReadEnds(remotePath: string): Promise<void> {
+    const file = await this.stat(remotePath).catch(() => undefined); // the read itself reports what is wrong
+    if (file?.isSpecial) { throw new SFTPError(neverRead(remotePath)); }
+  }
+
   /** Windows would take another file for it, or store it under another name or nowhere, and report success. */
   private assertNameForServer(remotePath: string): void {
     const problem = this._isWindowsServer ? windowsPathProblem(remotePath) : undefined;
@@ -2077,50 +2234,26 @@ export class SSHConnection implements ISSHConnection {
     logSFTPOperation(this.host.name, 'WRITE', remotePath, `${content.length} bytes`);
     this.assertNameForServer(remotePath);
     const sftp = await this.getSFTP();
+    try {
+      await sftpSave(sftp, remotePath, content, this._isWindowsServer);
+    } catch (error) {
+      throw new SFTPError(`Failed to write file: ${(error as Error).message}`, error as Error);
+    }
+  }
 
-    const WRITE_TIMEOUT_MS = 60_000; // 60 second timeout for slow servers
-
-    // Use sftp.writeFile() instead of createWriteStream — the callback fires only
-    // after the file is fully written AND the SFTP handle is closed on the server.
-    // createWriteStream's 'finish' event fires when data is flushed to the SSH socket,
-    // which can be before the server confirms the close, causing false failures.
-    return new Promise((resolve, reject) => {
-      let settled = false;
-
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          reject(new SFTPError('Write timed out after 60 seconds', new Error('SFTP write timeout')));
-        }
-      }, WRITE_TIMEOUT_MS);
-
-      const done = (err?: Error | null): void => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          if (err) {
-            reject(new SFTPError(`Failed to write file: ${err.message}`, err));
-          } else {
-            resolve();
-          }
-        }
-      };
-      sftp.writeFile(remotePath, content, (err) => {
-        if (!err || !this._isWindowsServer || !/permission denied/i.test(err.message)) {
-          done(err);
-          return;
-        }
-        // Windows refuses to create a file over a hidden or system file, but lets it be
-        // written in place. The rest of a longer old version is cut off afterwards.
-        sftp.writeFile(remotePath, content, { flag: 'r+' }, (inPlaceError) => {
-          if (inPlaceError) {
-            done(err);
-            return;
-          }
-          sftp.setstat(remotePath, { size: content.length }, done);
-        });
-      });
-    });
+  /** Upload one file: complete under its name or not at all. Through sudo when Sudo Mode is on and needed. */
+  async uploadFile(remotePath: string, source: UploadSource, options: UploadOptions): Promise<void> {
+    logSFTPOperation(this.host.name, 'UPLOAD', remotePath);
+    this.assertNameForServer(remotePath);
+    try {
+      await sftpUpload(await this.getSFTP(), remotePath, source, options, this._isWindowsServer);
+    } catch (error) {
+      if (!this.sudoMode || !this.sudoPassword || !/permission denied/i.test((error as Error).message)) {
+        throw error;
+      }
+      infoLog('sudo', 'upload-refused-file', { connectionId: this.id, remotePath });
+      await sudoUpload(this, this.sudoPassword, remotePath, source, options);
+    }
   }
 
   /**
@@ -2362,7 +2495,7 @@ export class SSHConnection implements ISSHConnection {
     command: string,
     password: string,
     stdinPayload?: Buffer | string,
-    options?: { runAsUser?: string }
+    options?: { runAsUser?: string; stop?: AbortSignal }
   ): Promise<{ stdout: Buffer; stderr: string; code: number }> {
     if (!this._client || this.state !== ConnectionState.Connected) {
       throw new ConnectionError('Not connected');
@@ -2382,11 +2515,9 @@ export class SSHConnection implements ISSHConnection {
     const PROMPT_TOKEN = `SSHLITE_SUDO_PASS:${nonce}:`;
     const READY_TOKEN = `SSHLITE_SUDO_READY:${nonce}:`;
 
-    // Build the inner script and escape single quotes for embedding inside
-    // the outer single-quoted `sh -c '...'` argument: ' becomes '\''
+    // One word for the login shell, which may be fish: there a backslash inside quotes is an escape
     const innerScript = `echo '${READY_TOKEN}' >&2; ${command}`;
-    const escapedInner = innerScript.replace(/'/g, "'\\''");
-    const sudoCmd = `sudo ${userFlag}-S -p '${PROMPT_TOKEN}' -- sh -c '${escapedInner}'`;
+    const sudoCmd = `sudo ${userFlag}-S -p '${PROMPT_TOKEN}' -- sh -c ${quoteForAnyShell(innerScript)}`;
 
     logSSHCommand(
       this.host.name,
@@ -2471,7 +2602,7 @@ export class SSHConnection implements ISSHConnection {
           if (stdinPayload !== undefined) {
             stream.write(stdinPayload);
           }
-          stream.end();
+          this.endInput(stream, options?.stop);
           return;
         }
 
@@ -2562,6 +2693,45 @@ export class SSHConnection implements ISSHConnection {
     return result.stdout.toString('utf8');
   }
 
+  /** execWithExitCode() with the rights of the administrator. Throws when sudo itself refuses. */
+  async sudoExecWithExitCode(command: string, password: string, stop?: AbortSignal): Promise<{ stdout: string; stderr: string; code: number }> {
+    const result = await this._sudoExecRaw(command, password, undefined, { stop });
+    return { ...result, stdout: result.stdout.toString('utf8') };
+  }
+
+  /** Run an SFTP request; when it is refused and Sudo Mode is on, do it through sudo instead. */
+  private async orThroughSudo<T>(run: (sftp: SFTPWrapper, done: (error?: Error | null, value?: T) => void) => void, sudo: (password: string) => Promise<T>): Promise<T> {
+    const sftp = await this.getSFTP();
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        run(sftp, (error, value) => (error ? reject(new SFTPError(error.message, error)) : resolve(value as T)));
+      });
+    } catch (error) {
+      if (!this.sudoMode || !this.sudoPassword || !/permission denied/i.test((error as Error).message)) { throw error; }
+      return sudo(this.sudoPassword);
+    }
+  }
+
+  /** The permission bits of a file or folder, with set user, set group and sticky. A link: of its target. */
+  async getMode(remotePath: string): Promise<number> {
+    return this.orThroughSudo<number>(
+      (sftp, done) => sftp.stat(remotePath, (error, stats) => done(error, error ? undefined : stats.mode & 0o7777)),
+      async (password) => {
+        const q = quoteForAnyShell(remotePath);
+        return parseInt(await this.sudoExec(`stat -L -c %a ${q} 2>/dev/null || stat -L -f %Mp%Lp ${q}`, password), 8);
+      }
+    );
+  }
+
+  async setMode(remotePath: string, mode: number): Promise<void> {
+    logSFTPOperation(this.host.name, 'CHMOD', `${octalText(mode)} ${remotePath}`);
+    await this.orThroughSudo<void>(
+      (sftp, done) => sftp.chmod(remotePath, mode, done),
+      // Five digits: with fewer, GNU chmod keeps set user and set group of a folder
+      async (password) => { await this.sudoExec(`chmod ${mode.toString(8).padStart(5, '0')} ${quoteForAnyShell(remotePath)}`, password); }
+    );
+  }
+
   /**
    * Write a file using sudo tee via SSH exec channel.
    * Binary files use base64 encode/decode pipeline.
@@ -2588,7 +2758,8 @@ export class SSHConnection implements ISSHConnection {
    */
   async sudoReadFile(remotePath: string, password: string, runAsUser?: string, offset: number = 0): Promise<Buffer> {
     const escaped = this.escapePath(remotePath);
-    const command = offset > 0 ? `tail -c +${Math.floor(offset) + 1} '${escaped}'` : `cat '${escaped}'`;
+    const command = offset > 0 ? `tail -c +${Math.floor(offset) + 1} '${escaped}'`
+      : `if [ -e '${escaped}' ] && [ ! -f '${escaped}' ] && [ ! -d '${escaped}' ]; then echo '${this.escapePath(neverRead(remotePath))}' >&2; exit 1; fi; cat '${escaped}'`;
     const result = await this._sudoExecRaw(command, password, undefined, { runAsUser });
     this.checkSudoResult(result, 'Sudo read');
     return result.stdout;
@@ -2879,6 +3050,7 @@ export class SSHConnection implements ISSHConnection {
           name,
           path: remotePath,
           isDirectory: stats.isDirectory(),
+          ...(SPECIAL_FILES.has(stats.mode & 0o170000) && { isSpecial: true }),
           size: stats.size,
           modifiedTime: stats.mtime * 1000,
           accessTime: stats.atime * 1000,
@@ -2900,132 +3072,51 @@ export class SSHConnection implements ISSHConnection {
     }
   }
 
+  private portForwards(): PortForwards {
+    if (!this._client || this.state !== ConnectionState.Connected) {
+      throw new ConnectionError('Not connected');
+    }
+    return (this._forwards ??= new PortForwards(this._client, this.id, this.host.name, this._isWindowsServer));
+  }
+
   /**
    * Forward a local port to a remote port
    */
   async forwardPort(localPort: number, remoteHost: string, remotePort: number): Promise<void> {
-    if (!this._client || this.state !== ConnectionState.Connected) {
-      throw new ConnectionError('Not connected');
-    }
-
-    if (this._portForwards.has(localPort)) {
-      infoLog('ssh-connect', 'forwardPort/duplicate', { connectionId: this.id, localPort });
-      throw new SFTPError(`Port ${localPort} is already forwarded`);
-    }
-
     diagLog('ssh-connect', 'forwardPort/begin', { connectionId: this.id, localPort, remoteHost, remotePort });
-    return new Promise((resolve, reject) => {
-      let warnedForwardError = false;
-      const sockets = new Set<net.Socket>();
-      const server = net.createServer((socket) => {
-        diagLog('ssh-connect', 'forwardPort/incoming-connection', {
-          connectionId: this.id,
-          localPort,
-          from: socket.remoteAddress + ':' + socket.remotePort,
-        });
-        sockets.add(socket);
-        socket.once('close', () => sockets.delete(socket));
-        if (!this._client) {
-          socket.destroy();
-          return;
-        }
-        this._client.forwardOut(
-          socket.remoteAddress || '127.0.0.1',
-          socket.remotePort || 0,
-          remoteHost,
-          remotePort,
-          (err, stream) => {
-            if (err) {
-              infoLog('ssh-connect', 'forwardPort/forwardOut-error', {
-                connectionId: this.id,
-                localPort,
-                remoteHost,
-                remotePort,
-                errorMessage: err.message,
-              });
-              if (!warnedForwardError) {
-                // One warning per forward (not per connection attempt) so a refused tunnel never spams.
-                warnedForwardError = true;
-                Promise.resolve(vscode.window.showWarningMessage(
-                  `Port forward localhost:${localPort} → ${remoteHost}:${remotePort} on ${this.host.name} failed: ${err.message}. ` +
-                  'The server may have AllowTcpForwarding disabled or the destination is unreachable.'
-                )).catch(() => undefined);
-              }
-              socket.end();
-              return;
-            }
-            // Handle errors on both sides to prevent unhandled 'error' events crashing the process
-            stream.on('error', () => socket.destroy());
-            socket.on('error', () => stream.destroy());
-            socket.once('close', () => stream.destroy());
-            if (socket.destroyed) {
-              // Forward was stopped while the channel was opening.
-              stream.destroy();
-              return;
-            }
-            socket.pipe(stream).pipe(socket);
-          }
-        );
-      });
-
-      server.on('error', (err) => {
-        infoLog('ssh-connect', 'forwardPort/server-error', {
-          connectionId: this.id,
-          localPort,
-          errorMessage: err.message,
-        });
-        reject(new SFTPError(`Failed to start port forward: ${err.message}`, err));
-      });
-
-      server.listen(localPort, '127.0.0.1', () => {
-        infoLog('ssh-connect', 'forwardPort/listening', { connectionId: this.id, localPort, remoteHost, remotePort });
-        this._portForwards.set(localPort, server);
-        this._forwardSockets.set(localPort, sockets);
-        resolve();
-      });
-    });
+    await this.portForwards().local(localPort, remoteHost, remotePort);
   }
 
-  /** Stop listening and destroy every established tunnel socket of one forward. */
-  private closeForward(localPort: number, server: net.Server): void {
-    const sockets = this._forwardSockets.get(localPort);
-    const socketCount = sockets?.size ?? 0;
-    try {
-      server.close();
-    } catch (err) {
-      diagLog('ssh-connect', 'forward-close-error', { connectionId: this.id, localPort, errorMessage: (err as Error).message });
+  /** Open a port on the server that leads to targetHost:targetPort, reached from this computer. */
+  async forwardReverse(serverPort: number, targetHost: string, targetPort: number): Promise<void> {
+    if (this._isWindowsServer && !this.getActiveReverseForwards().includes(serverPort) && await isPortInUse(this, serverPort)) {
+      throw new SFTPError(`The server refused to open port ${serverPort}. Another program uses it there.`);
     }
-    if (sockets) {
-      for (const socket of Array.from(sockets)) {
-        try { socket.destroy(); } catch { /* ignore cleanup errors */ }
-      }
-      sockets.clear();
-    }
-    if (socketCount > 0) {
-      infoLog('ssh-connect', 'forward-sockets-destroyed', { connectionId: this.id, localPort, socketCount });
-    }
+    await this.portForwards().reverse(serverPort, targetHost, targetPort);
+  }
+
+  /** Listen on this computer as a SOCKS proxy that goes out through the server. */
+  async forwardSocks(localPort: number): Promise<void> {
+    await this.portForwards().socks(localPort);
   }
 
   /**
-   * Stop a port forward
+   * Stop a port forward. The port is the listened one: on the server for 'remote'.
    */
-  async stopForward(localPort: number): Promise<void> {
-    const server = this._portForwards.get(localPort);
-    if (server) {
-      diagLog('ssh-connect', 'stopForward', { connectionId: this.id, localPort });
-      this.closeForward(localPort, server);
-      this._portForwards.delete(localPort);
-      this._forwardSockets.delete(localPort);
-    } else {
-      diagLog('ssh-connect', 'stopForward/not-found', { connectionId: this.id, localPort });
-    }
+  async stopForward(port: number, direction: PortForwardDirection = 'local'): Promise<void> {
+    await this._forwards?.stop(port, direction);
   }
 
   /**
-   * Get active port forwards
+   * Get active port forwards: the ports listened on on this computer
    */
   getActiveForwards(): number[] {
-    return Array.from(this._portForwards.keys());
+    return this._forwards?.localPorts() ?? [];
+  }
+
+  /** The ports that the server listens on for this connection. */
+  getActiveReverseForwards(): number[] {
+    return this._forwards?.reversePorts() ?? [];
   }
 
   /**
@@ -3059,7 +3150,13 @@ export class SSHConnection implements ISSHConnection {
     const client = this._client as unknown as SshClientParts | null;
     let waiting = false;
     let checks = 0;
-    let received = client?._sock?.bytesRead;
+    // The channel of a jump host and the pipe of a proxy command do not count what they received
+    const sock = client?._sock;
+    let counted = 0;
+    const count = (data: Buffer) => { counted += data.length; };
+    if (sock && sock.bytesRead === undefined) sock.on?.('data', count);
+    const bytesReceived = () => sock?.bytesRead ?? counted;
+    let received = bytesReceived();
     const ask = () => {
       if (waiting || !client?._protocol?.ping || !client._callbacks || !client._sock?.writable) return;
       waiting = true;
@@ -3073,7 +3170,7 @@ export class SSHConnection implements ISSHConnection {
     let timer: NodeJS.Timeout | undefined;
     const silent = new Promise<never>((_, reject) => {
       timer = setInterval(() => {
-        const now = client?._sock?.bytesRead;
+        const now = bytesReceived();
         if (now !== received || !waiting) checks = 0;
         else checks++;
         if (now === received) ask();
@@ -3090,6 +3187,7 @@ export class SSHConnection implements ISSHConnection {
       return await Promise.race([work(end.signal), silent]);
     } finally {
       clearInterval(timer);
+      sock?.removeListener?.('data', count);
       signal?.removeEventListener('abort', onAbort);
     }
   }
@@ -3115,6 +3213,7 @@ export class SSHConnection implements ISSHConnection {
       caseSensitive = false,
       regex = false,
       wholeWord = false,
+      wholeName = false,
       filePattern = '*',
       excludePattern = '',
       maxResults = 2000,
@@ -3144,7 +3243,7 @@ export class SSHConnection implements ISSHConnection {
     if (this._isWindowsServer) {
       try {
         const { rows, limited } = await this._searchWindows({
-          pattern, searchPaths, searchContent, caseSensitive, regex, wholeWord, filePattern, excludePattern,
+          pattern, searchPaths, searchContent, caseSensitive, regex, wholeWord, wholeName, filePattern, excludePattern,
           maxResults: stopAt || validatedMaxResults, findType: options.findType || 'f', patternRoot: options.patternRoot, signal, onRow,
         }, stopAt, options.onSkipped);
         if (signal?.aborted) return [];
@@ -3179,14 +3278,14 @@ export class SSHConnection implements ISSHConnection {
       maxResults: stopAt || validatedMaxResults, patternRoot: options.patternRoot, workers,
     };
     const filenameOpts: FilenameSearchOpts = {
-      pattern, searchPaths, caseSensitive, filePattern, excludePattern,
+      pattern, searchPaths, wholeName, caseSensitive, filePattern, excludePattern,
       maxResults: stopAt || validatedMaxResults, findType: options.findType || 'f',
       patternRoot: options.patternRoot, workers,
     };
     // The server lets every name through that is not UTF-8 or has a line break, see buildFind()
     const roots = (options.patternRoot ? [options.patternRoot] : searchPaths).map((p) => p.replace(/\/+$/, '') + '/');
     const filters = roots.map((root) => createPathFilter(filePattern, excludePattern, root));
-    const nameMatches = createNameMatcher(pattern, caseSensitive);
+    const nameMatches = createNameMatcher(pattern, caseSensitive, wholeName);
     const accepts = (path: string) => !/[\ufffd\n]/.test(path) || searchPaths.includes(path) || (
       roots.some((root, i) => path.startsWith(root) && filters[i].accepts(path.slice(root.length)))
       && (searchContent || nameMatches(path.slice(path.lastIndexOf('/') + 1))));

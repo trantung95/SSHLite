@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import type { FromPage, MonitorView } from '../services/monitor/types';
 import { diagLog, infoLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
 
 export interface PageOwner {
   view(): MonitorView;
@@ -71,7 +72,7 @@ export class MonitorPage {
     } catch (error) {
       if ((error as Error).name === 'SudoCancelledError' || (error as Error).name === 'AbortError') { return; }
       infoLog('monitor-panel', 'request/failed', { type: message.type, error: (error as Error).message });
-      void vscode.window.showErrorMessage(`Server Monitor: ${(error as Error).message}`);
+      void vscode.window.showErrorMessage(unlinked(`Server Monitor: ${(error as Error).message}`));
     }
   }
 }

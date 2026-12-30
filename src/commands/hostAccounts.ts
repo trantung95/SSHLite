@@ -5,9 +5,11 @@
  */
 import * as vscode from 'vscode';
 import { ConnectionManager } from '../connection/ConnectionManager';
+import { forgetProxyPasswords } from '../connection/route';
 import { SSHConnection } from '../connection/SSHConnection';
 import { ServerTreeItem } from '../providers/HostTreeProvider';
 import { CredentialService, CredentialType, SavedCredential } from '../services/CredentialService';
+import { followHostGroups, forgetHostGroups } from '../services/hostGroups';
 import { HostService, IHostEdit } from '../services/HostService';
 import { PortForwardService } from '../services/PortForwardService';
 import { IHostConfig } from '../types';
@@ -15,6 +17,8 @@ import { ensureCapability } from '../utils/capabilityGuard';
 import { registerTabLabel } from '../utils/connectionPrefix';
 import { isEndpointHost } from '../utils/hostId';
 import { infoLog } from '../utils/diagnosticLog';
+import { unlinked } from '../utils/notificationText';
+import { SearchPanel } from '../webviews/SearchPanel';
 
 /** Accounts with a connection that is open or being restored. */
 export function liveAccounts(hosts: readonly IHostConfig[]): IHostConfig[] {
@@ -44,18 +48,25 @@ export function removalConsequences(hosts: readonly IHostConfig[]): string {
   return ` This also deletes the saved passwords and key passphrases${folders}.${live}`;
 }
 
-/** Delete the credentials of removed accounts. An account that is still listed keeps its own. */
+/**
+ * Delete the credentials of removed accounts. An account that is still listed keeps its own,
+ * a server keeps its group while it has an account, and a proxy its password while a server uses it.
+ */
 export async function forgetRemovedAccounts(hosts: readonly IHostConfig[]): Promise<void> {
   const credentialService = CredentialService.getInstance();
-  const listed = new Set(HostService.getInstance().getAllHosts().map((h) => h.id));
-  for (const { id } of hosts.filter((h) => !listed.has(h.id))) {
+  const listedHosts = HostService.getInstance().getAllHosts();
+  await forgetHostGroups(hosts, listedHosts);
+  const listed = new Set(listedHosts.map((h) => h.id));
+  const gone = hosts.filter((h) => !listed.has(h.id));
+  for (const { id } of gone) {
     await credentialService.deleteAll(id);
     infoLog('host-accounts', 'credentials-removed', { hostId: id });
   }
+  await forgetProxyPasswords(gone, listedHosts);
 }
 
 /** Delete passwords and passphrases, but keep accounts, key paths and pinned folders. */
-export async function clearSavedSecrets(hostId: string): Promise<void> {
+async function clearSavedSecrets(hostId: string): Promise<void> {
   const credentialService = CredentialService.getInstance();
   const kept = credentialService
     .listCredentials(hostId)
@@ -67,6 +78,15 @@ export async function clearSavedSecrets(hostId: string): Promise<void> {
       await credentialService.importCredentialMetadata(hostId, kept, 'merge');
     }
   }
+}
+
+/** Clear the passwords of all accounts of a server and of its proxy. Returns the proxies that keep theirs for other servers. */
+export async function clearServerSecrets(hosts: readonly IHostConfig[]): Promise<string[]> {
+  for (const { id } of hosts) {
+    await clearSavedSecrets(id);
+  }
+  const cleared = new Set(hosts.map((h) => h.id));
+  return forgetProxyPasswords(hosts, HostService.getInstance().getAllHosts().filter((h) => !cleared.has(h.id)));
 }
 
 /**
@@ -104,8 +124,9 @@ export async function applyHostEdit(edit: IHostEdit): Promise<void> {
 
   for (const { from, to } of moved) {
     await credentialService.copyCredentials(from.id, to.id);
+    await SearchPanel.getInstance().copyWorkers(from.id, to.id);
     for (const rule of portForwardService.getSavedRules(from.id)) {
-      await portForwardService.saveRule(to.id, rule.localPort, rule.remoteHost, rule.remotePort);
+      await portForwardService.saveRule(to.id, rule.localPort, rule.remoteHost, rule.remotePort, rule.direction);
     }
   }
 
@@ -115,7 +136,9 @@ export async function applyHostEdit(edit: IHostEdit): Promise<void> {
   }
 
   // The old address may still be listed, for example in ~/.ssh/config: then it keeps what it has
-  const listed = new Set(HostService.getInstance().getAllHosts().map((h) => h.id));
+  const listedHosts = HostService.getInstance().getAllHosts();
+  await followHostGroups(edit.changes, listedHosts);
+  const listed = new Set(listedHosts.map((h) => h.id));
   for (const { from, to } of moved) {
     for (const rule of listed.has(from.id) ? [] : portForwardService.getSavedRules(from.id)) {
       await portForwardService.deleteSavedRule(from.id, rule.id);
@@ -126,10 +149,10 @@ export async function applyHostEdit(edit: IHostEdit): Promise<void> {
 }
 
 /**
- * Make the saved credential follow a key chosen in Edit Host, because connecting uses the
+ * Make the saved credential follow a key chosen in Edit Host or in an import, because connecting uses the
  * credential and not the host record. '' means no key: the next connect asks for a password.
  */
-async function useKey(hostId: string, privateKeyPath: string): Promise<void> {
+export async function useKey(hostId: string, privateKeyPath: string): Promise<void> {
   const credentialService = CredentialService.getInstance();
   const [current, ...others] = credentialService.listCredentials(hostId);
   if (!current) {
@@ -201,13 +224,13 @@ export async function askSudoPassword(connection: SSHConnection): Promise<string
       const wrongPassword = /incorrect password/i.test(message);
       infoLog('host-accounts', 'sudo-check-failed', { hostId: connection.id, wrongPassword });
       if (wrongPassword && triesLeft > 0) {
-        void vscode.window.showWarningMessage(`Wrong sudo password for ${account}. Enter it again to turn on Sudo Mode.`);
+        void vscode.window.showWarningMessage(unlinked(`Wrong sudo password for ${account}. Enter it again to turn on Sudo Mode.`));
         continue;
       }
       void vscode.window.showErrorMessage(
-        wrongPassword
+        unlinked(wrongPassword
           ? `Sudo Mode is still off: the sudo password for ${account} was wrong again.`
-          : `Sudo Mode is still off for ${account}: ${message}`
+          : `Sudo Mode is still off for ${account}: ${message}`)
       );
       return undefined;
     }

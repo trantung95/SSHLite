@@ -83,7 +83,7 @@ describeWindowsServer('Windows server: system tools', () => {
       const list = await tools.listProcesses(c, 5000);
       const mine = list.find((p) => p.pid === busy.pid)!;
       expect(mine).toMatchObject({ command: 'node', cpuKnown: true });
-      expect(mine.cpu).toBeGreaterThan(50);
+      expect(mine.cpu).toBeGreaterThan(75); // was 36 to 70: the slow first reading counted as measured time
       expect(mine.cpu).toBeLessThan(140);
       const other = list.find((p) => p.pid === idle.pid)!;
       expect(other.cpu).toBeLessThan(20);
@@ -104,7 +104,7 @@ describeWindowsServer('Windows server: system tools', () => {
       const busy = start(true);
       await wait(300);
       const { processes, memoryTotal } = await readWindowsProcesses(c, false);
-      expect(processes.find((p) => p.pid === busy.pid)!.cpu).toBeGreaterThan(50);
+      expect(processes.find((p) => p.pid === busy.pid)!.cpu).toBeGreaterThan(75);
       expect(memoryTotal).toBe(os.totalmem());
       expect(processes.some((p) => p.cpu === null)).toBe(true); // other accounts' processes
       busy.kill();
@@ -160,7 +160,7 @@ describeWindowsServer('Windows server: system tools', () => {
       expect(Math.abs(now.disks!.find((d) => d.mount === 'C:')!.usedPercent! - (1 - truth.bfree / truth.blocks) * 100)).toBeLessThan(2);
       const mine = now.processes!.find((p) => p.pid === busy.pid)!;
       expect(mine.command).toContain('sshlite-tools-test');
-      expect(mine.cpu).toBeGreaterThan(50);
+      expect(mine.cpu).toBeGreaterThan(75);
       expect(now.network!.length).toBeGreaterThan(0);
       expect(now.services!.running).toBeGreaterThan(20);
       expect(now.services!.failed).toBeNull();
