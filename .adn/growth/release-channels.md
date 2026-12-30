@@ -11,15 +11,15 @@ Every version goes to **both** extension stores on the same day, with the **same
 | awesome-vscode list | Readers of the list (29,000 stars) | <https://github.com/viatsko/awesome-vscode> | No. One entry. The owner closes the pull requests and adds entries by hand in batches, last on 2026-06-21, and removes entries with little use |
 | dev.to article | Developers | Text: `docs/marketing/remote-ssh-on-small-servers.md` | No. Correct it when a statement stops being true |
 
-State on 2026-12-30: both stores have 1.0.12, uploaded by hand. The Marketplace policy is set up. Open VSX granted the namespace `hybr8` within 8 hours ([request](https://github.com/EclipseFdn/open-vsx.org/issues/18098)) and the extension is public there. Left to do: step 5 of the Open VSX setup. Until then, untick **Open VSX** when you publish. The workflow passed a trial run on 2026-12-29; its upload jobs have not run yet.
+State on 2026-12-30: the one-time setup is complete for both stores. 1.0.13 was the first version published by the workflow; both stores serve the same file (sha256 `213a70d9...`).
 
 ## Release steps
 
 A release needs a browser only, so it can be started from any computer or phone. No access token is stored anywhere: both stores check that the request comes from this repository, from `.github/workflows/release.yml` and from the environment `release` ("trusted publishing").
 
 1. Do the version bump of `AGENTS.md` ("Version Bump - All Locations"), run the tests, commit and push to `master`. Wait until the "CI" run of that commit is green; it has the tests against real servers.
-2. Open <https://github.com/trantung95/SSHLite/actions/workflows/release.yml>, choose **Run workflow**, tick **Publish to the stores** and start it. Leave both stores ticked.
-3. When the package is built, approve the environment `release` (**Review deployments**).
+2. Open <https://github.com/trantung95/SSHLite/actions/workflows/release.yml>, choose **Run workflow**, tick **Publish to the stores** and start it. Leave both stores ticked. **Commit to release** may stay empty: the run then takes the newest commit of `master` at that moment and keeps it, also when `master` moves on.
+3. When the package is built, check the version and commit in the title and summary of the run, then approve the environment `release` (**Review deployments**).
 4. Check that both stores show the new version. Each may need some minutes to check the package:
    ```bash
    npx vsce show hybr8.ssh-lite
@@ -29,14 +29,16 @@ A release needs a browser only, so it can be started from any computer or phone.
 The release is done when step 4 shows the same version twice.
 
 - **Trial run**: start it without **Publish to the stores**. It tests and builds, and the package is under **Artifacts** of the run. Nothing is published.
-- **One store failed**: fix the cause and start the workflow again with the same version. A store that already has the version is skipped.
+- **Release an older commit**, for example when other sessions have already merged new code: put its full hash of 40 characters in **Commit to release** (find the commit by its message in the [list of commits](https://github.com/trantung95/SSHLite/commits/master) and use the copy button next to it; GitHub cannot fill a selection list with commits). It must be on `master`. Leave **Use workflow from** on `master`, because the upload jobs run from there only. The page of the run shows the newest commit of `master`; the title shows the hash and the summary shows the hash and message of the one that is released.
+- **A test failed that has nothing to do with the change**: choose **Re-run failed jobs** on the same run. It keeps the commit; a new run takes the newest one.
+- **One store failed**: choose **Re-run failed jobs**, or fix the cause and start the workflow again with the same version. A store that already has the version is skipped.
 - **A store refuses the package itself**: release a **new** version to both. Neither store accepts the same number again.
 
 ### What the workflow does
 
 | Job | Work | May publish |
 |---|---|---|
-| `package` | `scripts/check-release.js` (release notes exist, version is new), all unit tests, one `.vsix`, check of its files | No |
+| `package` | Takes the chosen commit, `scripts/check-release.js` (release notes exist, version is new), all unit tests, one `.vsix`, check of its files | No |
 | `marketplace`, `open-vsx` | Upload that same `.vsix`. They run no code of this repository | Yes, after the approval, from `master` only |
 
 Dependencies are installed with `npm ci --ignore-scripts`. Do not remove the option: without it `ssh2` and `cpu-features` are compiled for the Node.js of the build machine. VS Code cannot load those files (checked 2026-12-29 with VS Code on Electron 43) and uses the JavaScript code of `ssh2`, so they only make the package four times larger and put folder paths of the build machine in it. Packages up to 1.0.12 have them.

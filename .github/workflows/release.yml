@@ -4,10 +4,16 @@
 # No access token is stored. Both stores trust this file by its name (release.yml) and the
 # environment "release" (trusted publishing), so renaming either one stops publishing.
 name: Release
+# GitHub shows the newest commit of master on the page of a run, so the title names the chosen one.
+run-name: Release ${{ inputs.commit || github.sha }}${{ !inputs.publish && ' (trial, not published)' || '' }}
 
 on:
   workflow_dispatch:
     inputs:
+      commit:
+        description: 'Commit to release, all 40 characters (empty = the newest on master)'
+        type: string
+        default: ''
       publish:
         description: 'Publish to the stores (off = only build and test the package)'
         type: boolean
@@ -37,6 +43,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      # The input is read from the environment only. Written into the script with an
+      # expression, its text would run as code.
+      - name: Choose the commit
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          COMMIT="$(printf '%s' "$COMMIT" | tr -d '[:space:]')"
+          if [ -n "$COMMIT" ]; then
+            if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::The commit must be the full hash: 40 characters, 0-9 and a-f."
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$COMMIT" origin/master; then
+              echo "::error::This commit is not on master."
+              exit 1
+            fi
+            git checkout --quiet --detach "$COMMIT"
+          fi
+          echo "Version $(jq -r .version package.json), commit $(git rev-parse HEAD): $(git log -1 --format=%s)" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'

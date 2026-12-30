@@ -1078,6 +1078,10 @@ The Marketplace query API returns the `Manifest` and `Details` (README) asset of
 4. Never run a demo server with `privileged`. Its systemd cleared the `binfmt_misc` table of the Windows Subsystem for Linux virtual machine, which all containers share, so Ubuntu could not start Windows programs and Docker lost its emulators for other processors. Use `SYS_ADMIN` with a private cgroup and masked units, as `docs/screenshots/docker-compose.yml` does, and compare `/proc/sys/fs/binfmt_misc` before and after.
 5. Check a guide against the code and by clicking through it for a recording. Reading the old text only repeats its mistakes.
 
+## 2026-12-30 - A release stopped at a test that failed only sometimes
+
+LESSON: Do not compare a real timer with `Date.now()` in a unit test. `setTimeout(40)` measured with `Date.now()` gave 39 in about 7 to 12 % of the tries on Linux with Node 22, and the clock of a virtual machine can even step back (-32 was measured). It passed CI and then stopped the release of the same commit. Use `jest.useFakeTimers()` with `advanceTimersByTime()`, as `ChannelSemaphore.test.ts` does, and expect the exact value.
+
 ## 2026-12-29 - Notifications and special files
 
 1. VS Code shows the `detail` of a message only when it is modal. In a normal notification it is dropped without a warning, so names belong in the text itself or behind a button.
