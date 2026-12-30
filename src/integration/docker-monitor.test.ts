@@ -20,8 +20,9 @@ const open: SSHConnection[] = [];
 const PORTS = { systemd: 2221, limited: 2222, busybox: 2223 };
 type Server = keyof typeof PORTS;
 
+/** With a limit of time: a `docker exec` that hangs would stop the whole file without a message */
 const remote = (server: Server, script: string, ...args: string[]) =>
-  execFileSync('docker', ['exec', `sshlite-monitor-${server}`, 'sh', '-c', script, 'sh', ...args], { stdio: 'pipe' }).toString();
+  execFileSync('docker', ['exec', `sshlite-monitor-${server}`, 'sh', '-c', script, 'sh', ...args], { stdio: 'pipe', timeout: 60_000 }).toString();
 
 async function connect(server: Server): Promise<SSHConnection> {
   const connection = new SSHConnection(
