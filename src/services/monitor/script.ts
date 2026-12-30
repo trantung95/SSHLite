@@ -26,9 +26,11 @@ export function withSections(nonce: string, script: string): string {
  * that sleep has only just been started: "s=$!" would not have run yet, and until it is a sleep
  * it is a copy of the shell, which loses every signal that has a trap. Hence $! and -9.
  * A process that waits for a stuck disk outlives even kill -9; the signal ends the "wait" for it.
+ * Bash can lose that signal, above all when the process that sent it ends at the same moment.
+ * So it stays, and sends the signal every second until it is called off.
  */
 export const WATCHDOG =
-  "trap : USR1; W() { (trap 'kill -9 $!; exit' TERM; sleep $1 & shift; wait $!; kill -9 $*; kill -USR1 $$) >/dev/null 2>&1 & w=$!; };";
+  "trap : USR1; W() { (trap 'kill -9 $!; exit' TERM; sleep $1 & shift; wait $!; kill -9 $*; while kill -USR1 $$; do sleep 1 & wait $!; done) >/dev/null 2>&1 & w=$!; };";
 
 /**
  * Sets $D to every df, du and zfs of this account that waits for a disk (state D), as

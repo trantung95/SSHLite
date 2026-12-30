@@ -1163,3 +1163,10 @@ Second case, same day: Node 20 on Windows lists a deleted file until its last re
 14. An inode and a modification time do not identify a file on Linux. Of 3000 files made and deleted in turn, 2935 had both in common with an earlier one. So a window took the lock of a dead process for that of a living one, waited for 30 seconds, and could lose the last entries of the audit log at the end. Compare the content.
 15. "Is anything left?" after "delete all" also finds what another program made in between. Look only at the files that were to be deleted. Docker test files run at the same time on the same accounts: a test must not clear all backups of an account that other files use.
 16. Docker Desktop at times opens no port for a container: 4 of 538 starts, with the server inside running and the port still closed a minute later. A test that starts its own server uses `startServer()` in `src/integration/labServers.ts`, which makes a new container then. Before calling a server slow, ask it from inside with `docker exec`.
+
+## 2026-12-30 - A suite that hangs once in three runs is a finding
+
+1. The monitor suite once took more than nine minutes instead of five, and two later runs were clean. "The computer was busy" would have hidden a fault of the product: beside a stuck disk, bash can lose the only signal that ends its `wait`, and then the script stays on the server for ever. Give every helper of a test a limit of time, so that the next hang has a line number.
+2. A shell that waits for a signal must get it more than once: `while kill -USR1 $$; do sleep 1 & wait $!; done`, until the receiver ends the sender. Bash lost it in 1 to 4 of 100 cases when the sender ended right after sending; dash never did.
+3. Repeat a rare race with everything around it removed and with short limits. 780 rounds of the whole script gave 2 hangs; 500 rounds of the few lines in question gave 21.
+4. Run a new test against the old code. This one passed there, because `xargs -I{}` skips empty lines and nothing had run. Let a test also count what it did.

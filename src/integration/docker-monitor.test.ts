@@ -147,6 +147,17 @@ it.each([['systemd', 'bash'], ['systemd', 'dash'], ['limited', 'sh'], ['busybox'
     expect(Number(remote(server, 'PATH=/shells/$1:$PATH; export PATH; exec sh -c "$2"', shell, script))).toBe(0);
   });
 
+it('bash goes on in time beside a stuck disk, every time', async () => {
+  // Once in 25 to 100 times it lost the only signal of the watchdog, and then waited on the server for ever
+  await withStuckDisk('/mnt/stuck', async () => {
+    const script = `${WATCHDOG} P=; for i in $0; do sleep 100 & P="$P $!"; done; df -kP /mnt/stuck & P="$P $!"; W 0.1 $P; wait $P; kill $w 2>/dev/null; wait $w`;
+    for (const others of ['', '1']) {
+      const ends = remote('systemd', 'seq 400 | xargs -P 6 -I{} sh -c \'timeout -s KILL 5 bash -c "$0" "$1" 2>/dev/null; [ $? = 137 ] && echo late || echo intime\' "$1" "$2"', script, others).trim().split('\n');
+      expect([ends.length, ends.filter((end) => end !== 'intime').length]).toEqual([400, 0]);
+    }
+  });
+});
+
 it('two folders of one shared disk have both answered, also in busybox', async () => {
   const s = await collect(connections.busybox);
   show('shared', s.disks);
