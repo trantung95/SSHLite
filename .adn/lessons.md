@@ -1090,3 +1090,9 @@ The Marketplace query API returns the `Manifest` and `Details` (README) asset of
 3. GitHub does not support `{#id}` after a heading. It shows the text and the anchor breaks.
 4. Never run a demo server with `privileged`. Its systemd cleared the `binfmt_misc` table of the Windows Subsystem for Linux virtual machine, which all containers share, so Ubuntu could not start Windows programs and Docker lost its emulators for other processors. Use `SYS_ADMIN` with a private cgroup and masked units, as `docs/screenshots/docker-compose.yml` does, and compare `/proc/sys/fs/binfmt_misc` before and after.
 5. Check a guide against the code and by clicking through it for a recording. Reading the old text only repeats its mistakes.
+
+## 2026-12-30 - Monitor and search merged
+
+1. Windows PowerShell writes `Microsoft\Windows\PowerShell\ModuleAnalysisCache` into its current folder when the home folder has no `AppData\Local`, as in the isolated Jest environment. A test that starts it needs a temporary folder as `cwd`, or the repository gets an untracked `Microsoft/` folder.
+2. A search closes the servers that it connected itself as soon as nobody uses them. It sees use by the connection in the activity list or by `SearchPanel.keepConnection`. A feature that works on several servers in one activity (its connection is `all`) must report each server itself, as `MonitorFleetPanel` does with `onUse`.
+3. After a release commit on `master`, a merge puts unreleased notes under the released version without a conflict. Look at the first 20 lines of `.adn/CHANGELOG.md` after each merge.

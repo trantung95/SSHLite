@@ -1,7 +1,7 @@
 # SSH Lite — Command Reference
 
 > Auto-generated from `package.json`. Run `npm run docs:commands` to regenerate.
-> Last updated: 2026-12-29 · Version: 1.0.12
+> Last updated: 2026-12-30 · Version: 1.0.13
 
 This document lists every command registered by SSH Lite, organized by category.
 Open the Command Palette (**Ctrl+Shift+P** / **Cmd+Shift+P**) and type the command title to find it.

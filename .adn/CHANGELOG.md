@@ -12,7 +12,7 @@
 - **Quick Status** and **Diagnose Slowness** left the Command Palette. Key bindings to them open the new screen.
 - **Not in the new screen:** IP addresses, routes and name servers, the log of the whole system, the Windows event log, and the service list of a Linux server without systemd. Use a terminal for these.
 
-### Search panel
+## v1.0.13 - A faster and more exact search
 
 - **Search panel**: the search button and the include and exclude fields are no longer cut off when the left part is narrow. The option buttons move to a second line instead.
 
