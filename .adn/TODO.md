@@ -48,7 +48,7 @@ The full OAuth + Drive REST implementation is already in the codebase (`GoogleDr
 - Log command execution time per command so slow/timeout-prone servers are visible in the output channel
 
 ## Roadmap: the best next steps, in order (collected 2026-12-29)
-Proposal, not started. Sources: the known bugs above, the 18 issues of this repository, open issues of vscode-sshfs, vscode-sftp and Remote Edit, and the README files of 709 Marketplace extensions that mention SSH (Secure Shell). A number such as "90 of 709" is how many of those README files mention the word. It shows how common a feature is, not how much users want it. Every gap was checked in the code of this repository. Size: S = small, M = medium, L = large.
+Status on 2026-12-30, checked in the code: steps 1 to 4 are done (see "Unreleased" in `CHANGELOG.md`), step 5 waits until users ask, step 6 is the next work. Their texts describe the state before the work. Sources: the known bugs above, the 18 issues of this repository, open issues of vscode-sshfs, vscode-sftp and Remote Edit, and the README files of 709 Marketplace extensions that mention SSH (Secure Shell). A number such as "90 of 709" is how many of those README files mention the word. It shows how common a feature is, not how much users want it. Every gap was checked in the code of this repository. Size: S = small, M = medium, L = large.
 
 ### Step 1: finish what is started
 1. Release the search rewrite (the "Unreleased" part of `CHANGELOG.md`, 43 changed files not committed on 2026-12-29). New features touch the same files, so it goes first.
@@ -79,6 +79,13 @@ Proposal, not started. Sources: the known bugs above, the 18 issues of this repo
 - **Docker containers** (L, 182 of 709): list, logs, shell, restart. Fits "do it with a click", but it is a new area.
 - **Access for AI agents** through MCP (Model Context Protocol) (L, 77 of 709): off by default, allowed servers only, every change confirmed. A mistake here runs commands on real servers.
 - **Translated interface** (M, 69 of 709).
+- **Tasks that run on a server** (M): a task type for `tasks.json`, for example to deploy. Snippets and Batch Command cover a part of it.
+- **Character encoding of the terminal** (S to M): for old servers that do not use UTF-8. The terminal always uses UTF-8 today.
+
+### Step 6: from vscode-sshfs, not started
+These two items, and the last two of step 5, come from reading the source of vscode-sshfs 1.27.0 on 2026-12-30. Take the ideas only, never the code: it is GPL-3.0 and this repository is Apache-2.0.
+1. **Click a path in the terminal to open the file** (S to M): a click on `/var/log/nginx/error.log` in an SSH terminal opens it in the editor. Use `registerTerminalLinkProvider`, only for terminals that `TerminalService` created, and contact the server only on the click. Also support `~/` and a line number (`/srv/app/file.py:42`); vscode-sshfs supports neither. Leave relative paths for later: the extension does not know the current folder of the terminal.
+2. **Quick connect** (S to M): paste `user@host:22/var/www` into one box to connect and open that folder, without saving the server first. Offer to save it afterwards. Accept IPv6 (Internet Protocol version 6) addresses in brackets.
 
 ### Do not build
 - **Folder synchronisation in both directions**: a large source of lost data, against "true data", and other tools do it.
