@@ -13,7 +13,7 @@ Not published yet. The version number is set at the release.
 - **Server groups**: move servers into groups, run a command or search on a whole group.
 - **Import from PuTTY, WinSCP and FileZilla**. Passwords are not imported. Settings that are not taken over are named.
 - **PuTTY key files** (`.ppk`) of version 2 and 3 can be used to log in, with or without a passphrase: RSA, DSA, ECDSA and Ed25519.
-- An exported list that contains a jump host or proxy cannot be read by 1.0.12 and older; they say that the file needs a newer version.
+- An exported list that contains a jump host or proxy cannot be read by 1.0.13 and older; they say that the file needs a newer version.
 - A server from `~/.ssh/config` that has a jump host or proxy command asks for its password once more, and its pinned folders and forward rules must be made again.
 
 ### Port forwarding
@@ -51,6 +51,9 @@ Not published yet. The version number is set at the release.
 - The remote environment of two accounts that differ only in upper and lower case shared one tab.
 - **Uploading over a file on a Windows server** lost its access rights, hard links and hidden mark, and changed the case of its name.
 - **Port forwards through a Windows server** to `localhost` did not reach programs that listen on 127.0.0.1 only, and a refused connection looked open.
+
+## v1.0.13 - A faster and more exact search
+
 - **Search panel**: the search button and the include and exclude fields are no longer cut off when the left part is narrow. The option buttons move to a second line instead.
 
 ### Search: speed
