@@ -1,6 +1,10 @@
 # Deep test campaign: every feature, every control, several independent rounds
 
-Start when three pieces of work are on `master`: the rewritten search, the roadmap features and the new Server Monitor.
+All three pieces of work it waited for are on `master` since 2026-12-30 (`71f5ac6`): the rewritten search, the roadmap features and the new Server Monitor.
+
+New, and so far tested mostly by the people who wrote them: search; jump hosts and proxies; groups of hosts; import of connections (PuTTY and others); uploads, archives and permissions; following a log; reverse and SOCKS port forwards; Server Monitor and Monitor All Connected Servers. The older features count just as much.
+
+Known gaps to close: the Docker suites of the monitor (`npm run test:docker:monitor`, `npm run test:docker:monitor-vm`) are not part of the GitHub workflow; the current code has not run against a Windows server over real SSH (`SSHLITE_WINDOWS_OPENSSH`, the download needs the consent of the owner); nine PuTTY tests run only with `SSHLITE_TEST_REGISTRY=1`, because they write to the registry.
 
 ## What the owner asked for
 
