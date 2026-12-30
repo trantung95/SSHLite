@@ -31,3 +31,15 @@ services:
     hostname: search-busybox
     volumes:
       - ./logs/sshlite-search-busybox:/var/log/sshd
+
+  # Port 2217: Debian with GNU grep and findutils only, the tools of most servers.
+  search-gnu:
+    build:
+      context: .
+      dockerfile: Dockerfile.debian
+    container_name: sshlite-search-gnu
+    ports:
+      - "2217:22"
+    hostname: search-gnu
+    volumes:
+      - ./logs/sshlite-search-gnu:/var/log/sshd

@@ -94,6 +94,15 @@ These files exercise long-shipped features on the real servers; tests titled "is
 - `docker-ssh-root-cron-service.test.ts`: sudo kill and service actions for a password-sudo user without "Sudo All" (prompt then retry), crontab editing as root.
 - `docker-ssh-script-portforward.test.ts`: batch scripts (exit code, stderr, CRLF) and port forwards. It starts its own `sshlite-it-pf` container on 127.0.0.1:2296 with `AllowTcpForwarding yes` (Alpine ships `no`) and removes it afterwards.
 
+### Search screen (2026-12)
+
+- `docker-ssh-search-panel.test.ts`: the panel with real connections (many folders, exact limit, cancel, unreachable server, connections in use).
+- `docker-ssh-search-names.test.ts` (search tools suite, below): patterns, odd file names and regular expressions on GNU, ripgrep and BusyBox servers.
+- `docker-ssh-search-live.test.ts` (search tools suite): the first row arrives while the server still reads, several processes read at once, a cancel ends them.
+- `docker-ssh-search-click.test.ts`: a file opened while searches run arrives whole.
+- `docker-ssh-search-editor.test.ts`: opening a result, the selection, files that are not UTF-8.
+- Unit: `searchMatch.test.ts` (where the match is in a line), `search-commands.test.ts` (commands and shortcuts), `SearchPanel*.test.ts`.
+
 The end-to-end suite (`npm run test:e2e`, `test/e2e/`) now owns its container through `test/e2e/globalSetup.ts` (up, then wait for a real login on 2222) and `globalTeardown.ts` (`down --volumes --remove-orphans`), so it can no longer skip silently when the container is down.
 
 Teardown runs `docker compose down --volumes` (`globalTeardown.ts` adds `--remove-orphans`; `globalTeardown.multios.ts` does not, because `docker-compose.ci.yml` shares its `test-docker` project), so fixtures and anonymous volumes never survive a run. The multi-OS globalSetup allows 30 minutes for `up --build`: a cold build of all five distro images behind a VPN measured 21 minutes (cached rebuilds take seconds). Pre-build with `docker compose -f test-docker/docker-compose.multios.yml build` to keep the test run short.
@@ -102,12 +111,13 @@ vsftpd (2207) runs in the foreground through a compose `command` (`vsftpd /etc/v
 
 ### Native search tools suite (isolated)
 
-`src/integration/docker-ssh-search-tools.test.ts` runs against TWO dedicated servers in a SEPARATE compose file (`test-docker/docker-compose.search-tools.yml`, project `sshlite-search-tools`) so a build error there can never break the main docker suite:
+`docker-ssh-search-tools.test.ts`, `docker-ssh-search-names.test.ts` and `docker-ssh-search-live.test.ts` run against THREE dedicated servers in a SEPARATE compose file (`test-docker/docker-compose.search-tools.yml`, project `sshlite-search-tools`) so a build error there can never break the main docker suite:
 
 - **`search-tools` (port 2207)** — `Dockerfile.search-tools`: ripgrep + fd + plocate + GNU userland. Exercises the rg/fd fast paths and the **results-parity** assertions (`nativeTools:'auto'` vs `'off'` must return identical sorted result sets across hidden / gitignored / excluded-dir / spaced-name / binary fixtures, for content + filename + worker-pool-file-list searches).
 - **`search-busybox` (port 2208)** — `Dockerfile.busybox`: busybox-only userland (NO GNU grep/findutils). The regression net for the busybox `grep --include` silent-0-results bug: `'auto'` detects the non-GNU grep and uses the find|xargs path (returns results); `'off'` reproduces the bug (empty).
+- **`search-gnu` (port 2217)** — `Dockerfile.debian`: GNU grep and findutils only, the tools of most servers.
 
-Run with `npm run test:docker:search-tools` (needs Docker Desktop). Isolated globalSetup/teardown (`globalSetup.search-tools.ts`) build + wait on 2207/2208 only. Unit coverage (no Docker) lives in `src/connection/searchCommandBuilder.test.ts` (every flag combo, escaping, strategy matrix, probe parsing, fallback predicate) + the "native search tool detection + runtime fallback" block in `SSHConnection.test.ts`.
+Run with `npm run test:docker:search-tools` (needs Docker Desktop). Isolated globalSetup/teardown (`globalSetup.search-tools.ts`) build + wait on 2207, 2208 and 2217 only. Unit coverage (no Docker) lives in `src/connection/searchCommandBuilder.test.ts` (every flag combo, escaping, strategy matrix, probe parsing, fallback predicate) + the "native search tool detection + runtime fallback" block in `SSHConnection.test.ts`.
 
 ### Server identities (hostnames)
 
@@ -137,6 +147,8 @@ The `SERVER_FLAVOR` build arg (`prod-web` | `prod-api` | `prod-db`, default `pro
 **netem only works on a kernel with `sch_netem`** — Docker Desktop's WSL2 kernel lacks it (`tc` errors with "qdisc kind is unknown" even with `NET_ADMIN`), so on Windows/macOS use the Toxiproxy server (2206). `src/integration/docker-ssh-reveal.test.ts` (issue #7) exercises `revealFile()`/`getParent()` against the laggy Toxiproxy link, seeding a latency toxic via the API in `beforeAll`.
 
 ### Windows server suite
+
+`src/integration/macos-server-search.test.ts` runs the search against the sshd of a real Mac, with the tools of macOS and again with ripgrep and fd. No container can stand in for it: it found that Spotlight returned nothing. Start it by hand: GitHub > Actions > macOS search > Run workflow.
 
 `npm run test:windows-server` (Windows only) runs `src/integration/windows-server*.test.ts` against a real OpenSSH for Windows on 127.0.0.1: base, files, search, system tools. It is not part of `npx jest`. Several runs can go at once, each has its own port and folder; the system tools run alone, because they compare CPU use and a busy computer makes them fail. Setup, limits and what it does not cover: [`../features/windows-servers.md`](../features/windows-servers.md).
 

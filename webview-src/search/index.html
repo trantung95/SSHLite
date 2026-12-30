@@ -16,17 +16,19 @@
         <div class="search-row">
           <div class="search-input-wrapper">
             <input type="text" id="searchInput" class="search-input" placeholder="Search" autofocus>
-            <button id="caseSensitiveBtn" class="toggle-btn" title="Match Case">Aa</button>
-            <button id="wholeWordBtn" class="toggle-btn" title="Match Whole Word">Ab|</button>
-            <button id="regexBtn" class="toggle-btn" title="Use Regular Expression">.*</button>
-            <button id="findFilesBtn" class="toggle-btn" title="Find Files by Name — search for filenames instead of file content">&#128196;</button>
-            <button id="useIndexBtn" class="toggle-btn" title="Use server file index (plocate) — much faster but may be STALE: can miss files created since the last update and list deleted ones. Filename mode only." style="display: none;">&#9889;</button>
+            <div class="search-options">
+              <button id="caseSensitiveBtn" class="toggle-btn" title="Match Case">Aa</button>
+              <button id="wholeWordBtn" class="toggle-btn" title="Match Whole Word">Ab|</button>
+              <button id="regexBtn" class="toggle-btn" title="Use Regular Expression">.*</button>
+              <button id="findFilesBtn" class="toggle-btn" title="Find Files by Name — search for filenames instead of file content">&#128196;</button>
+              <button id="useIndexBtn" class="toggle-btn" title="Use a file index: the one made with &quot;Index Folder&quot;, or else the server's own plocate/locate database. Much faster, but new files may be missing and deleted ones still listed." style="display: none;">&#9889;</button>
+            </div>
           </div>
           <button id="searchBtn" class="search-btn" title="Search (Enter)">&#128269;</button>
           <button id="cancelBtn" class="search-btn cancel-btn" title="Cancel Search" style="display: none;">&#x2715;</button>
         </div>
         <div class="pattern-section">
-          <div class="pattern-toggle" id="patternToggle">
+          <div class="pattern-toggle" id="patternToggle" role="button" tabindex="0">
             <span class="chevron collapsed" id="patternChevron">▼</span>
             <span>files to include/exclude</span>
           </div>
@@ -47,7 +49,7 @@
         <div class="servers-header">
           <span class="servers-title">Servers</span>
           <div class="servers-actions">
-            <button id="sortToggleBtn" class="sort-toggle" title="Sort: servers with search paths first">&#8593;checked</button>
+            <button id="sortToggleBtn" class="sort-toggle" title="Sort: ticked servers first, then by name">&#8593;checked</button>
             <button id="selectAllBtn" class="action-link" title="Select all available servers">All</button>
             <button id="selectNoneBtn" class="action-link" title="Deselect all servers">None</button>
           </div>

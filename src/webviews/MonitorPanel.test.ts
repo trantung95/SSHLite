@@ -589,8 +589,11 @@ describe('all servers', () => {
       if (c.id === 'gone') { throw new Error('No answer in 10 seconds'); }
       return c.id === 'db' ? full() : snapshot({ services: null, processes: [] });
     });
+    const used: string[] = [];
+    MonitorFleetPanel.initialize({ extensionUri: vscode.Uri.file('/ext'), extensionPath: '/ext', subscriptions: [] } as unknown as vscode.ExtensionContext, (id) => used.push(id));
     MonitorFleetPanel.show();
     await settle();
+    expect(used.sort()).toEqual(['calm', 'db', 'gone']);
     const { view, send } = page();
     expect(view<FleetView>().rows).toEqual([
       expect.objectContaining({ id: 'db', status: 'ready', level: 'bad', disk: 100, cpu: 10, memory: 20 }),

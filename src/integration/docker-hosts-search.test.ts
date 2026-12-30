@@ -310,14 +310,12 @@ describe('search on a real server', () => {
       await start('.ts', { find: true, ...options });
       const live = found();
       expect(live).toContain(`${BASE}/src/b.ts`);
-      const liveCalls = [jest.spyOn(conn, 'listEntries'), jest.spyOn(conn, 'searchFiles')];
+      const liveCall = jest.spyOn(conn, 'searchFiles');
       openPanel([BASE]);
       await start('.ts', { find: true, index: true, ...options });
       expect(found()).toEqual(live);
-      for (const spy of liveCalls) {
-        expect(spy).not.toHaveBeenCalled();
-        spy.mockRestore();
-      }
+      expect(liveCall).not.toHaveBeenCalled();
+      liveCall.mockRestore();
     }
     const names = `${BASE}-names`;
     await conn.exec(`sh -c 'mkdir ${names} && cd ${names} && echo x > "$(printf "one\\ntwo.txt")" && echo x > b.txt'`);
@@ -338,7 +336,7 @@ describe('search on a real server', () => {
           pattern: 'Needle', searchPaths: [dir], caseSensitive: false, regex: false, wholeWord: false, filePattern: '', excludePattern: '', maxResults: 0,
         }, { ...LEGACY_TOOLS, grepFlavor: 'gnu', xargsFlavor: 'gnu', nproc });
         const { stdout, stderr } = await conn.execWithExitCode(shCommand(`ulimit -v 300000; ${command}`));
-        expect(stderr).toBe('');
+        expect(stderr.replace(/^SSHLITE_FILES_READ \d+\n/gm, '')).toBe(''); // only the progress, no error
         expect(stdout.split('\n').filter(Boolean).sort()).toEqual([`${dir}/a.txt\x001:needle`, `${dir}/z.txt\x001:needle`]);
       }
     } finally {
@@ -348,13 +346,16 @@ describe('search on a real server', () => {
 
   it('says that rows can be missing when a tool is killed on the server', async () => {
     const dir = `${BASE}-killed`;
-    await conn.exec(`sh -c 'mkdir -p ${dir}; { yes killed_mark | head -2000; yes "aabbccddeeffgg some longer line of text" | head -c 200000000; } > ${dir}/a.txt'`);
+    await conn.exec(`sh -c 'mkdir -p ${dir}; { yes killed_mark | head -2000; yes "aabbccddeeffgg some longer line of text" | head -c 40000000; } > ${dir}/a.txt'`);
     try {
       openPanel([dir], { searchParallelProcesses: 1, searchNativeTools: 'off' });
-      const search = start('(.)(.)x*\\2\\1zz|killed_mark', { regex: true });
-      const kill = () => conn.exec(`sh -c 'pkill -9 -f "^grep .*killed_mar[k]" && echo killed || true'`);
+      // grep needs many seconds for the lines without a match
+      const search = start('^(aabb).*\\1.* text$|killed_mark', { regex: true });
+      // In its first milliseconds grep has no row to give yet
+      const kill = () => conn.exec(`sh -c 'pgrep -f "^grep .*killed_mar[k]" >/dev/null && sleep 0.5 && pkill -9 -f "^grep .*killed_mar[k]" && echo killed || true'`);
       let killed = '';
       for (let i = 0; i < 50 && !killed; i++) killed = (await kill()).trim();
+      expect(killed).toBe('killed');
       await search;
       expect(found().length).toBeGreaterThan(0);
       expect(notices()).toEqual([expect.stringMatching(/^web.*the search was cut short, so results can be missing: .*signal 9/)]);

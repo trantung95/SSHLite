@@ -161,4 +161,12 @@ describe('UI manifest contract', () => {
       ['sshLite.deleteSavedForward', 'view == sshLite.portForwards && viewItem == savedForward', 'inline@2'],
     ]);
   });
+
+  it('binds the shortcuts of the file tree to its focus: a keybinding does not know "view"', () => {
+    const bindings: Array<{ command: string; when?: string }> = manifest.contributes.keybindings;
+    expect(bindings.filter(b => /\bview\b/.test(b.when ?? ''))).toEqual([]);
+    for (const id of ['refreshFiles', 'goToPath', 'filterFiles', 'showSearch']) {
+      expect(bindings.find(b => b.command === `sshLite.${id}`)?.when).toMatch(/^focusedView == sshLite\.fileExplorer\b/);
+    }
+  });
 });

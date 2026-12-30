@@ -28,7 +28,7 @@ SSHLite/
       SSHConnection.test.ts               # SSH operation tests
       FTPConnection.ts                    # FTP/FTPS operations via basic-ftp, serialization queue (issue #9)
       FTPConnection.test.ts               # FTP operation tests (mocked basic-ftp)
-      searchCommandBuilder.ts             # Pure remote-search command builders (grep/rg/fd/find/xargs/locate/mdfind) + probe parse + fallback decision (no ssh2/vscode)
+      searchCommandBuilder.ts             # Pure remote-search command builders (grep/rg/fd/find/xargs/locate) + probe parse + fallback decision (no ssh2/vscode)
       searchCommandBuilder.test.ts        # Builder/strategy-matrix/escaping unit tests
     services/
       FileService.ts                      # File ops, upload state, auto-sync, backups (~4097 lines)

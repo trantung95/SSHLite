@@ -24,9 +24,12 @@ function rank(row: FleetRow): number {
 export class MonitorFleetPanel implements PageOwner {
   private static current: MonitorFleetPanel | undefined;
   private static context: vscode.ExtensionContext;
+  private static onUse: ((connectionId: string) => void) | undefined;
 
-  static initialize(context: vscode.ExtensionContext): void {
+  /** `onUse` hears of each server that is about to be measured: a search must not disconnect it then. */
+  static initialize(context: vscode.ExtensionContext, onUse?: (connectionId: string) => void): void {
     MonitorFleetPanel.context = context;
+    MonitorFleetPanel.onUse = onUse;
     context.subscriptions.push({ dispose: () => MonitorFleetPanel.current?.page.close() });
   }
 
@@ -80,6 +83,7 @@ export class MonitorFleetPanel implements PageOwner {
     const run = this.checking = new AbortController();
     const waiting = MonitorFleetPanel.servers().sort((a, b) => a.host.name.localeCompare(b.host.name));
     infoLog('monitor-fleet', 'check/begin', { servers: waiting.length });
+    for (const connection of waiting) { MonitorFleetPanel.onUse?.(connection.id); }
     this.rows = waiting.map((c) => ({
       id: c.id, name: c.host.name, address: addressOf(c.host), status: 'checking', level: null, text: '', cpu: null, memory: null, disk: null,
     }));

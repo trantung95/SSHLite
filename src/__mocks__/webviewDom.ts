@@ -1,7 +1,7 @@
 /**
  * A small document for webview tests: enough HTML parsing, querying and events to run
  * a page of webview-src in Node. Attribute values and text are read and escaped as the HTML
- * standard says, because that is what the tests are about. There is no layout.
+ * standard says, because that is what the tests are about. There is no layout, see FakeNode.rectOf.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -19,7 +19,8 @@ const dataName = (key: string): string => 'data-' + key.replace(/[A-Z]/g, (c) =>
 
 /** Inline styles as CSSOM keeps them: properties, and all of them together in cssText */
 class FakeStyle {
-  [property: string]: string;
+  [property: string]: any;
+  setProperty(name: string, value: string): void { this[name] = value; }
   get cssText(): string { return Object.entries(this).map(([k, v]) => `${k}: ${v};`).join(' '); }
   set cssText(text: string) {
     for (const k of Object.keys(this)) delete this[k];
@@ -33,15 +34,15 @@ export class FakeNode {
   text = '';
   attrs: Record<string, string> = {};
   listeners: Record<string, Array<(e: any) => void>> = {};
-  style: Record<string, string> = new FakeStyle();
+  style: FakeStyle = new FakeStyle();
   value = '';
   checked = false;
   disabled = false;
   scrollTop = 0;
   offsetWidth = 300;
-  /** Set on the document only: the element with the keyboard focus */
-  focused: FakeNode | null = null;
   placeholder = '';
+  /** The element with the keyboard focus, null for none */
+  static active: FakeNode | null = null;
 
   constructor(public tag: string) {}
 
@@ -77,41 +78,62 @@ export class FakeNode {
     };
     return { contains: (c: string) => names().includes(c), add: (c: string) => toggle(c, true), remove: (c: string) => toggle(c, false), toggle };
   }
+  get tabIndex(): number { return Number(this.attrs.tabindex ?? (['input', 'button'].includes(this.tag) ? 0 : -1)); }
+  get nextElementSibling(): FakeNode | null {
+    const all = this.parentElement?.childNodes ?? [];
+    return all.slice(all.indexOf(this) + 1).find((n) => n.tag !== '#text') ?? null;
+  }
+  contains(other: FakeNode | null): boolean {
+    for (let n = other; n; n = n.parentElement) if (n === this) return true;
+    return false;
+  }
+  /** Grows with every element that is added or removed */
+  static changes = 0;
+  /** Without a layout everything is 0 high at the top. A test can put one here. */
+  static rectOf: (n: FakeNode) => { top: number; bottom: number; height: number } = () => ({ top: 0, bottom: 0, height: 0 });
+  getBoundingClientRect() { return FakeNode.rectOf(this); }
+  /** A browser takes the focus from an element that leaves the page, and tells it so */
+  private loseFocus(gone: FakeNode[]): void {
+    const active = FakeNode.active;
+    if (active && gone.some((n) => n.contains(active))) { FakeNode.active = null; active.fire('blur'); }
+  }
   get textContent(): string {
     return this.tag === '#text' ? this.text : this.childNodes.map((c) => c.textContent).join('');
   }
   set textContent(v: string) {
-    this.childNodes = [];
+    this.clear();
     if (v !== '' && v !== null && v !== undefined) this.appendChild(textNode(String(v)));
   }
   get innerHTML(): string {
     return this.childNodes.map((c) => (c.tag === '#text' ? encodeText(c.text) : `<${c.tag}>${c.innerHTML}</${c.tag}>`)).join('');
   }
-  set innerHTML(html: string) { this.childNodes = []; parseInto(this, html); }
+  set innerHTML(html: string) { this.clear(); parseInto(this, html); }
+  insertAdjacentHTML(_where: 'beforeend', html: string): void { parseInto(this, html); }
+  private clear(): void {
+    FakeNode.changes++;
+    const gone = this.childNodes;
+    this.childNodes = [];
+    this.loseFocus(gone);
+  }
 
   /** Leaves its place, and like in a browser the focus is lost with it. */
   private detach(): void {
     const parent = this.parentElement;
     if (!parent) return;
-    const root = this.root();
-    if (root.focused && this.contains(root.focused)) root.focused = null;
     parent.childNodes = parent.childNodes.filter((x) => x !== this);
+    this.loseFocus([this]);
     this.parentElement = null;
-  }
-  private root(): FakeNode { return this.parentElement ? this.parentElement.root() : this; }
-  contains(other: FakeNode | null): boolean {
-    for (let n = other; n; n = n.parentElement) if (n === this) return true;
-    return false;
   }
   isEqualNode(o: FakeNode): boolean {
     const own = (n: FakeNode) => JSON.stringify([n.tag, n.text, n.style.cssText, Object.entries(n.attrs).sort()]);
     return own(this) === own(o) && this.childNodes.length === o.childNodes.length && this.childNodes.every((c, i) => c.isEqualNode(o.childNodes[i]));
   }
 
-  appendChild(c: FakeNode): FakeNode { c.detach(); c.parentElement = this; this.childNodes.push(c); return c; }
-  removeChild(c: FakeNode): FakeNode { c.detach(); return c; }
+  appendChild(c: FakeNode): FakeNode { FakeNode.changes++; c.detach(); c.parentElement = this; this.childNodes.push(c); return c; }
+  removeChild(c: FakeNode): FakeNode { FakeNode.changes++; c.detach(); return c; }
   insertBefore(c: FakeNode, before: FakeNode | null): FakeNode {
     if (!before) return this.appendChild(c);
+    FakeNode.changes++;
     c.detach();
     c.parentElement = this;
     this.childNodes.splice(this.childNodes.indexOf(before), 0, c);
@@ -121,8 +143,9 @@ export class FakeNode {
     const parent = this.parentElement!;
     parent.childNodes[parent.childNodes.indexOf(this)] = c;
     c.parentElement = parent;
+    this.loseFocus([this]);
   }
-  remove(): void { this.detach(); }
+  remove(): void { this.parentElement?.removeChild(this); }
 
   descendants(): FakeNode[] {
     return this.childNodes.filter((c) => c.tag !== '#text').flatMap((c) => [c, ...c.descendants()]);
@@ -157,10 +180,15 @@ export class FakeNode {
       for (const listener of n.listeners[type] ?? []) listener(event);
     }
   }
-  click(): void { this.fire('click'); }
-  focus(): void { this.root().focused = this; }
-  scrollIntoView(): void { /* there is no layout */ }
+  click(props: Record<string, unknown> = {}): void { if (!this.disabled) this.fire('click', props); }
+  focus(): void {
+    const before = FakeNode.active;
+    if (before === this) return;
+    FakeNode.active = this;
+    before?.fire('blur');
+  }
   select(): void { /* nothing to select */ }
+  scrollIntoView(): void { /* there is no layout */ }
 }
 
 function textNode(text: string): FakeNode {
@@ -173,7 +201,7 @@ function parseInto(root: FakeNode, html: string): void {
   // Comments and doctype, tags with their attributes, or text
   const token = /<!--[\s\S]*?-->|<![^>]*>|<(\/?)([a-z][a-z0-9]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>|[^<]+|</gi;
   let current = root;
-  for (const m of html.matchAll(token)) {
+  for (const m of html.replace(/\r\n?/g, '\n').matchAll(token)) {
     if (m[0].startsWith('<!')) continue;
     if (!m[2]) { current.appendChild(textNode(decode(m[0]))); continue; }
     const tag = m[2].toLowerCase();
@@ -204,17 +232,20 @@ export function loadWebview(name: string, state?: unknown) {
 
   const root = new FakeNode('#document');
   parseInto(root, fs.readFileSync(path.join(source, 'index.html'), 'utf8'));
+  FakeNode.active = null;
+  FakeNode.rectOf = () => ({ top: 0, bottom: 0, height: 0 });
+  let selection: any = { isCollapsed: true };
   const byId = (id: string) => root.descendants().find((n) => n.id === id) ?? null;
   const document = Object.assign(root, {
     getElementById: byId,
     createElement: (tag: string) => new FakeNode(tag),
     createElementNS: (_: string, tag: string) => new FakeNode(tag),
     createTextNode: textNode,
-    hasFocus: () => true,
     body: root.querySelector('body'),
+    hasFocus: () => true,
+    getSelection: () => selection,
   });
-
-  Object.defineProperty(document, 'activeElement', { get: () => root.focused ?? document.body });
+  Object.defineProperty(document, 'activeElement', { get: () => FakeNode.active ?? document.body });
 
   /** Messages from the webview to the extension; its log lines are apart */
   const sent: any[] = [];
@@ -225,10 +256,19 @@ export function loadWebview(name: string, state?: unknown) {
     innerWidth: 1200,
     addEventListener: (type: string, listener: (e: any) => void) => { (listeners[type] ??= []).push(listener); },
   };
+  const onResize: Array<() => void> = [];
+  class ResizeObserver {
+    constructor(private readonly listener: () => void) {}
+    observe(): void { onResize.push(this.listener); } // there is no layout: see resize()
+  }
   vm.runInNewContext(script, {
-    window, document, console, performance, clearTimeout,
+    ResizeObserver,
+    window, document, console,
+    // Looked up at each call, so that a test can switch to fake timers after the page was loaded
+    performance: { now: () => performance.now() },
     // A page that waits must not keep the test run alive
-    setTimeout: (f: () => void, ms: number) => { const timer = setTimeout(f, ms); (timer as any).unref?.(); return timer; },
+    setTimeout: (run: () => void, ms: number) => { const timer = setTimeout(run, ms); (timer as any).unref?.(); return timer; },
+    clearTimeout: (timer: NodeJS.Timeout) => clearTimeout(timer),
     acquireVsCodeApi: () => ({
       postMessage: (m: any) => { (m.type === 'log' ? logs : sent).push(JSON.parse(JSON.stringify(m))); },
       getState: () => saved.state,
@@ -242,7 +282,11 @@ export function loadWebview(name: string, state?: unknown) {
     logs,
     saved,
     emit,
-    focused: () => root.focused,
+    focused: () => FakeNode.active,
+    /** Something got another size */
+    resize: () => onResize.forEach((listener) => listener()),
+    /** What document.getSelection() gives */
+    select: (value: unknown) => { selection = value; },
     $: (id: string) => byId(id)!,
     all: (selector: string) => root.querySelectorAll(selector),
     /** A message from the extension to the webview */

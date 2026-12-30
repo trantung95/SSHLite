@@ -59,10 +59,11 @@ import { ProgressiveFileContentProvider } from './providers/ProgressiveFileConte
 import { PROGRESSIVE_PREVIEW_SCHEME, parsePreviewUri } from './types/progressive';
 import { formatFileSize, formatRelativeTime, normalizeLocalPath, expandPath } from './utils/helpers';
 import { parseHostInfoFromPath as parseHostInfo, isInSshTempDir, hasSshPrefix } from './utils/extensionHelpers';
-import { setDiagOutputChannel, refreshDiagEnabled, infoLog } from './utils/diagnosticLog';
+import { setDiagOutputChannel, refreshDiagEnabled, infoLog, diagLog } from './utils/diagnosticLog';
 import { setTabPrefixMode, TabPrefixMode } from './utils/connectionPrefix';
 import { buildHostId } from './utils/hostId';
 import { resolveTreeSelection } from './utils/treeSelection';
+import { findSearchMatch, SearchMatchOptions, withinTime } from './utils/searchMatch';
 import { normalizeTypedPath, withServerCase } from './utils/windowsServer';
 import { ensureCapability, hasCapability, ConnectionCapabilityKey } from './utils/capabilityGuard';
 import { withDestinationNames, withoutNested } from './utils/destinationNames';
@@ -199,6 +200,70 @@ async function selectConnection(
   return selected?.connection;
 }
 
+/** Stands for the key file of a host that has no saved credential; it is never saved itself. */
+const HOST_KEY_CREDENTIAL_ID = 'host-key-file';
+
+function hostKeyCredential(privateKeyPath: string): SavedCredential {
+  return { id: HOST_KEY_CREDENTIAL_ID, label: 'SSH Key', type: 'privateKey', privateKeyPath };
+}
+
+/** Connect for a search. A failure is thrown: the search panel shows the reason. */
+function connectForSearch(
+  connectionManager: ConnectionManager,
+  host: IHostConfig,
+  credential: SavedCredential
+): Promise<SSHConnection> {
+  // Without a credential the login uses the key file of the host and asks for its passphrase if it has one
+  return credential.id === HOST_KEY_CREDENTIAL_ID
+    ? connectionManager.connect(host)
+    : connectionManager.connectWithCredential(host, credential);
+}
+
+/** Where the last click on a result of each file wants to go; it waits here while the file is downloaded. */
+const searchJumps = new Map<string, { line: number; query?: string; options?: SearchMatchOptions }>();
+const searchJumpKey = (connectionId: string, remotePath: string): string => JSON.stringify([connectionId, remotePath]);
+
+function setSearchJump(connectionId: string, remotePath: string, line?: number, query?: string, options?: SearchMatchOptions): void {
+  if (line) {
+    searchJumps.set(searchJumpKey(connectionId, remotePath), { line, query, options });
+  } else {
+    searchJumps.delete(searchJumpKey(connectionId, remotePath));
+  }
+}
+
+/**
+ * Select the match in the editor of the clicked result, and in no other one: the file may have
+ * failed to load, may still be downloading, or the user may be somewhere else by now.
+ */
+function jumpToSearchResult(fileService: FileService, connectionId: string, remotePath: string): void {
+  const key = searchJumpKey(connectionId, remotePath);
+  const jump = searchJumps.get(key);
+  const { activeTextEditor, visibleTextEditors } = vscode.window;
+  const editor = [activeTextEditor, ...visibleTextEditors].find((e) => {
+    const shown = e && fileService.getMappingForLocalPath(normalizeLocalPath(e.document.uri.fsPath));
+    return shown?.connectionId === connectionId && shown.remotePath === remotePath;
+  });
+  if (!jump || !editor) {
+    diagLog('search-open', 'no-jump', { remotePath, hasTarget: !!jump });
+    return;
+  }
+  searchJumps.delete(key);
+
+  const line = Math.min(jump.line, editor.document.lineCount) - 1;
+  const match = line === jump.line - 1
+    ? withinTime(100, () => findSearchMatch(editor.document.lineAt(line).text, jump.query ?? '', jump.options))
+    : undefined;
+  const start = new vscode.Position(line, match?.start ?? 0);
+  const end = new vscode.Position(line, match?.end ?? 0);
+  editor.selection = new vscode.Selection(start, end);
+  editor.revealRange(new vscode.Range(start, end), vscode.TextEditorRevealType.InCenter);
+  if (line !== jump.line - 1) {
+    vscode.window.showInformationMessage(
+      `${path.basename(remotePath)} has changed since the search: line ${jump.line} no longer exists. Search again to find the text.`
+    );
+  }
+}
+
 /**
  * Build server search entries from all available hosts for cross-server search.
  */
@@ -215,9 +280,13 @@ function buildServerSearchEntries(
   // that have active connections, so we can match against host.id
   const connectedHostIds = new Set(connections.map((c) => c.host.id));
 
+  // The key file of the host, a default key and an SSH agent log in without anything saved
+  const canTryKeys = hasAgentOrDefaultKey();
+
   return hosts.map((host) => {
     const credentials = credentialService.listCredentials(host.id);
-    const firstCredential = credentials.length > 0 ? credentials[0] : null;
+    const firstCredential = credentials[0]
+      ?? (host.privateKeyPath || canTryKeys ? hostKeyCredential(host.privateKeyPath ?? '') : null);
     const isConnected = connectedHostIds.has(host.id);
     return {
       id: host.id,
@@ -416,7 +485,7 @@ export function activate(context: vscode.ExtensionContext): void {
   safeStep('global-state',     () => setGlobalState(context.globalState));
   safeStep('connection-mgr',   () => connectionManager.initialize(context));
   safeStep('port-forward-svc', () => portForwardService.initialize(context));
-  safeStep('monitor-panel',    () => { MonitorPanel.initialize(context); MonitorFleetPanel.initialize(context); });
+  safeStep('monitor-panel',    () => { MonitorPanel.initialize(context); MonitorFleetPanel.initialize(context, (id) => SearchPanel.getInstance().keepConnection(id)); });
 
   const folderHistoryService = FolderHistoryService.getInstance();
   safeStep('folder-history-svc', () => folderHistoryService.initialize(context));
@@ -754,6 +823,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // Track expand/collapse events for file tree to preserve expansion state.
   // Guarded because the tree view may have failed to register (see safeStep above).
+  // VS Code cannot reveal a row in a tree that was never shown, and does not say so
+  const showFileTree = async (): Promise<void> => {
+    if (fileTreeView && !fileTreeView.visible) await vscode.commands.executeCommand('sshLite.fileExplorer.focus');
+  };
   if (fileTreeView) {
     context.subscriptions.push(
       fileTreeView.onDidExpandElement((e) => {
@@ -1108,6 +1181,7 @@ export function activate(context: vscode.ExtensionContext): void {
             cancellable: false,
           },
           async () => {
+            SearchPanel.getInstance().keepConnection(hostConfig!.id);
             await connectionManager.connect(hostConfig!);
           }
         );
@@ -1396,6 +1470,7 @@ export function activate(context: vscode.ExtensionContext): void {
               cancellable: false,
             },
             async () => {
+              SearchPanel.getInstance().keepConnection(matchingHost!.id);
               await connectionManager.connect(matchingHost!);
             }
           );
@@ -2501,8 +2576,9 @@ export function activate(context: vscode.ExtensionContext): void {
       const searchPanel = SearchPanel.getInstance();
 
       // Set callback for opening files from search results
-      searchPanel.setOpenFileCallback(async (connectionId: string, remotePath: string, line?: number, searchQuery?: string) => {
+      searchPanel.setOpenFileCallback(async (connectionId: string, remotePath: string, line?: number, searchQuery?: string, options?: SearchMatchOptions) => {
         const cbT0 = Date.now();
+        setSearchJump(connectionId, remotePath, line, searchQuery, options);
         infoLog('search-open', 'callback-begin', { connectionId, remotePath, line });
         try {
           const connection = connectionManager.getConnection(connectionId);
@@ -2539,23 +2615,7 @@ export function activate(context: vscode.ExtensionContext): void {
           await fileService.openRemoteFile(connection, remoteFile);
           infoLog('search-open', 'openRemoteFile-done', { remotePath, totalMs: Date.now() - cbT0 });
 
-          // If we have a line number, go to that line
-          if (line) {
-            setTimeout(async () => {
-              const editor = vscode.window.activeTextEditor;
-              if (editor) {
-                const position = new vscode.Position(line - 1, 0);
-                editor.selection = new vscode.Selection(position, position);
-                editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
-                const matchIndex = searchQuery
-                  ? editor.document.lineAt(line - 1).text.toLowerCase().indexOf(searchQuery.toLowerCase())
-                  : -1;
-                if (matchIndex >= 0) {
-                  editor.selection = new vscode.Selection(line - 1, matchIndex, line - 1, matchIndex + searchQuery!.length);
-                }
-              }
-            }, 300);
-          }
+          jumpToSearchResult(fileService, connectionId, remotePath);
         } catch (err) {
           // Defensive: turn any throw into a logged + surfaced error rather than an
           // unhandled promise rejection, which some VS Code versions surface as an
@@ -2574,13 +2634,7 @@ export function activate(context: vscode.ExtensionContext): void {
       searchPanel.setConnectionResolver((connectionId) => connectionManager.getConnection(connectionId));
 
       // Set auto-connect callback for cross-server search
-      searchPanel.setAutoConnectCallback(async (hostConfig, credential) => {
-        try {
-          return await connectionManager.connectWithCredential(hostConfig, credential);
-        } catch {
-          return undefined;
-        }
-      });
+      searchPanel.setAutoConnectCallback((hostConfig, credential) => connectForSearch(connectionManager, hostConfig, credential));
 
       // Set auto-disconnect callback for cleanup after search
       searchPanel.setAutoDisconnectCallback(async (connectionId) => {
@@ -2588,8 +2642,9 @@ export function activate(context: vscode.ExtensionContext): void {
       });
 
       // Populate server list for cross-server search
-      searchPanel.setServerList(buildServerSearchEntries(hostService, connectionManager, credentialService));
+      // First: the server list also reads the saved settings of each server from this context
       searchPanel.loadSortOrder(context);
+      searchPanel.setServerList(buildServerSearchEntries(hostService, connectionManager, credentialService));
 
       // Legacy: add all connections' current paths as default scopes only if no scopes exist.
       // Skip FTP (no remote search) so an FTP scope can never reach the SSH-only
@@ -2607,12 +2662,13 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     // Search in scope - add folder/file to search panel and focus
-    vscode.commands.registerCommand('sshLite.searchInScope', async (item?: FileTreeItem | ConnectionTreeItem) => {
+    vscode.commands.registerCommand('sshLite.searchInScope', async (item?: FileTreeItem | ConnectionTreeItem, items?: unknown[]) => {
       const searchPanel = SearchPanel.getInstance();
 
       // Set callback for opening files
-      searchPanel.setOpenFileCallback(async (connectionId: string, remotePath: string, line?: number, searchQuery?: string) => {
+      searchPanel.setOpenFileCallback(async (connectionId: string, remotePath: string, line?: number, searchQuery?: string, options?: SearchMatchOptions) => {
         const cbT0 = Date.now();
+        setSearchJump(connectionId, remotePath, line, searchQuery, options);
         infoLog('search-open', 'callback-begin', { connectionId, remotePath, line, hasQuery: !!searchQuery });
         try {
           const connection = connectionManager.getConnection(connectionId);
@@ -2633,7 +2689,8 @@ export function activate(context: vscode.ExtensionContext): void {
             (d) => d.uri.fsPath === localPath
           );
 
-          if (existingDocument) {
+          // A document that stayed open after its server was disconnected has to be linked to it again
+          if (existingDocument && fileService.getMappingForLocalPath(localPath)) {
             // File already open - just focus and jump to line (no reload needed)
             infoLog('search-open', 'existing-doc-show', { remotePath });
             await vscode.window.showTextDocument(existingDocument, { preview: false });
@@ -2665,28 +2722,7 @@ export function activate(context: vscode.ExtensionContext): void {
             infoLog('search-open', 'openRemoteFile-done', { remotePath, totalMs: Date.now() - cbT0 });
           }
 
-          // Jump to line and highlight search match
-          if (line) {
-            setTimeout(async () => {
-              const editor = vscode.window.activeTextEditor;
-              if (editor) {
-                const position = new vscode.Position(line - 1, 0);
-                editor.selection = new vscode.Selection(position, position);
-                editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
-
-                // Highlight the search query if provided
-                if (searchQuery) {
-                  const lineText = editor.document.lineAt(line - 1).text;
-                  const matchIndex = lineText.toLowerCase().indexOf(searchQuery.toLowerCase());
-                  if (matchIndex >= 0) {
-                    const startPos = new vscode.Position(line - 1, matchIndex);
-                    const endPos = new vscode.Position(line - 1, matchIndex + searchQuery.length);
-                    editor.selection = new vscode.Selection(startPos, endPos);
-                  }
-                }
-              }
-            }, 300);
-          }
+          jumpToSearchResult(fileService, connectionId, remotePath);
         } catch (err) {
           // Defensive: turn any throw into a logged + surfaced error rather than an
           // unhandled promise rejection. The webview message handler does not catch
@@ -2708,41 +2744,37 @@ export function activate(context: vscode.ExtensionContext): void {
       searchPanel.setConnectionResolver((connectionId) => connectionManager.getConnection(connectionId));
 
       // Set auto-connect/disconnect callbacks for cross-server search
-      searchPanel.setAutoConnectCallback(async (hostConfig, credential) => {
-        try {
-          return await connectionManager.connectWithCredential(hostConfig, credential);
-        } catch {
-          return undefined;
-        }
-      });
+      searchPanel.setAutoConnectCallback((hostConfig, credential) => connectForSearch(connectionManager, hostConfig, credential));
       searchPanel.setAutoDisconnectCallback(async (connectionId) => {
         await connectionManager.disconnect(connectionId);
       });
 
       // Populate server list for cross-server search
-      searchPanel.setServerList(buildServerSearchEntries(hostService, connectionManager, credentialService));
+      // First: the server list also reads the saved settings of each server from this context
       searchPanel.loadSortOrder(context);
+      searchPanel.setServerList(buildServerSearchEntries(hostService, connectionManager, credentialService));
 
       // Add the selected scope (don't clear existing scopes to allow multiple).
       // Remote search needs find/grep over a shell; FTP has none, so never add an
       // FTP scope (it would crash the search worker on connection.searchFiles).
-      if (item instanceof ConnectionTreeItem) {
-        if (!ensureCapability(item.connection, 'supportsSearch')) {
+      const targets = resolveTreeSelection<unknown>(item, items, undefined)
+        .filter((t): t is FileTreeItem | ConnectionTreeItem => t instanceof FileTreeItem || t instanceof ConnectionTreeItem);
+      if (targets.length > 0) {
+        const searchable = targets.filter((t) => hasCapability(t.connection, 'supportsSearch'));
+        const refused = targets.find((t) => !searchable.includes(t));
+        if (refused) {
+          ensureCapability(refused.connection, 'supportsSearch'); // says why
+        }
+        if (searchable.length === 0) {
           return;
         }
-        const searchPath = fileTreeProvider.getCurrentPath(item.connection.id);
-        searchPanel.addScope(searchPath, item.connection);
-      } else if (item instanceof FileTreeItem) {
-        if (!ensureCapability(item.connection, 'supportsSearch')) {
-          return;
-        }
-        // For files, add the file directly as search scope
-        // For folders, add the folder itself
-        if (item.file.isDirectory) {
-          searchPanel.addScope(item.file.path, item.connection, false);
-        } else {
-          // Add file directly - grep can search within a single file
-          searchPanel.addScope(item.file.path, item.connection, true);
+        for (const target of searchable) {
+          if (target instanceof ConnectionTreeItem) {
+            searchPanel.addScope(fileTreeProvider.getCurrentPath(target.connection.id), target.connection);
+          } else {
+            // A file is a scope of its own: grep can search within a single file
+            searchPanel.addScope(target.file.path, target.connection, !target.file.isDirectory);
+          }
         }
       } else {
         // No item - add all SEARCHABLE connections' current paths (only if no scopes exist)
@@ -2840,7 +2872,7 @@ export function activate(context: vscode.ExtensionContext): void {
               return;
             }
             vscode.window.showInformationMessage(
-              `Indexed ${result.count.toLocaleString()} entries in "${displayName}". Filename search here is now instant — it is a snapshot, so rebuild after large changes.`,
+              `Indexed ${result.count.toLocaleString()} entries in "${displayName}". To use it, turn on ⚡ in the filename search. It is a snapshot, so rebuild it after large changes.`,
             );
           } catch (err) {
             vscode.window.showErrorMessage(`Indexing failed: ${(err as Error).message}`);
@@ -2960,6 +2992,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const revealActivityId2 = activityService.startActivity(
         'reveal', result.connectionId, connection.host.name, `Revealing ${result.path}`
       );
+      await showFileTree();
       const treeItem = await fileTreeProvider.revealFile(result.connectionId, result.path);
       if (treeItem && fileTreeView) {
         try {
@@ -3069,6 +3102,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const revealActivityId3 = activityService.startActivity(
         'reveal', mapping.connectionId, revealServerName, `Revealing ${mapping.remotePath}`
       );
+      await showFileTree();
       const treeItem = await fileTreeProvider.revealFile(mapping.connectionId, mapping.remotePath);
       if (treeItem && fileTreeView) {
         try {
@@ -3616,8 +3650,10 @@ export function activate(context: vscode.ExtensionContext): void {
           },
           async () => {
             if (effectiveCredential) {
+              SearchPanel.getInstance().keepConnection(hostConfig.id);
               await connectionManager.connectWithCredential(hostConfig, effectiveCredential);
             } else {
+              SearchPanel.getInstance().keepConnection(hostConfig.id);
               await connectionManager.connect(hostConfig);
               hostTreeProvider.refresh(); // a password entered during the login is now saved
             }
@@ -3670,6 +3706,7 @@ export function activate(context: vscode.ExtensionContext): void {
                     cancellable: false,
                   },
                   async () => {
+                    SearchPanel.getInstance().keepConnection(hostConfig!.id);
                     await connectionManager.connectWithCredential(hostConfig!, updatedCredential);
                   }
                 );
@@ -3721,6 +3758,7 @@ export function activate(context: vscode.ExtensionContext): void {
                     cancellable: false,
                   },
                   async () => {
+                    SearchPanel.getInstance().keepConnection(hostConfig!.id);
                     await connectionManager.connectWithCredential(hostConfig!, updatedCredential);
                   }
                 );
@@ -3978,6 +4016,7 @@ export function activate(context: vscode.ExtensionContext): void {
             cancellable: false,
           },
           async () => {
+            SearchPanel.getInstance().keepConnection(hostConfig!.id);
             connection = await connectionManager.connectWithCredential(hostConfig!, credential!);
           }
         );
@@ -4275,6 +4314,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // cron, snippets, batch, script runner, key manager, diff)
   context.subscriptions.push(
     ...registerSshToolsCommands({
+      onPicked: (connectionId) => SearchPanel.getInstance().keepConnection(connectionId),
       log: (event, detail) => logCommand(event, detail),
       logResult,
       envProvider,
@@ -4547,6 +4587,7 @@ async function autoReconnectFromOpenFiles(
             cancellable: false,
           },
           async () => {
+            SearchPanel.getInstance().keepConnection(hostConfig.id);
             await connectionManager.connectWithCredential(hostConfig, credentials[0]);
           }
         );
@@ -4574,6 +4615,7 @@ async function autoReconnectFromOpenFiles(
               cancellable: false,
             },
             async () => {
+              SearchPanel.getInstance().keepConnection(hostConfig.id);
               await connectionManager.connectWithCredential(hostConfig, selected.credential);
             }
           );
@@ -4589,6 +4631,7 @@ async function autoReconnectFromOpenFiles(
             cancellable: false,
           },
           async () => {
+            SearchPanel.getInstance().keepConnection(hostConfig.id);
             await connectionManager.connect(hostConfig);
           }
         );
